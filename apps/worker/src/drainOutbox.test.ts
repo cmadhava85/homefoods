@@ -4,10 +4,22 @@ import assert from "node:assert/strict";
 import { inArray, isNull, sql } from "drizzle-orm";
 import { closeDb, createDb, outbox } from "@localmeals/db";
 import { getWhatsAppProvider, isMockWhatsApp, resetWhatsAppProvider } from "@localmeals/adapters";
-import { drainOutboxOnce } from "./drainOutbox.js";
+import { drainOutboxOnce, refundCopy } from "./drainOutbox.js";
 
 process.env.MOCK_WHATSAPP = "true";
 resetWhatsAppProvider();
+
+describe("refundCopy", () => {
+  it("covers credit-only, split, and bank-only refund wording", () => {
+    assert.match(refundCopy("LM-1", 5000, 5000), /₹50\.00 added to your LocalMeals credit/);
+    assert.doesNotMatch(refundCopy("LM-1", 5000, 5000), /returns to the same UPI/);
+    assert.match(
+      refundCopy("LM-2", 10000, 2500),
+      /₹25\.00 added to your LocalMeals credit; ₹75\.00 returns/,
+    );
+    assert.match(refundCopy("LM-3", 8000, 0), /Returns to the same UPI\/bank/);
+  });
+});
 
 describe("drainOutboxOnce lease claim", () => {
   const db = createDb();

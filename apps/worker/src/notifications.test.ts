@@ -213,6 +213,38 @@ describe("worker outbox notifications", () => {
       expect: [{ body: /arrange your auto/ }],
     },
     {
+      name: "OrderStatusChanged PACKED delivery wording (default lean)",
+      event: "OrderStatusChanged",
+      payload: (m) => ({
+        customerMobile: m,
+        publicId: "LM-HH95",
+        toStatus: "PACKED",
+        leanWaOptIn: true,
+        fulfillmentMode: "DELIVERY",
+        itemName: "Meals",
+        qty: 1,
+      }),
+      expect: [{ body: /Ready · LM-HH95[\s\S]*Packed and almost on the way/ }],
+    },
+    {
+      name: "OrderCreated (child pays) without payerMobile uses generic family copy",
+      event: "OrderCreated",
+      payload: (m) => ({
+        customerMobile: m,
+        channel: "WEB_STOREFRONT",
+        childPays: true,
+        checkoutId: "CHK-CC99",
+        amountPaise: 15000,
+        kitchenName: "CSK",
+      }),
+      expect: [
+        {
+          body: /Waiting for payment · CSK[\s\S]*CHK-CC99[\s\S]*A family member needs to complete UPI/,
+          buttons: ["Orders", "Menu"],
+        },
+      ],
+    },
+    {
       name: "FamilyLinkRequested invites the payer in plain language",
       event: "FamilyLinkRequested",
       payload: (m) => ({ payerMobile: m, seniorMobile: "+919800000005" }),
@@ -384,14 +416,18 @@ describe("worker outbox notifications", () => {
   });
 
   it("logging-only events are processed without messages", async () => {
+    // Isolate from any leftover pending rows other suites may have left unlocked mid-drain.
+    await db.update(outbox).set({ processedAt: new Date() }).where(isNull(outbox.processedAt));
+    const marker = `logonly-${Date.now()}`;
     const before = wa.sent.length;
     const rows = await Promise.all(
       ["CutoffReached", "CookPayoutWebhook", "CookRouteAccountWebhook", "PlatformSettlementProcessed", "SettlementBatchCompleted"].map(
-        (e) => enqueue(e, { cookId: "x" }),
+        (e) => enqueue(e, { cookId: "x", marker }),
       ),
     );
     await drainOutboxOnce(db, allowed);
-    assert.equal(wa.sent.length, before);
+    const extra = wa.sent.slice(before);
+    assert.equal(extra.length, 0, JSON.stringify(extra.map((m) => m.body?.slice(0, 80))));
     for (const r of rows) assert.ok((await reload(r.id)).processedAt);
   });
 
