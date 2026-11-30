@@ -69,6 +69,55 @@ describe("cutoff", () => {
     assert.equal(isAtOrPastCutoff("DINNER", after, date, cfg), true);
   });
 
+  it("evening cut-off before morning/noon delivery is the night before", () => {
+    const cfg = { hour: 23, minute: 59 };
+    const breakfastWin = { startHour: 8, startMinute: 0, endHour: 9, endMinute: 0 };
+    const lunchWin = { startHour: 12, startMinute: 0, endHour: 13, endMinute: 0 };
+    const service = "2026-11-30";
+    const afternoon = appZoneDateTime(service, 14, 0);
+    assert.equal(isBeforeCutoff("BREAKFAST", afternoon, service, cfg, breakfastWin), false);
+    assert.equal(isBeforeCutoff("LUNCH", afternoon, service, cfg, lunchWin), false);
+    const eveBefore = appZoneDateTime("2026-11-29", 23, 58);
+    assert.equal(isBeforeCutoff("BREAKFAST", eveBefore, service, cfg, breakfastWin), true);
+    assert.equal(isBeforeCutoff("LUNCH", eveBefore, service, cfg, lunchWin), true);
+    // Same-morning cut-off (08:00) before noon delivery stays on service day
+    const morningCfg = { hour: 8, minute: 0 };
+    assert.equal(
+      isBeforeCutoff("LUNCH", appZoneDateTime(service, 7, 59), service, morningCfg, lunchWin),
+      true,
+    );
+    assert.equal(
+      isBeforeCutoff("LUNCH", appZoneDateTime(service, 8, 0), service, morningCfg, lunchWin),
+      false,
+    );
+  });
+
+  it("lunch closes after its dabba; dinner can still be open the same afternoon", () => {
+    const service = "2026-11-30";
+    const afternoon = appZoneDateTime(service, 14, 0);
+    const lunchWin = { startHour: 12, startMinute: 0, endHour: 13, endMinute: 0 };
+    const dinnerWin = { startHour: 19, startMinute: 0, endHour: 20, endMinute: 0 };
+    // Lunch cut-off 08:00 — dabba already gone by 14:00
+    assert.equal(
+      isBeforeCutoff("LUNCH", afternoon, service, { hour: 8, minute: 0 }, lunchWin),
+      false,
+    );
+    // Hard stop at delivery start (belt-and-suspenders if cut-off were later same morning)
+    assert.equal(
+      isBeforeCutoff("LUNCH", appZoneDateTime(service, 12, 0), service, { hour: 11, minute: 30 }, lunchWin),
+      false,
+    );
+    assert.equal(
+      isBeforeCutoff("LUNCH", appZoneDateTime(service, 11, 0), service, { hour: 11, minute: 30 }, lunchWin),
+      true,
+    );
+    // Dinner is a separate once-a-day drop — still open until 16:00
+    assert.equal(
+      isBeforeCutoff("DINNER", afternoon, service, { hour: 16, minute: 0 }, dinnerWin),
+      true,
+    );
+  });
+
   it("cut-off uses Asia/Kolkata even when process TZ is UTC", () => {
     const cfg = { hour: 8, minute: 0 };
     const date = "2026-11-23";

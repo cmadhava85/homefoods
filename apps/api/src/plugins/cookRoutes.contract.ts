@@ -896,7 +896,12 @@ export const cookOperations = defineOperations([
     params: SlugIdParams,
     body: PostPlatesBody,
     successStatus: 201,
-    response: z.object({ ok: z.literal(true), count: Count, items: z.array(MenuItemRow).max(50) }),
+    response: z.object({
+      ok: z.literal(true),
+      count: Count,
+      skipped: Count.optional(),
+      items: z.array(MenuItemRow).max(50),
+    }),
   },
   {
     method: "post",

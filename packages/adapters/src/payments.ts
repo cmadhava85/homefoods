@@ -214,6 +214,51 @@ function notesOf(entity: Record<string, unknown>): Record<string, string> {
   return out;
 }
 
+/** plink_ / qr_ that match orders.gateway_txn_id — never Razorpay order_…. */
+function linkIdCandidate(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const s = raw.trim();
+  if (s.startsWith("plink_") || s.startsWith("qr_")) return s;
+  return undefined;
+}
+
+/**
+ * Resolve Payment Link / QR id from a Razorpay payment entity (+ optional sibling entities).
+ * payment.captured often only has notes.orderPublicId; also try top-level fields Razorpay
+ * sometimes attaches, and description "LocalMeals LM-…".
+ */
+function gatewayLinkIdFromPayment(
+  pay: Record<string, unknown>,
+  notes: Record<string, string>,
+  extras: { link?: Record<string, unknown>; qr?: Record<string, unknown> } = {},
+): string | undefined {
+  return (
+    linkIdCandidate(extras.link?.id) ??
+    linkIdCandidate(extras.qr?.id) ??
+    linkIdCandidate(notes.payment_link_id) ??
+    linkIdCandidate(notes.gatewayTxnId) ??
+    linkIdCandidate(notes.plink_id) ??
+    linkIdCandidate(notes.qr_id) ??
+    linkIdCandidate(notes.qr_code_id) ??
+    linkIdCandidate(pay.payment_link_id) ??
+    linkIdCandidate(pay.qr_code_id)
+  );
+}
+
+function orderPublicIdFromPayment(
+  pay: Record<string, unknown>,
+  notes: Record<string, string>,
+  extras: { link?: Record<string, unknown>; qr?: Record<string, unknown> } = {},
+): string | undefined {
+  if (notes.orderPublicId) return notes.orderPublicId;
+  const linkRef =
+    extras.link?.reference_id != null ? String(extras.link.reference_id) : undefined;
+  if (linkRef && /^(LM|CHK)-/i.test(linkRef)) return linkRef;
+  const desc = typeof pay.description === "string" ? pay.description : "";
+  const m = desc.match(/\b((?:LM|CHK)-[A-Za-z0-9]+)\b/);
+  return m?.[1];
+}
+
 /**
  * Classify Razorpay (or mock) webhook body into a LocalMeals action.
  * Always returns an event — unknown events → IGNORED (HTTP 200 ack).
@@ -282,21 +327,16 @@ export function classifyPaymentWebhook(body: unknown): GatewayWebhookEvent {
     }
     case "payment.captured": {
       const pay = entityOf(payload, "payment");
-      const notes = notesOf(pay);
-      // Prefer plink_ (matches orders.gateway_txn_id). Never use Razorpay order_… —
-      // that is not stored on our order and breaks markOrderPaid lookups.
-      const plinkCandidate =
-        notes.payment_link_id ?? notes.gatewayTxnId ?? notes.plink_id;
-      const gatewayTxnId =
-        typeof plinkCandidate === "string" && plinkCandidate.startsWith("plink_")
-          ? plinkCandidate
-          : undefined;
+      const link = entityOf(payload, "payment_link");
+      const qr = entityOf(payload, "qr_code");
+      const notes = { ...notesOf(link), ...notesOf(qr), ...notesOf(pay) };
+      const extras = { link, qr };
       return {
         kind: "PAYMENT_CAPTURED",
         event,
-        gatewayTxnId,
+        gatewayTxnId: gatewayLinkIdFromPayment(pay, notes, extras),
         paymentId: pay.id ? String(pay.id) : undefined,
-        orderPublicId: notes.orderPublicId,
+        orderPublicId: orderPublicIdFromPayment(pay, notes, extras),
         amountPaise: typeof pay.amount === "number" ? pay.amount : undefined,
         notes,
         status: "captured",
@@ -305,13 +345,16 @@ export function classifyPaymentWebhook(body: unknown): GatewayWebhookEvent {
     }
     case "payment.authorized": {
       const pay = entityOf(payload, "payment");
-      const notes = notesOf(pay);
+      const link = entityOf(payload, "payment_link");
+      const qr = entityOf(payload, "qr_code");
+      const notes = { ...notesOf(link), ...notesOf(qr), ...notesOf(pay) };
+      const extras = { link, qr };
       return {
         kind: "PAYMENT_AUTHORIZED",
         event,
-        gatewayTxnId: notes.gatewayTxnId ?? notes.payment_link_id,
+        gatewayTxnId: gatewayLinkIdFromPayment(pay, notes, extras),
         paymentId: pay.id ? String(pay.id) : undefined,
-        orderPublicId: notes.orderPublicId,
+        orderPublicId: orderPublicIdFromPayment(pay, notes, extras),
         notes,
         status: "authorized",
         raw: body,
@@ -321,13 +364,16 @@ export function classifyPaymentWebhook(body: unknown): GatewayWebhookEvent {
       // UPI often emits payment.failed for declined/abandoned attempts before a
       // later success on the same payment link — do not kill the order.
       const pay = entityOf(payload, "payment");
-      const notes = notesOf(pay);
+      const link = entityOf(payload, "payment_link");
+      const qr = entityOf(payload, "qr_code");
+      const notes = { ...notesOf(link), ...notesOf(qr), ...notesOf(pay) };
+      const extras = { link, qr };
       return {
         kind: "IGNORED",
         event,
-        gatewayTxnId: notes.gatewayTxnId ?? notes.payment_link_id,
+        gatewayTxnId: gatewayLinkIdFromPayment(pay, notes, extras),
         paymentId: pay.id ? String(pay.id) : undefined,
-        orderPublicId: notes.orderPublicId,
+        orderPublicId: orderPublicIdFromPayment(pay, notes, extras),
         notes,
         status: "failed_attempt",
         raw: body,
@@ -695,6 +741,28 @@ export class RazorpayPaymentProvider implements PaymentProvider {
   }
 
   async getPaymentLinkStatus(paymentLinkId: string) {
+    // UPI QR ids are qr_… — Payment Links API 404s them. confirm-return + worker
+    // reconcile both call this helper, so QR must resolve the same way as resolvePaymentId.
+    if (paymentLinkId.startsWith("qr_")) {
+      const list = await razorpayFetch<{
+        items?: Array<{ id?: string; status?: string; amount?: number }>;
+      }>(`/payments/qr_codes/${paymentLinkId}/payments`);
+      const captured = list.items?.find((p) => p.status === "captured");
+      if (captured) {
+        return {
+          status: "paid",
+          paymentId: captured.id ?? null,
+          amountPaise: typeof captured.amount === "number" ? captured.amount : undefined,
+        };
+      }
+      const any = list.items?.[0];
+      return {
+        status: "created",
+        paymentId: any?.id ?? null,
+        amountPaise: typeof any?.amount === "number" ? any.amount : undefined,
+      };
+    }
+
     const link = await this.fetchPaymentLink(paymentLinkId);
     const first = link.payments?.[0];
     let paymentId: string | null = null;
@@ -813,6 +881,15 @@ export function getPaymentProvider(): PaymentProvider {
 
 export function isMockPayments(): boolean {
   return process.env.MOCK_PAYMENTS !== "false";
+}
+
+/**
+ * Razorpay Route `/transfers` to cook linked accounts (`acc_…`).
+ * Default OFF — this MID is RBI/PA-blocked; EOD uses Admin Mark paid instead.
+ * Set `RAZORPAY_ROUTE_ENABLED=true` only after Razorpay re-enables Route for the MID.
+ */
+export function isRazorpayRouteEnabled(): boolean {
+  return process.env.RAZORPAY_ROUTE_ENABLED === "true";
 }
 
 /** Events to enable on the Razorpay Dashboard webhook. */

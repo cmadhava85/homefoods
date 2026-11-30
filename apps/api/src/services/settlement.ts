@@ -3,7 +3,12 @@ import { cookLedger, orders, settlements, type Db } from "@localmeals/db";
 import { LogEvent, createServiceLogger, newTraceId } from "@localmeals/observability";
 import { enqueueOutbox } from "./outboxEnqueue.js";
 import { commissionPaise, lineFoodNetPaise, serviceDateISO } from "@localmeals/domain";
-import { getPaymentProvider, getWhatsAppProvider, isMockPayments } from "@localmeals/adapters";
+import {
+  getPaymentProvider,
+  getWhatsAppProvider,
+  isMockPayments,
+  isRazorpayRouteEnabled,
+} from "@localmeals/adapters";
 
 const log = createServiceLogger("localmeals-api");
 
@@ -160,17 +165,20 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
     let transferError: string | null = null;
 
     const accountId = cook?.payoutBeneficiaryRef?.trim();
+    const routeEnabled = isRazorpayRouteEnabled();
     if (transferPaise <= 0) {
       status = "COMPLETED";
       gatewayBatchId = `${isAppend ? "append_" : ""}clawback_${cookId.slice(0, 8)}_${settleDate}`;
-    } else if (!accountId) {
+    } else if (!accountId || !routeEnabled) {
       const hasManual =
         Boolean(cook?.payoutUpiId?.trim()) || Boolean(cook?.payoutAccountNote?.trim());
       status = "AWAITING_MANUAL_PAY";
       gatewayBatchId = `${isAppend ? "manual_append_" : "manual_"}${cookId.slice(0, 8)}_${settleDate}`;
-      transferError = hasManual
-        ? "Pay cook via UPI/bank in Admin → Payouts (Route not linked)"
-        : "Add cook UPI or bank note in Admin → Cooks, then Mark paid";
+      transferError = !routeEnabled && accountId
+        ? "Route disabled (RAZORPAY_ROUTE_ENABLED) — pay via Admin → Payouts"
+        : hasManual
+          ? "Pay cook via UPI/bank in Admin → Payouts (Route not linked)"
+          : "Add cook UPI or bank note in Admin → Cooks, then Mark paid";
       if (!hasManual) {
         skipped.push({
           cookId,
@@ -230,13 +238,24 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
 
     // Totals were already incremented atomically in the claim; only fold in this run's clawback.
     // On append keep the first transfer's id (later transfers carry notes.settlementId for webhooks).
+    // A catch-up onto a manually paid day reopens it; paidPaise keeps what was already paid so
+    // Admin only sees (and pays) the difference.
+    const settledInFull = sql`(${settlements.paidPaise} > 0 and ${settlements.paidPaise} >= greatest(0, ${settlements.netPaise} - ${clawbackPaise}))`;
     const [batch] = await db
       .update(settlements)
       .set({
         gatewayBatchId: isAppend && previousGatewayBatchId ? previousGatewayBatchId : gatewayBatchId,
-        status,
+        status:
+          status === "AWAITING_MANUAL_PAY"
+            ? sql`case when ${settledInFull} then 'MANUAL_PAID' else 'AWAITING_MANUAL_PAY' end`
+            : status,
         clawbackPaise: sql`${settlements.clawbackPaise} + ${clawbackPaise}`,
         netPaise: sql`greatest(0, ${settlements.netPaise} - ${clawbackPaise})`,
+        ...(status === "AWAITING_MANUAL_PAY"
+          ? {
+              manualPaidAt: sql`case when ${settledInFull} then ${settlements.manualPaidAt} else null end`,
+            }
+          : {}),
       })
       .where(eq(settlements.id, draft.id))
       .returning();

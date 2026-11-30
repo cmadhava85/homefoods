@@ -10,6 +10,7 @@ Start here.
 | **[RUNBOOK.md](./RUNBOOK.md)** | Day-2 ops, Scheduler, deploy/rollback, **incident playbooks** |
 | **[INCIDENTS.md](./INCIDENTS.md)** | Severities, on-call, vendor escalation, WA templates, postmortems |
 | [PRODUCT_DECISIONS.md](./PRODUCT_DECISIONS.md) | Locked monetization / reviews / discount rules |
+| **[PAYOUTS.md](./PAYOUTS.md)** | Cook payouts: Mark paid today, Route (RBI-blocked), planned RazorpayX → UPI |
 | **[ROADMAP.md](./ROADMAP.md)** | Pilot + MVP-2 polish + MVP-3 party/catering roadmap |
 | [TECHNICAL_DESIGN.md](./TECHNICAL_DESIGN.md) | Full technical design (goals, C4, data flows) |
 | **[TECH_STACK.md](./TECH_STACK.md)** | Expanded guide: every technology, features used, where in code |

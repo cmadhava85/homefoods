@@ -20,6 +20,7 @@ export const NO_INDEX_PATHS = [
 
 export const LEGAL_PATHS = [
   "/legal/terms",
+  "/legal/cook-terms",
   "/legal/privacy",
   "/legal/refunds",
   "/legal/delivery",

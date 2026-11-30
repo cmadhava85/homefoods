@@ -9,7 +9,7 @@ import { eq } from "drizzle-orm";
 import { cookProfiles, createDb, closeDb, cutoffLocks, orders, settlements } from "@localmeals/db";
 import { commissionPaise, lineFoodNetPaise, serviceDateISO } from "@localmeals/domain";
 import { buildApp } from "./app.js";
-import { customerWithAddress, loginAdmin, loginCook, testMobile } from "./testHelpers.js";
+import { customerWithAddress, loginAdmin, loginCook, testMobile, OPEN_LUNCH_MEAL_SETTINGS } from "./testHelpers.js";
 import { setFeatureFlag } from "./services/featureFlags.js";
 import { getPlatformPricing, setPlatformPricing } from "./services/platformSettings.js";
 import { markOrderPaid } from "./services/orders.js";
@@ -52,7 +52,7 @@ describe("admin pricing: platform fee + cook commission", () => {
       method: "PATCH",
       url: `/cooks/${SLUG}/meal-settings/LUNCH`,
       headers: cookHeaders,
-      payload: { cutoffHour: 23, cutoffMinute: 59 },
+      payload: OPEN_LUNCH_MEAL_SETTINGS,
     });
     cook = (await db.query.cookProfiles.findFirst({ where: eq(cookProfiles.slugHandle, SLUG) }))!;
     await db.delete(cutoffLocks).where(eq(cutoffLocks.serviceDate, serviceDateISO()));

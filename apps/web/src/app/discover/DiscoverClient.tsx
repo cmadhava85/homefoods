@@ -65,7 +65,11 @@ export function DiscoverClient() {
   function openLabel(
     k: Pick<Cook, "orderingOpen" | "openStatusLabel" | "nextServiceDate" | "lunchCutoff">,
   ) {
-    if (!k.orderingOpen && k.nextServiceDate) {
+    // Prefer localized copy — API openStatusLabel is English-only.
+    if (k.orderingOpen) {
+      return t("discover.openBy", { cutoff: k.lunchCutoff ?? "08:00" });
+    }
+    if (k.nextServiceDate) {
       return t("discover.closedNext", {
         date: friendlyServiceDate(k.nextServiceDate, locale, {
           today: t("common.today"),
@@ -73,8 +77,6 @@ export function DiscoverClient() {
         }),
       });
     }
-    if (k.openStatusLabel) return k.openStatusLabel;
-    if (k.orderingOpen) return t("discover.openBy", { cutoff: k.lunchCutoff ?? "08:00" });
     return t("discover.closedNow");
   }
   const [pin, setPin] = useState("600119");
@@ -281,6 +283,25 @@ export function DiscoverClient() {
         <div className="card empty-card">
           <h2>{t("discover.emptyTitle", { pin })}</h2>
           <p className="muted">{t("discover.emptyHint")}</p>
+          {pin !== "600119" ? (
+            <div className="discover-empty-actions">
+              <button
+                type="button"
+                className="btn mustard"
+                onClick={() => {
+                  setPinDraft("600119");
+                  try {
+                    localStorage.setItem(PIN_KEY, "600119");
+                  } catch {
+                    /* ignore */
+                  }
+                  setPin("600119");
+                }}
+              >
+                {t("discover.tryStagingPin")}
+              </button>
+            </div>
+          ) : null}
         </div>
       ) : null}
 

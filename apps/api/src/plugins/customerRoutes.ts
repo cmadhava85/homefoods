@@ -8,6 +8,7 @@ import {
   cancelCheckout,
   acceptCancelRequest,
   cancelOrder,
+  changeOrderDeliveryAddress,
   declineCancelRequest,
   listPendingCancelRequests,
   createOrder,
@@ -19,6 +20,7 @@ import {
   getKitchenWeekPlan,
   getOrderByPublicId,
   isOrderCancellable,
+  refundSummaryForOrder,
   isOrderCancelRequestable,
   listKitchens,
   listOrdersForCustomer,
@@ -68,6 +70,7 @@ import {
   KitchensQuery,
   KitchenWeekQuery,
   CancelBody,
+  ChangeOrderAddressBody,
   LateOrderBody,
   MyOrdersQuery,
   ProfilePatchBody,
@@ -505,6 +508,8 @@ app.get(
     fulfillmentMode: order.fulfillmentMode ?? "DELIVERY",
     logisticsMode: order.logisticsMode ?? "SELF",
     kitchenDeliveryType: cook?.deliveryType === "PARTNER" ? "PARTNER" : "SELF",
+    cookContactMobile:
+      audience === "owner" || audience === "staff" ? (cook?.mobileNumber ?? null) : null,
     partnerShipmentId: order.partnerShipmentId ?? null,
     partnerTrackingUrl:
       order.logisticsMode === "PARTNER"
@@ -539,6 +544,7 @@ app.get(
         })
       : undefined,
     qrImageUrl: pendingPay ? await resolvePaymentQrUrl(db, order.gatewayTxnId) : null,
+    refund: audience === "public" ? null : await refundSummaryForOrder(db, order.id),
   };
   return redactOrderForAudience(
     order as unknown as Record<string, unknown>,
@@ -617,6 +623,42 @@ app.get("/kitchens/:slug/reviews", async (req, reply) => {
   const data = await listPublicKitchenReviews(db, slug);
   if (!data) return reply.code(404).send({ error: "Kitchen not found" });
   return data;
+});
+
+/** Read-only: what cancelling this day would refund (week-discount / fee adjustments included). */
+app.get("/orders/:publicId/cancel-preview", async (req, reply) => {
+  const { publicId } = PublicIdParams.parse(req.params);
+  try {
+    const user = requireRole(currentUser(req), ["CUSTOMER"]);
+    const order = await getOrderByPublicId(db, publicId);
+    if (!order) throw new Error("Order not found");
+    const { assertCustomerOwnsOrder } = await import("../http/orderOwnership.js");
+    assertCustomerOwnsOrder(order, user.mobile);
+    const { previewLineCancel } = await import("../services/orders.js");
+    return await previewLineCancel(db, order);
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+app.patch("/orders/:publicId/address", async (req, reply) => {
+  const { publicId } = PublicIdParams.parse(req.params);
+  try {
+    const user = requireRole(currentUser(req), ["CUSTOMER"]);
+    const body = ChangeOrderAddressBody.parse(req.body ?? {});
+    const updated = await changeOrderDeliveryAddress(db, publicId, {
+      customerMobile: user.mobile,
+      addressId: body.addressId,
+    });
+    return {
+      publicId: updated.publicId,
+      deliveryTargetAddress: updated.deliveryTargetAddress,
+      addressId: updated.addressId,
+      status: updated.status,
+    };
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
 });
 
 app.post("/orders/:publicId/cancel", async (req, reply) => {

@@ -37,7 +37,22 @@ function clearTodayLunchCutoffLock() {
   );
 }
 
-/** Push LUNCH cut-off to 23:59 and clear today’s lock so PAID stays cancellable. */
+/**
+ * Keep LUNCH orderable during afternoon e2e: cut-off must be *before* delivery
+ * start on the same calendar day (evening 23:59 + noon delivery = night-before).
+ */
+export const E2E_OPEN_LUNCH_SETTINGS = {
+  cutoffHour: 23,
+  cutoffMinute: 50,
+  deliveryWindow: {
+    startHour: 23,
+    startMinute: 55,
+    endHour: 23,
+    endMinute: 59,
+  },
+} as const;
+
+/** Push LUNCH cut-off late same-day and clear today’s lock so PAID stays cancellable. */
 let cutoffBumped = false;
 export async function ensureLunchCutoffOpen(page: Page) {
   if (cutoffBumped) {
@@ -46,7 +61,7 @@ export async function ensureLunchCutoffOpen(page: Page) {
   }
   await loginCook(page);
   const res = await page.request.patch(`${API}/cooks/${CSK}/meal-settings/LUNCH`, {
-    data: { cutoffHour: 23, cutoffMinute: 59 },
+    data: { ...E2E_OPEN_LUNCH_SETTINGS },
   });
   expect(res.ok(), await res.text()).toBeTruthy();
   clearTodayLunchCutoffLock();
@@ -124,6 +139,13 @@ export async function saveCheckoutAddress(page: Page, line1?: string) {
   return label;
 }
 
+/** "Order this day only" opens confirm-before-pay; confirm it (cut-off, credit and price shown first). */
+export async function confirmPayDialog(page: Page) {
+  const confirm = page.getByRole("button", { name: /^Confirm (& pay|— paid by credit)/ });
+  await expect(confirm).toBeVisible({ timeout: 10_000 });
+  await confirm.click();
+}
+
 /**
  * Day-only order (address already saved on kitchen).
  * Mock pay → `/pay/…`; live Razorpay often redirects straight to the hosted link.
@@ -131,6 +153,7 @@ export async function saveCheckoutAddress(page: Page, line1?: string) {
 export async function placeDayOrder(page: Page, opts: { expectUrl?: RegExp } = {}) {
   const orderDay = page.getByRole("button", { name: "Order this day only" }).first();
   await expect(orderDay).toBeVisible({ timeout: 15_000 });
+  await orderDay.click();
   const orderOk = page.waitForResponse(
     (r) =>
       r.request().method() === "POST" &&
@@ -139,7 +162,7 @@ export async function placeDayOrder(page: Page, opts: { expectUrl?: RegExp } = {
       r.status() === 200,
     { timeout: 20_000 },
   );
-  await Promise.all([orderOk, orderDay.click()]);
+  await Promise.all([orderOk, confirmPayDialog(page)]);
   await expect(page).toHaveURL(opts.expectUrl ?? /\/pay\/|razorpay\.com|rzp\.io/, {
     timeout: 25_000,
   });

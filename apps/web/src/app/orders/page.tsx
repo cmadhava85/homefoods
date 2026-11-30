@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { CancelOrderButton } from "@/components/CancelOrderButton";
+import { friendlyServiceDate } from "@/lib/serviceDate";
 import { RequireAuth } from "@/components/RequireAuth";
 import { ReviewForm } from "@/components/ReviewForm";
 import { useLocale } from "@/components/LocaleProvider";
@@ -457,7 +458,15 @@ function OrdersInner() {
             </span>
             {o.ticket ? (
               <span className="chip" title={o.ticket.decision ?? undefined}>
-                Ticket #{o.ticket.id} · {o.ticket.status}
+                {t("orders.ticket", { id: o.ticket.id })}
+                {" · "}
+                {o.ticket.status === "OPEN"
+                  ? t("orders.ticketOpen")
+                  : o.ticket.status === "RESOLVED"
+                    ? t("orders.ticketResolved")
+                    : o.ticket.status === "CLOSED"
+                      ? t("orders.ticketClosed")
+                      : o.ticket.status}
                 {o.ticket.decision ? ` · ${o.ticket.decision}` : ""}
               </span>
             ) : null}
@@ -485,18 +494,50 @@ function OrdersInner() {
             ) : null}
             <CancelOrderButton
               publicId={o.publicId}
+              dayLabel={
+                opts?.nested
+                  ? [
+                      o.mealType ? mealLabel(o.mealType, t) : null,
+                      friendlyServiceDate(o.serviceDate, locale, {
+                        today: t("common.today"),
+                        tomorrow: t("common.tomorrow"),
+                      }),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")
+                  : undefined
+              }
               paid={o.status === "PAID"}
               cancellable={o.cancellable}
               cancelRequestable={o.cancelRequestable}
               className="order-action-link"
               onDone={({ mode }) => {
-                setMsg(
-                  mode === "cancel_requested"
-                    ? t("orders.cancelRequested", { id: o.publicId })
-                    : mode === "refunded"
-                      ? t("orders.refunded", { id: o.publicId })
-                      : t("orders.cancelled", { id: o.publicId }),
-                );
+                const dayLabel = [
+                  o.mealType ? mealLabel(o.mealType, t) : null,
+                  friendlyServiceDate(o.serviceDate, locale, {
+                    today: t("common.today"),
+                    tomorrow: t("common.tomorrow"),
+                  }),
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
+                if (opts?.nested) {
+                  setMsg(
+                    mode === "cancel_requested"
+                      ? t("orders.cancelRequested", { id: o.publicId })
+                      : mode === "refunded"
+                        ? t("orders.refundedDay", { date: dayLabel })
+                        : t("orders.skippedDay", { date: dayLabel }),
+                  );
+                } else {
+                  setMsg(
+                    mode === "cancel_requested"
+                      ? t("orders.cancelRequested", { id: o.publicId })
+                      : mode === "refunded"
+                        ? t("orders.refunded", { id: o.publicId })
+                        : t("orders.cancelled", { id: o.publicId }),
+                  );
+                }
                 load();
               }}
             />
@@ -632,6 +673,7 @@ function OrdersInner() {
                   <p className="order-row-meta">
                     {lines.map((l) => l.serviceDate.slice(5)).join(" · ")}
                   </p>
+                  <p className="order-week-help muted">{t("orders.weekPlanHelp")}</p>
                 </div>
                 <div className="order-row-price">₹{(weekTotal / 100).toFixed(0)}</div>
               </div>

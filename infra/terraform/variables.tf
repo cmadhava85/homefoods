@@ -121,6 +121,12 @@ variable "mock_payments" {
   default     = true
 }
 
+variable "razorpay_route_enabled" {
+  type        = bool
+  description = "When true, EOD transfers to cook Route linked accounts (acc_…). Keep false while RBI/PA-blocked."
+  default     = false
+}
+
 variable "mock_whatsapp" {
   type        = bool
   description = "When false, API/worker use Meta Cloud API"

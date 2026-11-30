@@ -43,6 +43,8 @@ create_scheduler = true
 
 # Keep mocks on until webhooks are public
 mock_payments = true
+# Route transfers to cook acc_… — leave false while RBI/PA-blocked (Mark paid)
+razorpay_route_enabled = false
 mock_whatsapp = true
 mock_auth     = true
 auth_enforce  = true

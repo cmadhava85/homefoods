@@ -93,7 +93,10 @@ export function ConfirmPayDialog({
         <dl className="confirm-pay-sum">
           {summary.discountPaise > 0 ? (
             <div>
-              <dt>{t("confirm.weekOff")}</dt>
+              <dt>
+                {t("confirm.weekOff")}
+                <small className="muted">{t("confirm.weekOffHelp")}</small>
+              </dt>
               <dd>−₹{formatInrAmount(summary.discountPaise)}</dd>
             </div>
           ) : null}
@@ -152,8 +155,13 @@ export function ConfirmPayDialog({
         ) : null}
 
         {summary.cutoff ? <p className="muted">{t("confirm.cutoff", { time: summary.cutoff })}</p> : null}
-        <p className="muted">
-          <Link href="/legal/refunds" target="_blank">
+        <p className="muted confirm-pay-legal">
+          {t("confirm.agreeTerms")}{" "}
+          <Link href="/legal/terms" target="_blank" rel="noopener noreferrer">
+            {t("confirm.termsLink")}
+          </Link>
+          {" · "}
+          <Link href="/legal/refunds" target="_blank" rel="noopener noreferrer">
             {t("confirm.policy")}
           </Link>
         </p>

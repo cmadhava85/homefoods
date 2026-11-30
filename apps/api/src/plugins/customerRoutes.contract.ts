@@ -212,6 +212,12 @@ export const CancelBody = z
   })
   .describe("Cancel options");
 
+export const ChangeOrderAddressBody = z
+  .object({
+    addressId: Id.describe("Saved address id from /me/addresses"),
+  })
+  .describe("Change delivery drop before cut-off");
+
 // ---------------------------------------------------------------------------
 // Response schemas
 // ---------------------------------------------------------------------------
@@ -395,8 +401,23 @@ const RedactedOrderBase = {
 };
 
 const CheckoutOrderLine = z
-  .object({ ...RedactedOrderBase, lineTotalPaise: Paise })
+  .object({
+    ...RedactedOrderBase,
+    lineTotalPaise: Paise,
+    cancellable: z.boolean().optional().describe("This day alone can be cancelled now"),
+    cancelRequestable: z.boolean().optional().describe("This day alone can be requested for cancel"),
+  })
   .describe("Checkout day-line (PII only for owner/staff)");
+
+const CancelPreview = z
+  .object({
+    refundPaise: Paise.describe("Amount returned if cancelled now"),
+    discountRemovedPaise: Paise.describe("Week discount taken back from the remaining days"),
+    feeKeptPaise: Paise.describe("Platform fee moved onto a remaining day (not refunded)"),
+    creditPartPaise: Paise.describe("Part of the refund that returns as credit regardless (credit was used)"),
+    remainingDays: z.number().int().min(0).max(42),
+  })
+  .describe("Cancel-one-day refund preview");
 
 const OrderView = z
   .object({
@@ -406,6 +427,7 @@ const OrderView = z
     canReorder: z.boolean(),
     deliveryWindow: Label.nullable(),
     kitchenDeliveryType: LogisticsMode,
+    cookContactMobile: MobileOut.nullable().optional().describe("Owner/staff: kitchen WhatsApp number"),
     pickup: PickupReveal.describe("Null for non-pickup orders and in the public view"),
     roleOnOrder: RoleOnOrder,
     awaitingFamilyPay: z.boolean(),
@@ -421,6 +443,15 @@ const OrderView = z
       .nullable(),
     paymentUrl: Url.optional().describe("Only while awaiting payment"),
     qrImageUrl: QrImageUrl,
+    refund: z
+      .object({
+        amountPaise: Paise,
+        toCreditPaise: Paise.describe("Returned as instant LocalMeals credit"),
+        toSourcePaise: Paise.describe("Returned to the original UPI / bank"),
+      })
+      .nullable()
+      .optional()
+      .describe("Owner/staff view only; null when nothing was refunded"),
   })
   .describe("Order view — redacted (no mobiles / address) unless the caller owns or runs the order");
 
@@ -1055,6 +1086,32 @@ export const customerOperations = defineOperations([
         .max(50),
     }),
     errors: KITCHEN_404,
+  },
+  {
+    method: "get",
+    path: "/orders/:publicId/cancel-preview",
+    operationId: "previewCancelOrder",
+    summary: "Refund this day would get if cancelled now (customer owner only; read-only)",
+    tags: ["Orders"],
+    access: "session",
+    params: PublicIdParams,
+    response: CancelPreview,
+  },
+  {
+    method: "patch",
+    path: "/orders/:publicId/address",
+    operationId: "changeOrderAddress",
+    summary: "Change delivery address before cut-off (saved address only; rejects out-of-range / higher fee)",
+    tags: ["Orders"],
+    access: "customer",
+    params: PublicIdParams,
+    body: ChangeOrderAddressBody,
+    response: z.object({
+      publicId: OrderPublicId,
+      deliveryTargetAddress: Text(1000),
+      addressId: Id.nullable(),
+      status: Text(32),
+    }),
   },
   {
     method: "post",

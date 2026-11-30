@@ -7077,6 +7077,18 @@
                         "maximum": 10000000000000,
                         "description": "Aggregate amount in paise"
                       },
+                      "paidPaise": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 10000000000000,
+                        "description": "Already paid outside Route"
+                      },
+                      "duePaise": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 10000000000000,
+                        "description": "Still owed: netPaise − paidPaise"
+                      },
                       "orderCount": {
                         "type": "integer",
                         "minimum": 0,
@@ -7141,6 +7153,8 @@
                       "clawbackPaise",
                       "pendingClawbackPaise",
                       "netPaise",
+                      "paidPaise",
+                      "duePaise",
                       "orderCount",
                       "status",
                       "gatewayBatchId",
@@ -7351,6 +7365,12 @@
                       "maxLength": 2000,
                       "nullable": true
                     },
+                    "paidPaise": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 10000000000000,
+                      "description": "Already paid outside Route"
+                    },
                     "createdAt": {
                       "type": "string",
                       "maxLength": 40,
@@ -7371,6 +7391,7 @@
                     "manualPaidAt",
                     "manualUtr",
                     "manualNote",
+                    "paidPaise",
                     "createdAt"
                   ],
                   "additionalProperties": false,
@@ -7411,6 +7432,167 @@
           },
           "404": {
             "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/settlements/manual-pay-bulk": {
+      "post": {
+        "operationId": "adminMarkSettlementsPaidBulk",
+        "summary": "Mark several settlements paid with one UTR / bank batch reference",
+        "tags": [
+          "Admin"
+        ],
+        "x-access": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483647,
+                      "description": "Numeric id"
+                    },
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "description": "Settlement ids paid in this batch"
+                  },
+                  "utr": {
+                    "type": "string",
+                    "minLength": 4,
+                    "maxLength": 80,
+                    "description": "Shared UTR / bank batch reference"
+                  },
+                  "note": {
+                    "type": "string",
+                    "maxLength": 2000
+                  }
+                },
+                "required": [
+                  "ids",
+                  "utr"
+                ],
+                "additionalProperties": false,
+                "description": "Mark several settlements paid with one reference"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "results": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 2147483647,
+                            "description": "Numeric id"
+                          },
+                          "ok": {
+                            "type": "boolean"
+                          },
+                          "error": {
+                            "type": "string",
+                            "maxLength": 200
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "ok"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "maxItems": 100
+                    },
+                    "paidCount": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 1000000,
+                      "description": "Count"
+                    }
+                  },
+                  "required": [
+                    "results",
+                    "paidCount"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Per-settlement outcome of a bulk mark-paid"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (validation or business rule)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in / invalid credentials or signature",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Signed in but not allowed for this resource",
             "content": {
               "application/json": {
                 "schema": {
@@ -7565,6 +7747,12 @@
                             "maxLength": 2000,
                             "nullable": true
                           },
+                          "paidPaise": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 10000000000000,
+                            "description": "Already paid outside Route"
+                          },
                           "createdAt": {
                             "type": "string",
                             "maxLength": 40,
@@ -7585,6 +7773,7 @@
                           "manualPaidAt",
                           "manualUtr",
                           "manualNote",
+                          "paidPaise",
                           "createdAt"
                         ],
                         "additionalProperties": false,
@@ -11688,10 +11877,12 @@
                             "description": "ISO-8601 timestamp"
                           },
                           "cancellable": {
-                            "type": "boolean"
+                            "type": "boolean",
+                            "description": "This day alone can be cancelled now"
                           },
                           "cancelRequestable": {
-                            "type": "boolean"
+                            "type": "boolean",
+                            "description": "This day alone can be requested for cancel"
                           },
                           "hasDeliveryAddress": {
                             "type": "boolean",
@@ -11746,8 +11937,6 @@
                           "partnerTrackingUrl",
                           "channel",
                           "createdAt",
-                          "cancellable",
-                          "cancelRequestable",
                           "lineTotalPaise"
                         ],
                         "additionalProperties": false,
@@ -26707,6 +26896,12 @@
                             "maxLength": 2000,
                             "nullable": true
                           },
+                          "paidPaise": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 10000000000000,
+                            "description": "Already paid outside Route"
+                          },
                           "createdAt": {
                             "type": "string",
                             "maxLength": 40,
@@ -26727,6 +26922,7 @@
                           "manualPaidAt",
                           "manualUtr",
                           "manualNote",
+                          "paidPaise",
                           "createdAt"
                         ],
                         "additionalProperties": false,
@@ -32191,6 +32387,37 @@
                       "maxLength": 2048,
                       "description": "Pickup UPI QR image while awaiting payment",
                       "nullable": true
+                    },
+                    "refund": {
+                      "type": "object",
+                      "properties": {
+                        "amountPaise": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 100000000,
+                          "description": "Amount in paise (₹1 = 100)"
+                        },
+                        "toCreditPaise": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 100000000,
+                          "description": "Returned as instant LocalMeals credit"
+                        },
+                        "toSourcePaise": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 100000000,
+                          "description": "Returned to the original UPI / bank"
+                        }
+                      },
+                      "required": [
+                        "amountPaise",
+                        "toCreditPaise",
+                        "toSourcePaise"
+                      ],
+                      "additionalProperties": false,
+                      "nullable": true,
+                      "description": "Owner/staff view only; null when nothing was refunded"
                     }
                   },
                   "required": [
@@ -33542,6 +33769,150 @@
                   ],
                   "additionalProperties": false,
                   "description": "Order day-line"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (validation or business rule)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in / invalid credentials or signature",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Signed in but not allowed for this resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/orders/{publicId}/cancel-preview": {
+      "get": {
+        "operationId": "previewCancelOrder",
+        "summary": "Refund this day would get if cancelled now (customer owner only; read-only)",
+        "tags": [
+          "Orders"
+        ],
+        "x-access": "session",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "publicId",
+            "in": "path",
+            "required": true,
+            "description": "Order public id, e.g. LM-72A1417C34",
+            "schema": {
+              "type": "string",
+              "minLength": 4,
+              "maxLength": 20,
+              "pattern": "^LM-[A-Za-z0-9]{1,17}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "refundPaise": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 100000000,
+                      "description": "Amount returned if cancelled now"
+                    },
+                    "discountRemovedPaise": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 100000000,
+                      "description": "Week discount taken back from the remaining days"
+                    },
+                    "feeKeptPaise": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 100000000,
+                      "description": "Platform fee moved onto a remaining day (not refunded)"
+                    },
+                    "creditPartPaise": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 100000000,
+                      "description": "Part of the refund that returns as credit regardless (credit was used)"
+                    },
+                    "remainingDays": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 42
+                    }
+                  },
+                  "required": [
+                    "refundPaise",
+                    "discountRemovedPaise",
+                    "feeKeptPaise",
+                    "creditPartPaise",
+                    "remainingDays"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Cancel-one-day refund preview"
                 }
               }
             }
@@ -42216,6 +42587,12 @@
                           "maxLength": 2000,
                           "nullable": true
                         },
+                        "paidPaise": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 10000000000000,
+                          "description": "Already paid outside Route"
+                        },
                         "createdAt": {
                           "type": "string",
                           "maxLength": 40,
@@ -42236,6 +42613,7 @@
                         "manualPaidAt",
                         "manualUtr",
                         "manualNote",
+                        "paidPaise",
                         "createdAt"
                       ],
                       "additionalProperties": false,

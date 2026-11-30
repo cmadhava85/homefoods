@@ -214,15 +214,45 @@ export function assertValidCutoff(hour: number, minute: number): void {
   }
 }
 
-/** Returns true if orders for this meal on serviceDate are still open. */
+/**
+ * Absolute cut-off instant for a meal on serviceDate (Asia/Kolkata).
+ *
+ * Cut-off must be before delivery. An evening clock (e.g. 23:59) with a noon/morning
+ * delivery window means **the night before** — not 23:59 on the service day (which
+ * would keep "Ordering open" after the dabba left). If the cut-off clock on the
+ * service day would fall at/after delivery start, apply it on the previous day.
+ */
+export function cutoffAt(
+  meal: MealPeriod,
+  serviceDate: string,
+  config: CutoffConfig = defaultCutoffConfig(),
+  deliveryWindow?: DeliveryWindow,
+): Date {
+  const window = deliveryWindow ?? defaultMealSchedule(meal).deliveryWindow;
+  const cutoffMins = config.hour * 60 + config.minute;
+  const deliveryMins = window.startHour * 60 + window.startMinute;
+  const date =
+    cutoffMins >= deliveryMins ? addDaysISO(serviceDate, -1) : serviceDate;
+  return appZoneDateTime(date, config.hour, config.minute);
+}
+
+/**
+ * True if normal orders for this meal/serviceDate are still open.
+ * Home cooks deliver **once** per meal window — close at the earlier of
+ * (configured cut-off) and (delivery window start). Never accept after the dabba left.
+ */
 export function isBeforeCutoff(
-  _meal: MealPeriod,
+  meal: MealPeriod,
   now: Date,
   serviceDate: string,
   config: CutoffConfig = defaultCutoffConfig(),
+  deliveryWindow?: DeliveryWindow,
 ): boolean {
-  const cutoff = appZoneDateTime(serviceDate, config.hour, config.minute);
-  return now.getTime() < cutoff.getTime();
+  const window = deliveryWindow ?? defaultMealSchedule(meal).deliveryWindow;
+  const cutoff = cutoffAt(meal, serviceDate, config, window);
+  const deliveryStart = deliveryWindowStartAt(serviceDate, window);
+  const closesAt = cutoff.getTime() <= deliveryStart.getTime() ? cutoff : deliveryStart;
+  return now.getTime() < closesAt.getTime();
 }
 
 export function isAtOrPastCutoff(
@@ -230,8 +260,9 @@ export function isAtOrPastCutoff(
   now: Date,
   serviceDate: string,
   config: CutoffConfig,
+  deliveryWindow?: DeliveryWindow,
 ): boolean {
-  return !isBeforeCutoff(meal, now, serviceDate, config);
+  return !isBeforeCutoff(meal, now, serviceDate, config, deliveryWindow);
 }
 
 export function serviceDateISO(d = new Date()): string {
@@ -314,7 +345,7 @@ export function assertLateOrderTiming(
   deliveryWindow: DeliveryWindow,
   closeHoursBeforeDelivery = LATE_ORDER_CLOSE_HOURS_BEFORE_DELIVERY,
 ): void {
-  if (isBeforeCutoff(meal, now, serviceDate, cutoff)) {
+  if (isBeforeCutoff(meal, now, serviceDate, cutoff, deliveryWindow)) {
     throw new Error(
       `Cut-off not reached yet (${formatCutoffLabel(cutoff)}) — place a normal order`,
     );

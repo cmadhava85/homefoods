@@ -9,6 +9,7 @@ import { and, eq, inArray, like, sql } from "drizzle-orm";
 import {
   adminActionLog,
   closeDb,
+  cookLedger,
   cookProfiles,
   createDb,
   cutoffLocks,
@@ -31,6 +32,7 @@ import {
   declineCancelRequest,
   expireStalePaymentHolds,
   markOrderPaid,
+  previewLineCancel,
   usedKitchenDayQty,
 } from "./services/orders.js";
 import { refundOrder } from "./services/admin.js";
@@ -44,8 +46,7 @@ import {
   customerWithAddress,
   loginAdmin,
   loginCook,
-  testMobile,
-} from "./testHelpers.js";
+  testMobile, OPEN_LUNCH_MEAL_SETTINGS } from "./testHelpers.js";
 
 process.env.LUNCH_CUTOFF_HOUR = "23";
 process.env.LUNCH_CUTOFF_MINUTE = "59";
@@ -123,7 +124,7 @@ describe("money lifecycle + concurrency regressions", () => {
       method: "PATCH",
       url: `/cooks/${SLUG}/meal-settings/LUNCH`,
       headers: cookHeaders,
-      payload: { cutoffHour: 23, cutoffMinute: 59 },
+      payload: OPEN_LUNCH_MEAL_SETTINGS,
     });
     const cook = (await db.query.cookProfiles.findFirst({ where: eq(cookProfiles.slugHandle, SLUG) }))!;
     cookId = cook.id;
@@ -368,9 +369,24 @@ describe("money lifecycle + concurrency regressions", () => {
       .weekDiscountMinDays;
     await db.update(cookProfiles).set({ weekDiscountMinDays: 3 }).where(eq(cookProfiles.id, cookId));
     try {
+      // Preview must match the real refund exactly (it shares the rebalance plan).
+      const p1 = await previewLineCancel(db, await reload(first.id));
+      assert.equal(p1.discountRemovedPaise, 3 * disc);
+      assert.equal(p1.feeKeptPaise, 700);
+      const anon = await app.inject({ method: "GET", url: `/orders/${first.publicId}/cancel-preview` });
+      assert.equal(anon.statusCode, 401);
+      const stranger = await customerWithAddress(app, testMobile("84"));
+      const peek = await app.inject({
+        method: "GET",
+        url: `/orders/${first.publicId}/cancel-preview`,
+        headers: stranger.headers,
+      });
+      assert.ok(peek.statusCode >= 400, `another customer must not preview: ${peek.statusCode}`);
+
       // 4 lines remain 3 lines but only 2 calendar days → below minDays=3 → discount clawed back.
       await refundOrder(db, { orderId: first.id, mode: "FULL", reason: "customer cancel", rebalanceCheckout: true });
       const [r1] = await refundRows(first.id);
+      assert.equal(r1.amountPaise, p1.refundPaise, "preview equals the actual refund");
       assert.equal(
         r1.amountPaise,
         first.foodPaise * first.qty - 4 * disc + first.deliveryPaise,
@@ -381,7 +397,10 @@ describe("money lifecycle + concurrency regressions", () => {
 
       // Cancel the rest one by one — the customer must get back exactly what they paid in total.
       for (const line of [d2, d3Lunch, d3Dinner]) {
+        const p = await previewLineCancel(db, await reload(line.id));
         await refundOrder(db, { orderId: line.id, mode: "FULL", reason: "customer cancel", rebalanceCheckout: true });
+        const [r] = await refundRows(line.id);
+        assert.equal(r.amountPaise, p.refundPaise, `preview equals refund for ${line.serviceDate}`);
       }
       const refunded = (
         await db
@@ -397,6 +416,12 @@ describe("money lifecycle + concurrency regressions", () => {
 
   it("R7: concurrent EOD runs settle each order once; a later run appends to the same batch", async () => {
     const date = `2019-${String((Date.now() % 12) + 1).padStart(2, "0")}-${String((Date.now() % 27) + 1).padStart(2, "0")}`;
+    // Earlier runs may have left a batch on this pseudo-random date — detach its orders first (FK).
+    const leftover = await db.select({ id: settlements.id }).from(settlements).where(and(eq(settlements.cookId, cookId), eq(settlements.businessDate, date)));
+    if (leftover.length) {
+      await db.update(orders).set({ settlementId: null }).where(inArray(orders.settlementId, leftover.map((r) => r.id)));
+      await db.delete(cookLedger).where(inArray(cookLedger.settlementId, leftover.map((r) => r.id)));
+    }
     await db.delete(settlements).where(and(eq(settlements.cookId, cookId), eq(settlements.businessDate, date)));
     const template = await paidOrder();
     const delivered = { status: "DELIVERED" as const, serviceDate: date, settlementHold: false, settlementId: null, checkoutId: null };
@@ -417,6 +442,84 @@ describe("money lifecycle + concurrency regressions", () => {
     assert.equal(rows.length, 1);
     assert.equal(rows[0].orderCount, 3);
     assert.equal(rows[0].grossPaise, [...first, late].reduce((n, o) => n + foodNet(o), 0));
+  });
+
+  it("R7b: a catch-up after Mark paid reopens only the unpaid difference; double clicks pay once", async () => {
+    const date = `2018-${String((Date.now() % 12) + 1).padStart(2, "0")}-${String((Date.now() % 27) + 1).padStart(2, "0")}`;
+    const cook = (await db.query.cookProfiles.findFirst({ where: eq(cookProfiles.id, cookId) }))!;
+    // Manual-pay path only (no Route linked account).
+    await db
+      .update(cookProfiles)
+      .set({ payoutBeneficiaryRef: null, payoutUpiId: "csk@upi" })
+      .where(eq(cookProfiles.id, cookId));
+    try {
+      const old = await db.query.settlements.findFirst({
+        where: and(eq(settlements.cookId, cookId), eq(settlements.businessDate, date)),
+      });
+      if (old) {
+        await db.update(orders).set({ settlementId: null }).where(eq(orders.settlementId, old.id));
+        await db.delete(cookLedger).where(eq(cookLedger.settlementId, old.id));
+        await db.delete(settlements).where(eq(settlements.id, old.id));
+      }
+      const template = await paidOrder();
+      const delivered = { status: "DELIVERED" as const, serviceDate: date, settlementHold: false, settlementId: null, checkoutId: null };
+      await cloneLine(template, delivered);
+      await runEodSettlement(db, date);
+      let [row] = await db.select().from(settlements).where(and(eq(settlements.cookId, cookId), eq(settlements.businessDate, date)));
+      assert.equal(row.status, "AWAITING_MANUAL_PAY");
+      const firstNet = row.netPaise;
+
+      const pay = () =>
+        app.inject({
+          method: "POST",
+          url: `/admin/settlements/${row.id}/manual-pay`,
+          headers: adminHeaders,
+          payload: { utr: `UTR${date.replaceAll("-", "")}` },
+        });
+      const [a, b] = await Promise.all([pay(), pay()]);
+      assert.equal(a.statusCode, 200, a.body);
+      assert.equal(b.statusCode, 200, b.body);
+      const payouts = () =>
+        db
+          .select()
+          .from(cookLedger)
+          .where(and(eq(cookLedger.settlementId, row.id), eq(cookLedger.entryType, "MANUAL_PAYOUT")));
+      assert.equal((await payouts()).length, 1, "double click must record one payout");
+
+      // Dinner delivered after the cook was paid → catch-up append.
+      await cloneLine(template, delivered);
+      await runEodSettlement(db, date);
+      [row] = await db.select().from(settlements).where(eq(settlements.id, row.id));
+      assert.equal(row.status, "AWAITING_MANUAL_PAY");
+      assert.equal(row.manualPaidAt, null);
+      assert.equal(row.paidPaise, firstNet);
+      const catchUp = row.netPaise - firstNet;
+      assert.ok(catchUp > 0);
+
+      const list = await app.inject({ method: "GET", url: "/admin/settlements?filter=open", headers: adminHeaders });
+      const listed = list.json().find((s: { id: number }) => s.id === row.id);
+      assert.ok(listed, "reopened settlement must be listed as open");
+      assert.equal(listed.duePaise, catchUp);
+
+      const bulk = await app.inject({
+        method: "POST",
+        url: "/admin/settlements/manual-pay-bulk",
+        headers: adminHeaders,
+        payload: { ids: [row.id], utr: "BULKREF01" },
+      });
+      assert.equal(bulk.statusCode, 200, bulk.body);
+      assert.equal(bulk.json().paidCount, 1);
+      const all = await payouts();
+      assert.deepEqual(all.map((p) => p.amountPaise).sort((x, y) => x - y), [catchUp, firstNet].sort((x, y) => x - y));
+      [row] = await db.select().from(settlements).where(eq(settlements.id, row.id));
+      assert.equal(row.status, "MANUAL_PAID");
+      assert.equal(row.paidPaise, row.netPaise);
+    } finally {
+      await db
+        .update(cookProfiles)
+        .set({ payoutBeneficiaryRef: cook.payoutBeneficiaryRef, payoutUpiId: cook.payoutUpiId })
+        .where(eq(cookProfiles.id, cookId));
+    }
   });
 
   it("R5: admin actions are audited with the signed-in admin's mobile", async () => {
@@ -541,7 +644,7 @@ describe("money lifecycle + concurrency regressions", () => {
         method: "PATCH",
         url: `/cooks/${SLUG}/meal-settings/LUNCH`,
         headers: cookHeaders,
-        payload: { cutoffHour: 23, cutoffMinute: 59 },
+        payload: OPEN_LUNCH_MEAL_SETTINGS,
       });
       await db
         .delete(cutoffLocks)

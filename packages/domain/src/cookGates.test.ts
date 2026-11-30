@@ -4,6 +4,7 @@ import {
   assertCanAcceptPaidOrders,
   canAcceptPaidOrders,
   hasCookPayoutDetails,
+  isLikelyUpiVpa,
 } from "./cookGates.js";
 
 describe("cook LIVE/FSSAI gates", () => {
@@ -84,5 +85,15 @@ describe("cook LIVE/FSSAI gates", () => {
       () => assertCanAcceptPaidOrders({ ...live, isActive: false }),
       /LIVE|FSSAI|payout/i,
     );
+  });
+
+  it("checks UPI VPA shape without claiming the address exists", () => {
+    assert.equal(isLikelyUpiVpa("cook@upi"), true);
+    assert.equal(isLikelyUpiVpa("amma.priya@oksbi"), true);
+    assert.equal(isLikelyUpiVpa("  name@ybl  "), true);
+    assert.equal(isLikelyUpiVpa("not-an-upi"), false);
+    assert.equal(isLikelyUpiVpa("@upi"), false);
+    assert.equal(isLikelyUpiVpa("name@"), false);
+    assert.equal(isLikelyUpiVpa(""), false);
   });
 });

@@ -11,6 +11,7 @@ import {
   RAZORPAY_MIN_LINK_TTL_SEC,
   RazorpayPaymentProvider,
   UNPAID_HOLD_TTL_SEC,
+  isRazorpayRouteEnabled,
 } from "./payments.js";
 
 describe("MockPaymentProvider", () => {
@@ -218,6 +219,50 @@ describe("classifyPaymentWebhook", () => {
     assert.equal(e.paymentId, "pay_ok");
   });
 
+  it("payment.captured falls back to description + qr_code_id / sibling entities", () => {
+    const byDesc = classifyPaymentWebhook({
+      event: "payment.captured",
+      payload: {
+        payment: {
+          entity: {
+            id: "pay_d",
+            amount: 5000,
+            description: "LocalMeals LM-DESC99",
+            notes: {},
+          },
+        },
+      },
+    });
+    assert.equal(byDesc.orderPublicId, "LM-DESC99");
+    assert.equal(byDesc.gatewayTxnId, undefined);
+
+    const byQr = classifyPaymentWebhook({
+      event: "payment.captured",
+      payload: {
+        payment: {
+          entity: {
+            id: "pay_q",
+            amount: 5000,
+            qr_code_id: "qr_from_field",
+            notes: { orderPublicId: "LM-QR1" },
+          },
+        },
+      },
+    });
+    assert.equal(byQr.gatewayTxnId, "qr_from_field");
+
+    const bySibling = classifyPaymentWebhook({
+      event: "payment.authorized",
+      payload: {
+        payment_link: { entity: { id: "plink_sib", notes: { orderPublicId: "LM-SIB" } } },
+        payment: { entity: { id: "pay_a", notes: {} } },
+      },
+    });
+    assert.equal(bySibling.kind, "PAYMENT_AUTHORIZED");
+    assert.equal(bySibling.gatewayTxnId, "plink_sib");
+    assert.equal(bySibling.orderPublicId, "LM-SIB");
+  });
+
   it("classifies refund.processed", () => {
     const e = classifyPaymentWebhook({
       event: "refund.processed",
@@ -332,5 +377,64 @@ describe("Razorpay UPI QR (pickup)", () => {
     assert.equal(e.paymentId, "pay_Q");
     assert.equal(e.amountPaise, 9000);
     assert.equal(e.orderPublicId, "LM-Q1");
+  });
+
+  it("getPaymentLinkStatus maps a captured QR payment to paid (confirm-return path)", async () => {
+    process.env.RAZORPAY_KEY_ID = "rzp_test_k";
+    process.env.RAZORPAY_KEY_SECRET = "rzp_test_s";
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: string) => {
+      assert.match(String(url), /\/payments\/qr_codes\/qr_T1\/payments$/);
+      return new Response(
+        JSON.stringify({
+          items: [
+            { id: "pay_auth", status: "authorized", amount: 9000 },
+            { id: "pay_cap", status: "captured", amount: 9000 },
+          ],
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+    try {
+      const pay = new RazorpayPaymentProvider();
+      const live = await pay.getPaymentLinkStatus!("qr_T1");
+      assert.equal(live.status, "paid");
+      assert.equal(live.paymentId, "pay_cap");
+      assert.equal(live.amountPaise, 9000);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("getPaymentLinkStatus leaves unpaid QR as created", async () => {
+    process.env.RAZORPAY_KEY_ID = "rzp_test_k";
+    process.env.RAZORPAY_KEY_SECRET = "rzp_test_s";
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ items: [] }), { status: 200 })) as typeof fetch;
+    try {
+      const live = await new RazorpayPaymentProvider().getPaymentLinkStatus!("qr_empty");
+      assert.equal(live.status, "created");
+      assert.equal(live.paymentId, null);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
+
+describe("isRazorpayRouteEnabled", () => {
+  it("defaults off; only true when explicitly enabled", () => {
+    const prev = process.env.RAZORPAY_ROUTE_ENABLED;
+    try {
+      delete process.env.RAZORPAY_ROUTE_ENABLED;
+      assert.equal(isRazorpayRouteEnabled(), false);
+      process.env.RAZORPAY_ROUTE_ENABLED = "false";
+      assert.equal(isRazorpayRouteEnabled(), false);
+      process.env.RAZORPAY_ROUTE_ENABLED = "true";
+      assert.equal(isRazorpayRouteEnabled(), true);
+    } finally {
+      if (prev === undefined) delete process.env.RAZORPAY_ROUTE_ENABLED;
+      else process.env.RAZORPAY_ROUTE_ENABLED = prev;
+    }
   });
 });

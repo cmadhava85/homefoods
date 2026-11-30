@@ -18,6 +18,7 @@ import { CookDeskHero } from "./CookDeskHero";
 import { CookSettingsCards } from "./CookSettingsCards";
 import { CateringDeskPanel } from "./CateringDeskPanel";
 import type { DeskReview, Manifest, MealType, MenuItem, WaFeedItem } from "./types";
+import { formatInr, formatInrAmount } from "@/lib/money";
 import { friendlyServiceDate } from "@/lib/serviceDate";
 
 type ManifestOrder = Manifest["orders"][number];
@@ -25,6 +26,31 @@ type DeskStop = CookStopGroup<ManifestOrder>;
 
 function mapsLinkForAddress(address: string) {
   return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(address)}`;
+}
+
+function weekdayFromISO(iso: string) {
+  const [y, m, d] = iso.split("-").map(Number);
+  if (!y || !m || !d) return 1;
+  return new Date(y, m - 1, d).getDay();
+}
+
+/** Next calendar date (YYYY-MM-DD) that falls on `dow` (0=Sun), from `fromIso` or today IST. */
+function nextIsoForDow(dow: number, fromIso?: string) {
+  const base = fromIso
+    ? new Date(`${fromIso}T12:00:00`)
+    : new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
+  if (Number.isNaN(base.getTime())) return fromIso || "";
+  const cur = new Date(base.getFullYear(), base.getMonth(), base.getDate(), 12);
+  for (let i = 0; i < 8; i++) {
+    if (cur.getDay() === dow) {
+      const yyyy = cur.getFullYear();
+      const mm = String(cur.getMonth() + 1).padStart(2, "0");
+      const dd = String(cur.getDate()).padStart(2, "0");
+      return `${yyyy}-${mm}-${dd}`;
+    }
+    cur.setDate(cur.getDate() + 1);
+  }
+  return fromIso || "";
 }
 
 const DAY_KEYS = [
@@ -54,6 +80,12 @@ function CookDeskInner() {
     friendlyServiceDate(iso, locale, { today: t("common.today"), tomorrow: t("common.tomorrow") });
   const dayLabels = DAY_KEYS.map((k) => t(k));
   const mealTabs = MEAL_IDS.map((id) => ({ id, label: t(MEAL_KEYS[id]) }));
+  const payoutStatusLabel = (status: string) => {
+    if (status === "PAID") return t("cook.payoutPaid");
+    if (status === "PENDING") return t("cook.payoutAwaiting");
+    if (status === "NONE") return t("cook.payoutAfterEod");
+    return t("cook.payoutProcessing");
+  };
   const [mealType, setMealType] = useState<MealType>("LUNCH");
   const [mealEnabled, setMealEnabled] = useState(true);
   const [data, setData] = useState<Manifest | null>(null);
@@ -89,6 +121,12 @@ function CookDeskInner() {
   const [serviceDate, setServiceDate] = useState<string>("");
   const [tab, setTab] = useState<"day" | "week">("day");
   const [deskPanel, setDeskPanel] = useState<"run" | "menu" | "reviews" | "party">("run");
+  /** Today’s run: Active = open stops; other chips zoom one pile. */
+  const [runFilter, setRunFilter] = useState<
+    "active" | "toCook" | "kitchen" | "out" | "done" | "all"
+  >("active");
+  const [expandedStops, setExpandedStops] = useState<Record<string, boolean>>({});
+  const [runMoreOpen, setRunMoreOpen] = useState(false);
   const cateringOn = flagOn(useFeatureFlags(), "catering_enabled");
   const [deskReviews, setDeskReviews] = useState<DeskReview[]>([]);
   const [reviewSummary, setReviewSummary] = useState<{
@@ -170,6 +208,9 @@ function CookDeskInner() {
     }>
   >([]);
   const [postingSavedId, setPostingSavedId] = useState<number | null>(null);
+  const [clearingDay, setClearingDay] = useState(false);
+  /** Dated + weekly-for-day plate count for the calendar day last loaded in day view. */
+  const [dayPlateCount, setDayPlateCount] = useState(0);
 
   useEffect(() => {
     if (user?.role === "COOK" && user.cookSlug && user.cookSlug !== slug) {
@@ -191,10 +232,16 @@ function CookDeskInner() {
             setWeekByDay(json.byDay ?? {});
             setMenus(json.menus ?? []);
           } else {
-            setMenus(json.menus ?? []);
-            setWeeklyForDay(json.weeklyForDay ?? []);
+            const dated = (json.menus ?? []) as MenuItem[];
+            const weeklyDay = (json.weeklyForDay ?? []) as MenuItem[];
+            setMenus(dated);
+            setWeeklyForDay(weeklyDay);
+            setDayPlateCount(dated.length + weeklyDay.length);
             setServiceDate(json.serviceDate ?? "");
-            if (!targetDate && json.serviceDate) setTargetDate(json.serviceDate);
+            if (!targetDate && json.serviceDate) {
+              setTargetDate(json.serviceDate);
+              setDayOfWeek(weekdayFromISO(json.serviceDate));
+            }
           }
         })
         .catch((e) => setErr(String(e)));
@@ -707,7 +754,7 @@ function CookDeskInner() {
         method: "PATCH",
         body: JSON.stringify({
           cookDelivery: offerCookDelivery,
-          customerArrange: offerCustomerArrange,
+          customerArrange: false,
           pickupEnabled: pickupOn,
           pickupLandmark: landmark || null,
         }),
@@ -716,7 +763,7 @@ function CookDeskInner() {
       if (!res.ok) throw new Error(json.error ?? "Could not save fulfillment");
       const offers = json.fulfillmentOffers ?? {};
       setOfferCookDelivery(offers.cookDelivery !== false);
-      setOfferCustomerArrange(Boolean(offers.customerArrange));
+      setOfferCustomerArrange(false);
       setPickupOn(Boolean(json.pickupEnabled ?? offers.pickup));
       setPickupLandmark(json.pickupLandmark ?? landmark);
       if (typeof json.pickupPlatformEnabled === "boolean") {
@@ -757,6 +804,7 @@ function CookDeskInner() {
   }
 
   async function postMenuTemplate(id: number) {
+    if (!confirmPostOntoBusyDay()) return;
     setPostingTemplateId(id);
     setErr(null);
     try {
@@ -770,10 +818,32 @@ function CookDeskInner() {
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "Could not post plan");
-      setMsg(t("cook.templatePosted", { n: json.count ?? 0 }));
-      loadMenu();
+      const n = Number(json.count ?? 0);
+      const skipped = Number(json.skipped ?? 0);
+      const whenMsg =
+        skipped > 0
+          ? t("cook.templatePostedSkipped", { n, skipped })
+          : postMode === "weekly"
+            ? t("cook.templatePostedWeekly", {
+                n,
+                day: dayLabels[repeatDow] ?? String(repeatDow),
+              })
+            : t("cook.templatePostedDate", { n, date: menuDate || serviceDate || "—" });
+      setMsg(whenMsg);
+      await loadMenu();
+      // Banner sits at the top of the menu card — bring it into view after Post all.
+      requestAnimationFrame(() => {
+        document
+          .querySelector(".cook-menu-banner.ok")
+          ?.scrollIntoView({ behavior: "smooth", block: "center" });
+      });
     } catch (e) {
       setErr((e as Error).message);
+      requestAnimationFrame(() => {
+        document
+          .querySelector(".cook-menu-banner.err")
+          ?.scrollIntoView({ behavior: "smooth", block: "center" });
+      });
     } finally {
       setPostingTemplateId(null);
     }
@@ -824,7 +894,57 @@ function CookDeskInner() {
     return json.url as string;
   }
 
+  function platesOnPostTarget(): number {
+    if (postMode === "weekly" || tab === "week") {
+      return (weekByDay[String(dayOfWeek)] ?? weekByDay[dayOfWeek] ?? []).length;
+    }
+    return menus.length;
+  }
+
+  function confirmPostOntoBusyDay(): boolean {
+    const n = platesOnPostTarget();
+    if (n < 1) return true;
+    return window.confirm(t("cook.postOntoBusyConfirm", { n }));
+  }
+
+  async function clearTargetPlates() {
+    const weekly = tab === "week" || postMode === "weekly";
+    const dow = dayOfWeek;
+    const dateLabel = targetDate || serviceDate || "—";
+    const items = weekly ? (weekByDay[String(dow)] ?? weekByDay[dow] ?? []) : menus;
+    if (!items.length) return;
+    const ok = window.confirm(
+      weekly
+        ? t("cook.clearWeekdayConfirm", {
+            n: items.length,
+            day: dayLabels[dow] ?? String(dow),
+          })
+        : t("cook.clearDayConfirm", {
+            n: items.length,
+            date: dateLabel,
+          }),
+    );
+    if (!ok) return;
+    setClearingDay(true);
+    setErr(null);
+    setMsg(null);
+    let removed = 0;
+    try {
+      for (const item of items) {
+        const res = await authFetch(`/cooks/${slug}/menu/${item.id}`, { method: "DELETE" });
+        if (res.ok) removed += 1;
+      }
+      setMsg(t("cook.clearDayDone", { n: removed }));
+      loadMenu(tab, targetDate || undefined);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setClearingDay(false);
+    }
+  }
+
   async function addMenuItem() {
+    if (!confirmPostOntoBusyDay()) return;
     setSavingMenu(true);
     setErr(null);
     try {
@@ -927,6 +1047,7 @@ function CookDeskInner() {
   }
 
   async function postSavedPlate(savedId: number) {
+    if (!confirmPostOntoBusyDay()) return;
     setPostingSavedId(savedId);
     setErr(null);
     setMsg(null);
@@ -1066,19 +1187,27 @@ function CookDeskInner() {
 
   function switchMenuTab(next: "day" | "week") {
     setTab(next);
-  }
-
-  function weekdayFromISO(iso: string) {
-    const [y, m, d] = iso.split("-").map(Number);
-    if (!y || !m || !d) return 1;
-    return new Date(y, m - 1, d).getDay();
+    if (next === "week") {
+      // Week view = edit recurring weekday plates; keep selection in sync with post target.
+      setPostMode("weekly");
+      const iso = targetDate || serviceDate;
+      if (iso) setDayOfWeek(weekdayFromISO(iso));
+    } else {
+      setPostMode("date");
+    }
   }
 
   function setMenuDate(next: string) {
     setTargetDate(next);
-    if (postMode === "weekly") {
-      setDayOfWeek(weekdayFromISO(next));
-    }
+    setDayOfWeek(weekdayFromISO(next));
+  }
+
+  function selectWeekday(dow: number) {
+    setDayOfWeek(dow);
+    setPostMode("weekly");
+    setTab("week");
+    const iso = nextIsoForDow(dow, targetDate || serviceDate);
+    if (iso) setTargetDate(iso);
   }
 
   function setRepeatWeekly(on: boolean) {
@@ -1090,8 +1219,22 @@ function CookDeskInner() {
   }
 
   const menuDate = targetDate || serviceDate;
-  const repeatDow = menuDate ? weekdayFromISO(menuDate) : dayOfWeek;
+  /** Source of truth for weekly selection — do not derive only from calendar date (that froze Mon). */
+  const repeatDow = dayOfWeek;
   const menuEmpty = tab === "day" && menus.length === 0 && weeklyForDay.length === 0;
+  const todayMenuEmpty = dayPlateCount === 0;
+  const attentionCount = cancelPending.length + latePending.length;
+  const clearableCount =
+    tab === "week" || postMode === "weekly"
+      ? (weekByDay[String(repeatDow)] ?? weekByDay[repeatDow] ?? []).length
+      : menus.length;
+
+  function openMenuForToday() {
+    setDeskPanel("menu");
+    setTab("day");
+    setPostMode("date");
+    loadMenu("day", targetDate || serviceDate || undefined);
+  }
 
   if (err && !data) {
     return (
@@ -1121,9 +1264,40 @@ function CookDeskInner() {
     ).length,
     done: orders.filter((o) => o.status === "DELIVERED").length,
   };
+  const kitchenCount = queueCounts.cooking + queueCounts.packed;
+  const filteredOrders = orders.filter((o) => {
+    if (runFilter === "all") return true;
+    if (runFilter === "active") {
+      return !["DELIVERED", "CANCELLED", "REFUNDED", "FAILED"].includes(o.status);
+    }
+    if (runFilter === "toCook") {
+      return o.status === "PAID" || o.status === "CANCEL_REQUESTED";
+    }
+    if (runFilter === "kitchen") {
+      return o.status === "COOKING" || o.status === "PACKED";
+    }
+    if (runFilter === "out") {
+      return (
+        o.status === "ASSIGNING_RIDER" ||
+        o.status === "DISPATCHED" ||
+        o.status === "DELAYED"
+      );
+    }
+    if (runFilter === "done") return o.status === "DELIVERED";
+    return true;
+  });
+  const activeCount = orders.filter(
+    (o) => !["DELIVERED", "CANCELLED", "REFUNDED", "FAILED"].includes(o.status),
+  ).length;
+  const runStops = groupCookStops(
+    [...filteredOrders].sort(
+      (a, b) =>
+        Number(b.status === "CANCEL_REQUESTED") - Number(a.status === "CANCEL_REQUESTED"),
+    ),
+  );
 
   return (
-    <main className="cook-desk">
+    <main className={`cook-desk${deskPanel === "run" ? " cook-desk-run" : ""}`}>
       <CookDeskHero
         slug={slug}
         kitchenName={data.cook.kitchenName}
@@ -1147,15 +1321,17 @@ function CookDeskInner() {
           onClick={() => setDeskPanel("run")}
         >
           {t("cook.tabRun")}
+          {attentionCount > 0 ? ` · ${attentionCount}` : ""}
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={deskPanel === "menu"}
           className={deskPanel === "menu" ? "on" : ""}
-          onClick={() => setDeskPanel("menu")}
+          onClick={() => openMenuForToday()}
         >
           {t("cook.tabMenu")}
+          {todayMenuEmpty ? ` · ${t("cook.menuTabEmpty")}` : ""}
         </button>
         <button
           type="button"
@@ -1199,35 +1375,121 @@ function CookDeskInner() {
 
       {deskPanel === "run" ? (
         <>
-          <section className="cook-run-summary" aria-label={t("cook.tabRun")}>
-            <div className="cook-stat">
-              <strong>{orders.length}</strong>
-              <span>{t("cook.stops")}</span>
-            </div>
-            <div className="cook-stat">
-              <strong>{queueCounts.paid}</strong>
-              <span>{t("cook.toCook")}</span>
-            </div>
-            <div className="cook-stat">
-              <strong>{queueCounts.cooking + queueCounts.packed}</strong>
-              <span>{t("cook.inKitchen")}</span>
-            </div>
-            <div className="cook-stat">
-              <strong>{queueCounts.out}</strong>
-              <span>{t("cook.onRoad")}</span>
-            </div>
-            <div className="cook-stat">
-              <strong>{cancelPending.length}</strong>
-              <span>{t("cook.cancelRequests")}</span>
-            </div>
-            <div className="cook-stat">
-              <strong>{latePending.length}</strong>
-              <span>{t("cook.lateAsks")}</span>
-            </div>
+          <section className="cook-today-strip" aria-label={t("cook.todayStrip")}>
+            {attentionCount > 0 ? (
+              <div className="cook-today-attention">
+                <strong>{t("cook.needsYou")}</strong>
+                <div className="cook-today-chips">
+                  {cancelPending.length > 0 ? (
+                    <button
+                      type="button"
+                      className="cook-today-chip tone-warn"
+                      onClick={() =>
+                        document.getElementById("cook-cancel-asks")?.scrollIntoView({
+                          behavior: "smooth",
+                          block: "start",
+                        })
+                      }
+                    >
+                      {t("cook.openCancelAsks", { n: cancelPending.length })}
+                    </button>
+                  ) : null}
+                  {latePending.length > 0 ? (
+                    <button
+                      type="button"
+                      className="cook-today-chip tone-warn"
+                      onClick={() =>
+                        document.getElementById("cook-late-asks")?.scrollIntoView({
+                          behavior: "smooth",
+                          block: "start",
+                        })
+                      }
+                    >
+                      {t("cook.openLateAsks", { n: latePending.length })}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+
+            {data.earnings ? (
+              <div className="cook-today-money">
+                <div className="cook-today-money-main">
+                  <span className="muted">{t("cook.moneyToday")}</span>
+                  <strong>{formatInr(data.earnings.day.foodPaise)}</strong>
+                  <span
+                    className={`chip cook-payout-chip tone-${
+                      data.earnings.payout.status === "PAID"
+                        ? "done"
+                        : data.earnings.payout.status === "PENDING"
+                          ? "warn"
+                          : "neutral"
+                    }`}
+                  >
+                    {payoutStatusLabel(data.earnings.payout.status)}
+                  </span>
+                </div>
+                {(data.earnings.day.commissionPaise ?? 0) > 0 ? (
+                  <p className="muted cook-today-money-note">
+                    {t("cook.commissionToday", {
+                      amount: formatInrAmount(data.earnings.day.commissionPaise ?? 0),
+                    })}
+                  </p>
+                ) : (
+                  <p className="muted cook-today-money-note">{t("cook.earnFoodFull")}</p>
+                )}
+              </div>
+            ) : null}
+
+            {todayMenuEmpty ? (
+              <button type="button" className="btn sm cook-today-menu-cta" onClick={openMenuForToday}>
+                {t("cook.postMenuCta")}
+              </button>
+            ) : null}
           </section>
 
+          <p className="cook-run-summary-line" aria-label={t("cook.tabRun")}>
+            {t("cook.runSummaryLine", {
+              stops: String(orders.length),
+              toCook: String(queueCounts.paid),
+              out: String(queueCounts.out),
+            })}
+            {cancelPending.length > 0
+              ? ` · ${t("cook.cancelRequests")} ${cancelPending.length}`
+              : ""}
+            {latePending.length > 0 ? ` · ${t("cook.lateAsks")} ${latePending.length}` : ""}
+          </p>
+
+          <div className="seg cook-run-filters" role="tablist" aria-label={t("cook.tabRun")}>
+            {(
+              [
+                ["active", t("cook.filterActive"), activeCount],
+                ["toCook", t("cook.filterToCook"), queueCounts.paid],
+                ["kitchen", t("cook.filterKitchen"), kitchenCount],
+                ["out", t("cook.filterOut"), queueCounts.out],
+                ["done", t("cook.filterDone"), queueCounts.done],
+              ] as const
+            ).map(([id, label, count]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={runFilter === id}
+                className={runFilter === id ? "on" : ""}
+                onClick={() => setRunFilter(id)}
+              >
+                {label}
+                {count ? ` · ${count}` : ""}
+              </button>
+            ))}
+          </div>
+
           {cancelPending.length > 0 ? (
-            <section aria-label={t("cook.cancelRequests")} style={{ marginBottom: "0.85rem" }}>
+            <section
+              id="cook-cancel-asks"
+              aria-label={t("cook.cancelRequests")}
+              style={{ marginBottom: "0.85rem" }}
+            >
               <h2 style={{ margin: "0 0 0.5rem" }}>{t("cook.cancelRequests")}</h2>
               {cancelPending.map((o) => (
                 <div key={o.publicId} className="card" style={{ marginBottom: "0.55rem" }}>
@@ -1268,44 +1530,6 @@ function CookDeskInner() {
               ))}
             </section>
           ) : null}
-
-          <div className="cook-run-bar" aria-label={t("cook.tabRun")}>
-            <button
-              className="btn mustard"
-              type="button"
-              onClick={() => post(`/cooks/${slug}/cooking`, { mealType })}
-            >
-              {t("cook.batchCooking")}
-            </button>
-            <button
-              className="btn"
-              type="button"
-              onClick={() => post(`/cooks/${slug}/pack`, { mealType })}
-            >
-              {t("cook.batchPacked")}
-            </button>
-            <button
-              className="btn secondary"
-              type="button"
-              onClick={() => post(`/cooks/${slug}/dispatch`, { mealType })}
-            >
-              {t("cook.batchDispatched")}
-            </button>
-            <button
-              className="btn secondary"
-              type="button"
-              onClick={() => post(`/internal/cutoffs/${mealType}`, { force: false })}
-            >
-              {t("cook.cutoff")}
-            </button>
-            <button
-              className="btn secondary"
-              type="button"
-              onClick={() => post("/internal/settlements/eod")}
-            >
-              {t("cook.eod")}
-            </button>
-          </div>
         </>
       ) : null}
       {deskPanel === "menu" ? (
@@ -1393,8 +1617,39 @@ function CookDeskInner() {
                 onChange={(e) => setMenuDate(e.target.value)}
               />
             </label>
+            <p className="muted cook-menu-target-hint">
+              {t("cook.postingForDate", { date: menuDate || "—" })}
+            </p>
+            {clearableCount > 0 ? (
+              <button
+                type="button"
+                className="btn sm secondary cook-clear-day"
+                disabled={clearingDay}
+                onClick={() => void clearTargetPlates()}
+              >
+                {clearingDay ? t("cook.sending") : t("cook.clearDay")}
+              </button>
+            ) : null}
           </div>
-        ) : null}
+        ) : (
+          <div className="cook-menu-daybar cook-menu-daybar-week">
+            <p className="muted cook-menu-target-hint">
+              {t("cook.weeklySelectHint", {
+                day: dayLabels[repeatDow] ?? "—",
+              })}
+            </p>
+            {clearableCount > 0 ? (
+              <button
+                type="button"
+                className="btn sm secondary cook-clear-day"
+                disabled={clearingDay}
+                onClick={() => void clearTargetPlates()}
+              >
+                {clearingDay ? t("cook.sending") : t("cook.clearDay")}
+              </button>
+            ) : null}
+          </div>
+        )}
 
         <div className="cook-menu-list">
           {tab === "day" ? (
@@ -1421,27 +1676,45 @@ function CookDeskInner() {
             <div className="cook-week-grid">
               {dayLabels.map((label, d) => {
                 const plates = weekByDay[String(d)] ?? weekByDay[d] ?? [];
+                const preview =
+                  plates.length === 0
+                    ? null
+                    : plates.length === 1
+                      ? plates[0]!.itemName
+                      : `${plates[0]!.itemName} · ${t("cook.plates", { n: plates.length })}`;
                 return (
                   <button
                     key={d}
                     type="button"
                     className={`cook-week-day ${repeatDow === d ? "on" : ""}`}
-                    onClick={() => {
-                      setDayOfWeek(d);
-                      setTab("week");
-                    }}
+                    aria-pressed={repeatDow === d}
+                    onClick={() => selectWeekday(d)}
                   >
                     <strong>{label}</strong>
-                    {plates.length === 0 ? (
-                      <span className="muted">{t("cook.nothingPosted")}</span>
+                    {preview ? (
+                      <span className="cook-week-day-preview" title={plates.map((p) => p.itemName).join(", ")}>
+                        {preview}
+                      </span>
                     ) : (
-                      <span>{plates.map((p) => p.itemName).join(", ")}</span>
+                      <span className="muted">{t("cook.nothingPosted")}</span>
                     )}
                   </button>
                 );
               })}
             </div>
           )}
+          {tab === "week" ? (
+            <div className="cook-week-selected">
+              <p className="cook-menu-subhead">
+                {t("cook.everyDay", { day: dayLabels[repeatDow] ?? "—" })}
+              </p>
+              {(weekByDay[String(repeatDow)] ?? weekByDay[repeatDow] ?? []).length === 0 ? (
+                <p className="muted">{t("cook.nothingPosted")}</p>
+              ) : (
+                (weekByDay[String(repeatDow)] ?? weekByDay[repeatDow] ?? []).map(renderItem)
+              )}
+            </div>
+          ) : null}
         </div>
 
         <div className="cook-saved-block">
@@ -1539,6 +1812,11 @@ function CookDeskInner() {
               ))}
             </ul>
           )}
+          {msg && /Posted |பதிவிடப்பட்டன/i.test(msg) ? (
+            <p className="ok cook-template-inline-ok" role="status">
+              {msg}
+            </p>
+          ) : null}
         </div>
 
         <div className="cook-add-plate">
@@ -1687,13 +1965,11 @@ function CookDeskInner() {
         offerCookDelivery={offerCookDelivery}
         pickupOn={pickupOn}
         pickupPlatformOn={pickupPlatformOn}
-        offerCustomerArrange={offerCustomerArrange}
         pickupLandmark={pickupLandmark}
         savingFulfillment={savingFulfillment}
         savingPickup={savingPickup}
         onToggleOfferCookDelivery={() => setOfferCookDelivery((v) => !v)}
         onTogglePickup={() => setPickupOn((v) => !v)}
-        onToggleOfferCustomerArrange={() => setOfferCustomerArrange((v) => !v)}
         onPickupLandmarkChange={setPickupLandmark}
         onSaveFulfillmentOffers={() => void saveFulfillmentOffers()}
         partnerActive={partnerActive}
@@ -1709,339 +1985,429 @@ function CookDeskInner() {
 
       {deskPanel === "run" ? (
         <>
-      {data.lock ? (
-        <div className="card">
-          <strong>
-            {t("cook.manifestLocked")} · {t("cook.plates", { n: data.lock.headcount })}
-          </strong>
-          {data.lock.routeMapsUrl ? (
-            <p>
-              <a className="btn sm" href={data.lock.routeMapsUrl} target="_blank" rel="noreferrer">
-                {t("cook.openRoute")}
-              </a>
-            </p>
-          ) : null}
-          <ol style={{ margin: "0.5rem 0 0", paddingLeft: "1.2rem" }}>
-            {groupCookStops(
-              orders.filter((o) => !["DELIVERED", "REFUNDED", "CANCELLED"].includes(o.status)),
-            ).map((stop: DeskStop) => (
-              <li key={stop.key} style={{ marginBottom: "0.35rem" }}>
-                <strong>
-                  {stop.orders.length > 1
-                    ? `${stop.totalQty} plates · ${stop.orders.length} orders`
-                    : stop.orders[0].publicId}
-                </strong>{" "}
-                — {stop.deliveryTargetAddress || t("cook.noAddress")}
-                {stop.orders.length > 1 ? (
-                  <span className="muted">
-                    {" "}
-                    ({stop.orders.map((o: ManifestOrder) => o.publicId).join(", ")})
-                  </span>
-                ) : null}
-              </li>
-            ))}
-          </ol>
-        </div>
-      ) : (
-        <p className="muted">{t("cook.noLock")}</p>
-      )}
-
-      <h2 style={{ marginTop: "1.2rem" }}>{t("cook.lateRequests")}</h2>
-      {latePending.length === 0 ? (
-        <p className="muted">{t("cook.noLatePending")}</p>
-      ) : (
-        latePending.map((o) => (
-          <div key={o.id} className="card">
-            <div className="row">
-              <strong>
-                {o.publicId} · {o.qty}× {o.itemName}
-              </strong>
-              <span className="chip">PENDING</span>
-            </div>
-            <p style={{ margin: "0.45rem 0 0.15rem", fontWeight: 650 }}>
-              📍 {o.deliveryTargetAddress || t("cook.addressMissing")}
-            </p>
-            <p className="muted" style={{ margin: 0 }}>
-              {o.customerMobile} · spice {o.spice}
-            </p>
-            <div className="actions">
-              <button
-                className="btn sm"
-                type="button"
-                onClick={() => post(`/orders/${o.publicId}/late-approve`)}
-              >
-                {t("cook.acceptPay")}
-              </button>
-              <button
-                className="btn sm secondary"
-                type="button"
-                onClick={() =>
-                  post(`/orders/${o.publicId}/late-decline`, {
-                    reason: "Kitchen at capacity for late lunch",
-                  })
-                }
-              >
-                {t("cook.decline")}
-              </button>
-            </div>
-          </div>
-        ))
-      )}
-
-      <h2 style={{ marginTop: "1.2rem" }}>{t("cook.mealDeliveries", { meal: mealLabel })}</h2>
-      {orders.length === 0 ? (
-        <div className="card empty-card">
-          <p className="muted">{t("cook.noPaidOrders", { meal: mealLabel })}</p>
-        </div>
-      ) : null}
-      {groupCookStops(
-        [...orders].sort(
-          (a, b) =>
-            Number(b.status === "CANCEL_REQUESTED") - Number(a.status === "CANCEL_REQUESTED"),
-        ),
-      ).map((stop: DeskStop, i: number) => {
-        const fulfillmentMode = stop.fulfillmentMode;
-        const partnerOrder = stop.orders.some(
-          (o: ManifestOrder) =>
-            o.logisticsMode === "PARTNER" || o.status === "ASSIGNING_RIDER",
-        );
-        const multi = stop.orders.length > 1;
-        return (
-          <div key={stop.key} className="card cook-stop">
-            <div className="row" style={{ borderBottom: 0 }}>
-              <strong>
-                {multi
-                  ? t("cook.stopGrouped", {
-                      n: i + 1,
-                      plates: stop.totalQty,
-                      orders: stop.orders.length,
-                    })
-                  : `${t("cook.stop", { n: i + 1 })} · ${stop.orders[0].qty}× ${stop.orders[0].itemName}`}
-                {fulfillmentMode === "PICKUP" ? ` · ${t("cook.pickup")}` : ""}
-                {partnerOrder ? ` · ${t("cook.partnerDelivery")}` : ""}
-              </strong>
-            </div>
-            <p className="cook-stop-addr">
-              {fulfillmentMode === "PICKUP"
-                ? stop.deliveryTargetAddress || t("cook.pickup")
-                : stop.deliveryTargetAddress || t("cook.addressMissing")}
-            </p>
-            <p className="muted" style={{ margin: "0.25rem 0 0" }}>
-              {stop.customerMobile}
-              {fulfillmentMode === "PICKUP" ? ` · ${t("cook.showCode")}` : ""}
-            </p>
-            {stop.orders.map((o: ManifestOrder) => {
-              const next = cookNextAction(t, o.status, o.fulfillmentMode);
-              const cancelAsk = o.status === "CANCEL_REQUESTED";
-              const linePartner =
-                o.logisticsMode === "PARTNER" || o.status === "ASSIGNING_RIDER";
-              return (
-                <div
-                  key={o.id}
-                  style={{
-                    marginTop: "0.65rem",
-                    paddingTop: multi ? "0.55rem" : 0,
-                    borderTop: multi ? "1px solid var(--line)" : undefined,
-                  }}
-                >
-                  <div className="row" style={{ borderBottom: 0 }}>
-                    <strong style={{ fontWeight: 600 }}>
-                      {o.qty}× {o.itemName}
-                      {o.spice === "LESS" ? " · less spicy" : ""}
+          {latePending.length > 0 ? (
+            <section
+              id="cook-late-asks"
+              aria-label={t("cook.lateRequests")}
+              style={{ marginBottom: "0.85rem" }}
+            >
+              <h2 style={{ margin: "0 0 0.5rem", fontSize: "1.05rem" }}>{t("cook.lateRequests")}</h2>
+              {latePending.map((o) => (
+                <div key={o.id} className="card">
+                  <div className="row">
+                    <strong>
+                      {o.publicId} · {o.qty}× {o.itemName}
                     </strong>
-                    <span className={`chip tone-${statusTone(o.status)}`}>
-                      {customerStatusLabel(t, o.status, {
-                        fulfillmentMode: o.fulfillmentMode,
-                      })}
-                    </span>
+                    <span className="chip tone-warn">{t("cook.latePending")}</span>
                   </div>
-                  <p className="muted" style={{ margin: "0 0 0.35rem", fontSize: "0.8rem" }}>
-                    {o.publicId}
+                  <p style={{ margin: "0.45rem 0 0.15rem", fontWeight: 650 }}>
+                    {o.deliveryTargetAddress || t("cook.addressMissing")}
                   </p>
-                  {linePartner && o.partnerShipmentId ? (
-                    <p className="cook-partner-ship" style={{ margin: "0.25rem 0 0" }}>
-                      <span className="chip tone-progress">
-                        {t("cook.shipment")} · {o.partnerShipmentId}
-                      </span>
-                      {o.partnerTrackingUrl ? (
-                        <>
-                          {" "}
-                          <a href={o.partnerTrackingUrl} target="_blank" rel="noreferrer">
-                            {t("cook.trackRider")}
-                          </a>
-                        </>
-                      ) : null}
-                    </p>
-                  ) : null}
-                  <div className="actions cook-stop-actions">
-                    {cancelAsk ? (
-                      <>
-                        <button
-                          className="btn"
-                          type="button"
-                          onClick={() => post(`/orders/${o.publicId}/cancel-accept`)}
-                        >
-                          {t("cook.acceptCancelRefund")}
-                        </button>
-                        <button
-                          className="btn secondary"
-                          type="button"
-                          onClick={() =>
-                            post(`/orders/${o.publicId}/cancel-decline`, {
-                              reason: "Kitchen could not cancel — food is being prepared",
-                            })
-                          }
-                        >
-                          {t("cook.keepCooking")}
-                        </button>
-                      </>
-                    ) : next ? (
-                      <button
-                        className="btn"
-                        type="button"
-                        onClick={() => post(`/orders/${o.publicId}/${next.pathSuffix}`)}
-                      >
-                        {next.label}
-                      </button>
-                    ) : null}
+                  <p className="muted" style={{ margin: 0 }}>
+                    {o.customerMobile}
+                    {" · "}
+                    {o.spice === "LESS" ? t("order.spiceLess") : t("order.spiceNormal")}
+                  </p>
+                  <div className="actions">
+                    <button
+                      className="btn sm"
+                      type="button"
+                      onClick={() => post(`/orders/${o.publicId}/late-approve`)}
+                    >
+                      {t("cook.acceptPay")}
+                    </button>
+                    <button
+                      className="btn sm secondary"
+                      type="button"
+                      onClick={() =>
+                        post(`/orders/${o.publicId}/late-decline`, {
+                          reason: "Kitchen at capacity for late lunch",
+                        })
+                      }
+                    >
+                      {t("cook.decline")}
+                    </button>
                   </div>
                 </div>
-              );
-            })}
-            {fulfillmentMode !== "PICKUP" && stop.deliveryTargetAddress ? (
-              <div className="actions cook-stop-actions" style={{ marginTop: "0.5rem" }}>
-                <a
+              ))}
+            </section>
+          ) : null}
+
+          <div className="cook-run-deliveries-head">
+            <h2 style={{ margin: 0 }}>{t("cook.mealDeliveries", { meal: mealLabel })}</h2>
+            {data.lock?.routeMapsUrl ? (
+              <a
+                className="order-action-link"
+                href={data.lock.routeMapsUrl}
+                target="_blank"
+                rel="noreferrer"
+              >
+                {t("cook.openRoute")}
+              </a>
+            ) : null}
+          </div>
+          {orders.length === 0 ? (
+            <div className="card empty-card">
+              <p className="muted">{t("cook.noPaidOrders", { meal: mealLabel })}</p>
+            </div>
+          ) : null}
+          {filteredOrders.length === 0 && orders.length > 0 ? (
+            <p className="muted">{t("cook.filterEmpty")}</p>
+          ) : null}
+          {runStops.map((stop: DeskStop, i: number) => {
+            const fulfillmentMode = stop.fulfillmentMode;
+            const partnerOrder = stop.orders.some(
+              (o: ManifestOrder) =>
+                o.logisticsMode === "PARTNER" || o.status === "ASSIGNING_RIDER",
+            );
+            const multi = stop.orders.length > 1;
+            const expanded = Boolean(expandedStops[stop.key]);
+            const lead = stop.orders[0];
+            const leadStatus = lead?.status ?? "PAID";
+            return (
+              <div key={stop.key} className="card cook-stop cook-stop-compact">
+                <div className="cook-stop-compact-top">
+                  <div className="cook-stop-compact-copy">
+                    <strong>
+                      {multi
+                        ? t("cook.stopGrouped", {
+                            n: i + 1,
+                            plates: stop.totalQty,
+                            orders: stop.orders.length,
+                          })
+                        : `${t("cook.stop", { n: i + 1 })} · ${lead.qty}× ${lead.itemName}`}
+                      {fulfillmentMode === "PICKUP" ? ` · ${t("cook.pickup")}` : ""}
+                      {partnerOrder ? ` · ${t("cook.partnerDelivery")}` : ""}
+                    </strong>
+                    <p className="cook-stop-addr-sm">
+                      {fulfillmentMode === "PICKUP"
+                        ? stop.deliveryTargetAddress || t("cook.pickup")
+                        : stop.deliveryTargetAddress || t("cook.addressMissing")}
+                    </p>
+                  </div>
+                  {!multi ? (
+                    <span className={`chip tone-${statusTone(leadStatus)}`}>
+                      {customerStatusLabel(t, leadStatus, {
+                        fulfillmentMode: lead.fulfillmentMode,
+                      })}
+                    </span>
+                  ) : null}
+                </div>
+                {stop.orders.map((o: ManifestOrder) => {
+                  const next = cookNextAction(t, o.status, o.fulfillmentMode);
+                  const cancelAsk = o.status === "CANCEL_REQUESTED";
+                  const linePartner =
+                    o.logisticsMode === "PARTNER" || o.status === "ASSIGNING_RIDER";
+                  return (
+                    <div key={o.id} className="cook-stop-line">
+                      {multi ? (
+                        <div className="row" style={{ borderBottom: 0 }}>
+                          <strong style={{ fontWeight: 600 }}>
+                            {o.qty}× {o.itemName}
+                            {o.spice === "LESS" ? ` · ${t("order.spiceLess")}` : ""}
+                          </strong>
+                          <span className={`chip tone-${statusTone(o.status)}`}>
+                            {customerStatusLabel(t, o.status, {
+                              fulfillmentMode: o.fulfillmentMode,
+                            })}
+                          </span>
+                        </div>
+                      ) : null}
+                      <p className="muted cook-stop-id">
+                        {o.publicId}
+                        {expanded && stop.customerMobile ? ` · ${stop.customerMobile}` : ""}
+                        {expanded && fulfillmentMode === "PICKUP" ? ` · ${t("cook.showCode")}` : ""}
+                      </p>
+                      {expanded && linePartner && o.partnerShipmentId ? (
+                        <p className="cook-partner-ship" style={{ margin: "0.25rem 0 0" }}>
+                          <span className="chip tone-progress">
+                            {t("cook.shipment")} · {o.partnerShipmentId}
+                          </span>
+                          {o.partnerTrackingUrl ? (
+                            <>
+                              {" "}
+                              <a href={o.partnerTrackingUrl} target="_blank" rel="noreferrer">
+                                {t("cook.trackRider")}
+                              </a>
+                            </>
+                          ) : null}
+                        </p>
+                      ) : null}
+                      <div className="actions cook-stop-actions">
+                        {cancelAsk ? (
+                          <>
+                            <button
+                              className="btn"
+                              type="button"
+                              onClick={() => post(`/orders/${o.publicId}/cancel-accept`)}
+                            >
+                              {t("cook.acceptCancelRefund")}
+                            </button>
+                            <button
+                              className="btn secondary"
+                              type="button"
+                              onClick={() =>
+                                post(`/orders/${o.publicId}/cancel-decline`, {
+                                  reason: "Kitchen could not cancel — food is being prepared",
+                                })
+                              }
+                            >
+                              {t("cook.keepCooking")}
+                            </button>
+                          </>
+                        ) : next ? (
+                          <button
+                            className="btn"
+                            type="button"
+                            onClick={() => post(`/orders/${o.publicId}/${next.pathSuffix}`)}
+                          >
+                            {next.label}
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
+                <div className="cook-stop-secondary">
+                  <button
+                    type="button"
+                    className="order-action-link"
+                    onClick={() =>
+                      setExpandedStops((prev) => ({
+                        ...prev,
+                        [stop.key]: !prev[stop.key],
+                      }))
+                    }
+                  >
+                    {expanded ? t("cook.stopHide") : t("cook.stopDetails")}
+                  </button>
+                  {fulfillmentMode !== "PICKUP" && stop.deliveryTargetAddress ? (
+                    <a
+                      className="order-action-link"
+                      href={mapsLinkForAddress(stop.deliveryTargetAddress)}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {t("cook.maps")}
+                    </a>
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
+
+          <details className="cook-run-more-block">
+            <summary>{t("cook.runExtras")}</summary>
+            {data.lock ? (
+              <div className="card" style={{ marginTop: "0.55rem" }}>
+                <strong>
+                  {t("cook.manifestLocked")} · {t("cook.plates", { n: data.lock.headcount })}
+                </strong>
+                {data.lock.routeMapsUrl ? (
+                  <p>
+                    <a
+                      className="btn sm"
+                      href={data.lock.routeMapsUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {t("cook.openRoute")}
+                    </a>
+                  </p>
+                ) : null}
+                <ol style={{ margin: "0.5rem 0 0", paddingLeft: "1.2rem" }}>
+                  {groupCookStops(
+                    orders.filter(
+                      (o) => !["DELIVERED", "REFUNDED", "CANCELLED"].includes(o.status),
+                    ),
+                  ).map((stop: DeskStop) => (
+                    <li key={stop.key} style={{ marginBottom: "0.35rem" }}>
+                      <strong>
+                        {stop.orders.length > 1
+                          ? `${stop.totalQty} plates · ${stop.orders.length} orders`
+                          : stop.orders[0].publicId}
+                      </strong>{" "}
+                      — {stop.deliveryTargetAddress || t("cook.noAddress")}
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            ) : (
+              <p className="muted">{t("cook.noLock")}</p>
+            )}
+
+            <section className="cook-upcoming" aria-label={t("cook.upcomingTitle")}>
+              <h2 style={{ margin: "0.85rem 0 0.25rem", fontSize: "1.05rem" }}>
+                {t("cook.upcomingTitle")}
+              </h2>
+              <p className="muted" style={{ margin: "0 0 0.55rem", fontSize: "0.9rem" }}>
+                {t("cook.upcomingHelp")}
+              </p>
+              {upcomingDays.length === 0 ? (
+                <p className="muted" style={{ margin: 0 }}>
+                  {t("cook.upcomingEmpty")}
+                </p>
+              ) : (
+                <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
+                  {upcomingDays.map((day) => {
+                    const parts = day.serviceDate.split("-");
+                    const dateLabel =
+                      parts.length === 3 ? `${parts[2]}/${parts[1]}` : day.serviceDate;
+                    return (
+                      <li
+                        key={`${day.serviceDate}-${day.mealType}`}
+                        style={{
+                          marginBottom: "0.55rem",
+                          paddingBottom: "0.45rem",
+                          borderBottom:
+                            "1px solid color-mix(in srgb, currentColor 12%, transparent)",
+                        }}
+                      >
+                        <div className="row" style={{ gap: "0.5rem", flexWrap: "wrap" }}>
+                          <strong>
+                            {day.dayLabel} {dateLabel}
+                          </strong>
+                          <span className="muted">
+                            {t("cook.upcomingPlates", { n: String(day.totalPlates) })}
+                            {day.mealType && day.mealType !== "LUNCH"
+                              ? ` · ${day.mealType}`
+                              : ""}
+                          </span>
+                        </div>
+                        <p style={{ margin: "0.3rem 0 0", fontSize: "0.95rem" }}>
+                          {day.lines.map((l) => `${l.qty}× ${l.itemName}`).join(" · ")}
+                        </p>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+
+            {data.earnings ? (
+              <section className="cook-earnings" aria-label={t("cook.earnings")}>
+                <div className="cook-earnings-head">
+                  <div>
+                    <p className="cook-earnings-kicker">
+                      {t("cook.earnings")} · {fmtDate(data.earnings.serviceDate)}
+                    </p>
+                    <h2>{t("cook.foodPaid")}</h2>
+                  </div>
+                  <span
+                    className={`chip cook-payout-chip tone-${
+                      data.earnings.payout.status === "PAID"
+                        ? "done"
+                        : data.earnings.payout.status === "PENDING"
+                          ? "warn"
+                          : "neutral"
+                    }`}
+                  >
+                    {payoutStatusLabel(data.earnings.payout.status)}
+                  </span>
+                </div>
+                <div className="cook-earnings-grid">
+                  <div className="cook-earn-stat">
+                    <strong>₹{(data.earnings.meal.foodPaise / 100).toFixed(0)}</strong>
+                    <span>
+                      {t("cook.thisMeal")} · {t("cook.plates", { n: data.earnings.meal.plates })}
+                    </span>
+                  </div>
+                  <div className="cook-earn-stat">
+                    <strong>₹{(data.earnings.day.foodPaise / 100).toFixed(0)}</strong>
+                    <span>
+                      {t("cook.allDay")} · {t("cook.plates", { n: data.earnings.day.plates })}
+                    </span>
+                  </div>
+                  <div className="cook-earn-stat">
+                    <strong>₹{(data.earnings.day.deliveredFoodPaise / 100).toFixed(0)}</strong>
+                    <span>
+                      {t("cook.deliveredPicked")} · {data.earnings.day.deliveredPlates}
+                    </span>
+                  </div>
+                </div>
+                {data.earnings.payout.detail ? (
+                  <p className="cook-earnings-detail">{data.earnings.payout.detail}</p>
+                ) : null}
+                {data.earnings.day.heldPlates > 0 ? (
+                  <p className="muted cook-earnings-hold">
+                    {t("cook.onHold", { n: data.earnings.day.heldPlates })}
+                  </p>
+                ) : null}
+                {(data.earnings.day.commissionPaise ?? 0) > 0 ? (
+                  <p className="muted cook-earnings-note">
+                    {t("cook.commissionToday", {
+                      amount: formatInrAmount(data.earnings.day.commissionPaise ?? 0),
+                    })}
+                  </p>
+                ) : (
+                  <p className="muted cook-earnings-note">{t("cook.earnFoodFull")}</p>
+                )}
+                {(data.earnings.day.clawbackPaise ?? 0) > 0 ||
+                (data.earnings.day.pendingClawbackPaise ?? 0) > 0 ? (
+                  <p className="muted cook-earnings-note">
+                    {t("cook.clawbackToday", {
+                      amount: formatInrAmount(
+                        (data.earnings.day.clawbackPaise ?? 0) ||
+                          (data.earnings.day.pendingClawbackPaise ?? 0),
+                      ),
+                    })}
+                  </p>
+                ) : null}
+              </section>
+            ) : null}
+          </details>
+
+          <div className="cook-run-dock" aria-label={t("cook.tabRun")}>
+            <div className="cook-run-dock-primary">
+              <button
+                className="btn mustard"
+                type="button"
+                onClick={() => post(`/cooks/${slug}/cooking`, { mealType })}
+              >
+                {t("cook.batchCooking")}
+              </button>
+              <button
+                className="btn"
+                type="button"
+                onClick={() => post(`/cooks/${slug}/pack`, { mealType })}
+              >
+                {t("cook.batchPacked")}
+              </button>
+              <button
+                className="btn secondary"
+                type="button"
+                onClick={() => post(`/cooks/${slug}/dispatch`, { mealType })}
+              >
+                {t("cook.batchDispatched")}
+              </button>
+            </div>
+            <button
+              type="button"
+              className="cook-run-more-toggle"
+              aria-expanded={runMoreOpen}
+              onClick={() => setRunMoreOpen((v) => !v)}
+            >
+              {t("cook.runMore")}
+            </button>
+            {runMoreOpen ? (
+              <div className="cook-run-dock-more">
+                <button
                   className="btn secondary"
-                  href={mapsLinkForAddress(stop.deliveryTargetAddress)}
-                  target="_blank"
-                  rel="noreferrer"
+                  type="button"
+                  onClick={() => post(`/internal/cutoffs/${mealType}`, { force: false })}
                 >
-                  {t("cook.maps")}
-                </a>
+                  {t("cook.cutoff")}
+                </button>
+                <button
+                  className="btn secondary"
+                  type="button"
+                  onClick={() => post("/internal/settlements/eod")}
+                >
+                  {t("cook.eod")}
+                </button>
               </div>
             ) : null}
           </div>
-        );
-      })}
-
-          <section className="cook-upcoming" aria-label={t("cook.upcomingTitle")} style={{ marginBottom: "0.85rem" }}>
-            <h2 style={{ margin: "0 0 0.25rem", fontSize: "1.05rem" }}>{t("cook.upcomingTitle")}</h2>
-            <p className="muted" style={{ margin: "0 0 0.55rem", fontSize: "0.9rem" }}>
-              {t("cook.upcomingHelp")}
-            </p>
-            {upcomingDays.length === 0 ? (
-              <p className="muted" style={{ margin: 0 }}>
-                {t("cook.upcomingEmpty")}
-              </p>
-            ) : (
-              <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
-                {upcomingDays.map((day) => {
-                  const dateLabel = (() => {
-                    const parts = day.serviceDate.split("-");
-                    if (parts.length === 3) return `${parts[2]}/${parts[1]}`;
-                    return day.serviceDate;
-                  })();
-                  return (
-                    <li
-                      key={`${day.serviceDate}-${day.mealType}`}
-                      style={{
-                        marginBottom: "0.55rem",
-                        paddingBottom: "0.45rem",
-                        borderBottom: "1px solid color-mix(in srgb, currentColor 12%, transparent)",
-                      }}
-                    >
-                      <div className="row" style={{ gap: "0.5rem", flexWrap: "wrap" }}>
-                        <strong>
-                          {day.dayLabel} {dateLabel}
-                        </strong>
-                        <span className="muted">
-                          {t("cook.upcomingPlates", { n: String(day.totalPlates) })}
-                          {day.mealType && day.mealType !== "LUNCH" ? ` · ${day.mealType}` : ""}
-                        </span>
-                      </div>
-                      <p style={{ margin: "0.3rem 0 0", fontSize: "0.95rem" }}>
-                        {day.lines.map((l) => `${l.qty}× ${l.itemName}`).join(" · ")}
-                      </p>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
-
-          {data.earnings ? (
-            <section className="cook-earnings" aria-label={t("cook.earnings")}>
-              <div className="cook-earnings-head">
-                <div>
-                  <p className="cook-earnings-kicker">
-                    {t("cook.earnings")} · {fmtDate(data.earnings.serviceDate)}
-                  </p>
-                  <h2>{t("cook.foodPaid")}</h2>
-                </div>
-                <span
-                  className={`chip cook-payout-chip tone-${
-                    data.earnings.payout.status === "PAID"
-                      ? "done"
-                      : data.earnings.payout.status === "PENDING"
-                        ? "warn"
-                        : "neutral"
-                  }`}
-                >
-                  {data.earnings.payout.label}
-                </span>
-              </div>
-              <div className="cook-earnings-grid">
-                <div className="cook-earn-stat">
-                  <strong>₹{(data.earnings.meal.foodPaise / 100).toFixed(0)}</strong>
-                  <span>
-                    {t("cook.thisMeal")} · {t("cook.plates", { n: data.earnings.meal.plates })}
-                  </span>
-                </div>
-                <div className="cook-earn-stat">
-                  <strong>₹{(data.earnings.day.foodPaise / 100).toFixed(0)}</strong>
-                  <span>
-                    {t("cook.allDay")} · {t("cook.plates", { n: data.earnings.day.plates })}
-                  </span>
-                </div>
-                <div className="cook-earn-stat">
-                  <strong>₹{(data.earnings.day.deliveredFoodPaise / 100).toFixed(0)}</strong>
-                  <span>
-                    {t("cook.deliveredPicked")} · {data.earnings.day.deliveredPlates}
-                  </span>
-                </div>
-              </div>
-              {data.earnings.payout.detail ? (
-                <p className="cook-earnings-detail">{data.earnings.payout.detail}</p>
-              ) : null}
-              {data.earnings.day.heldPlates > 0 ? (
-                <p className="muted cook-earnings-hold">
-                  {t("cook.onHold", { n: data.earnings.day.heldPlates })}
-                </p>
-              ) : null}
-              {(data.earnings.day.commissionPaise ?? 0) > 0 ? (
-                <p className="muted cook-earnings-hold">
-                  {t("cook.commissionToday", {
-                    amount: ((data.earnings.day.commissionPaise ?? 0) / 100).toFixed(2),
-                  })}
-                </p>
-              ) : null}
-              {(data.earnings.day.clawbackPaise ?? 0) > 0 ? (
-                <p className="muted cook-earnings-hold">
-                  {t("cook.clawbackToday", {
-                    amount: ((data.earnings.day.clawbackPaise ?? 0) / 100).toFixed(0),
-                  })}
-                </p>
-              ) : null}
-              {(data.earnings.day.pendingClawbackPaise ?? 0) > 0 ? (
-                <p className="muted cook-earnings-hold">
-                  {t("cook.clawbackPending", {
-                    amount: ((data.earnings.day.pendingClawbackPaise ?? 0) / 100).toFixed(0),
-                  })}
-                </p>
-              ) : null}
-              <p className="muted cook-earnings-note">{data.earnings.note}</p>
-            </section>
-          ) : null}
         </>
       ) : null}
 

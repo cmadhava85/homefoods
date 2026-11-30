@@ -5,6 +5,7 @@ import { sendCaughtError } from "../httpErrors.js";
 import {
   adminApproveCook,
   adminMarkSettlementManualPaid,
+  adminMarkSettlementsManualPaidBulk,
   adminSetCookPayoutDetails,
   adminUpdateTicket,
   getTicket,
@@ -26,6 +27,7 @@ import {
   AdminFeatureKeyParams,
   AdminIdParams,
   AdminManualPayBody,
+  AdminManualPayBulkBody,
   AdminOrderKeyParams,
   AdminOrdersQuery,
   AdminPayoutDetailsBody,
@@ -91,6 +93,51 @@ app.get("/admin/orders/:publicId", async (req, reply) => {
     return sendCaughtError(reply, e);
   }
 });
+
+/**
+ * Ops: pull Payment Link / UPI QR status from Razorpay and mark paid if captured.
+ * Use when webhook missed and customer paid (CONFIRMING / AWAITING with txn).
+ */
+app.post("/admin/orders/:publicId/reconcile-payment", async (req, reply) => {
+  try {
+    assertAuthed(req, ["ADMIN"]);
+    const { publicId: key } = AdminOrderKeyParams.parse(req.params);
+    const { getOrderSupportBundle } = await import("../services/orderActivity.js");
+    const { confirmPaymentFromGateway } = await import("../services/confirmPayment.js");
+    const bundle = await getOrderSupportBundle(db, key);
+    if (!bundle?.order) return reply.code(404).send({ error: "Order not found" });
+    const publicId = bundle.checkout?.checkoutId ?? bundle.order.publicId;
+    const result = await confirmPaymentFromGateway(db, {
+      publicId,
+      source: "admin-reconcile",
+    });
+    await logAdmin(db, "RECONCILE_PAYMENT", "order", String(bundle.order.id), undefined, {
+      key,
+      publicId,
+      result: {
+        ok: result.ok,
+        status: "status" in result ? result.status : undefined,
+        pending: "pending" in result ? result.pending : undefined,
+        error: "error" in result ? result.error : undefined,
+      },
+    });
+    if (!result.ok && "error" in result && result.error) {
+      const code =
+        result.error === "not_found"
+          ? 404
+          : result.error === "unavailable"
+            ? 503
+            : result.error === "amount_missing" || result.error === "amount_mismatch"
+              ? 409
+              : 400;
+      return reply.code(code).send({ error: result.message, ...result });
+    }
+    return result;
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
 app.get("/admin/tickets/:id", async (req, reply) => {
   try {
     assertAuthed(req, ["ADMIN"]);
@@ -144,6 +191,16 @@ app.post("/admin/settlements/:id/manual-pay", async (req, reply) => {
     if (!Number.isFinite(id)) return reply.code(400).send({ error: "Invalid settlement id" });
     const body = AdminManualPayBody.parse(req.body);
     return await adminMarkSettlementManualPaid(db, id, body);
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+app.post("/admin/settlements/manual-pay-bulk", async (req, reply) => {
+  try {
+    assertAuthed(req, ["ADMIN"]);
+    const body = AdminManualPayBulkBody.parse(req.body);
+    return await adminMarkSettlementsManualPaidBulk(db, body);
   } catch (e) {
     return sendCaughtError(reply, e);
   }

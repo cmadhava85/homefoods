@@ -35,6 +35,21 @@ export function testMobile(prefix = "99") {
   return `+91${prefix}${entropy}`.slice(0, 15);
 }
 
+/**
+ * Keep LUNCH orderable in afternoon tests. Cut-off must be before delivery start on
+ * the same day (23:59 + noon window = previous-night cut-off).
+ */
+export const OPEN_LUNCH_MEAL_SETTINGS = {
+  cutoffHour: 23,
+  cutoffMinute: 50,
+  deliveryWindow: {
+    startHour: 23,
+    startMinute: 55,
+    endHour: 23,
+    endMinute: 59,
+  },
+} as const;
+
 /** Mock OTP login as CUSTOMER; returns bearer headers + mobile. */
 export async function loginCustomer(
   app: FastifyInstance,

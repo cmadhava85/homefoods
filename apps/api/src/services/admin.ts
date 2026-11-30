@@ -10,7 +10,13 @@ import {
   type Db,
 } from "@localmeals/db";
 import { enqueueOutbox } from "./outboxEnqueue.js";
-import { assertTransition, lineFoodNetPaise, lineTotalPaise, type OrderState } from "@localmeals/domain";
+import {
+  assertTransition,
+  isLikelyUpiVpa,
+  lineFoodNetPaise,
+  lineTotalPaise,
+  type OrderState,
+} from "@localmeals/domain";
 import { getPaymentProvider, getWhatsAppProvider, isMockPayments } from "@localmeals/adapters";
 import { pauseCook } from "./cookOps.js";
 import { currentRequestActor } from "../http/requestActor.js";
@@ -451,7 +457,11 @@ export async function adminSetCookPayoutDetails(
   } = {};
 
   if (input.payoutUpiId !== undefined) {
-    patch.payoutUpiId = input.payoutUpiId?.trim() || null;
+    const trimmed = input.payoutUpiId?.trim() || null;
+    if (trimmed && !isLikelyUpiVpa(trimmed)) {
+      throw new Error("UPI ID looks invalid — use name@handle (e.g. cook@oksbi)");
+    }
+    patch.payoutUpiId = trimmed;
   }
   if (input.payoutAccountNote !== undefined) {
     patch.payoutAccountNote = input.payoutAccountNote?.trim() || null;
@@ -510,7 +520,8 @@ export async function listSettlementsForAdmin(
             (s) =>
               !s.manualPaidAt &&
               s.status !== "MANUAL_PAID" &&
-              (OPEN_SETTLEMENT_STATUSES as readonly string[]).includes(s.status),
+              (OPEN_SETTLEMENT_STATUSES as readonly string[]).includes(s.status) &&
+              s.netPaise > s.paidPaise,
           )
           .slice(0, limit)
       : rows.slice(0, limit);
@@ -540,10 +551,12 @@ export async function listSettlementsForAdmin(
 
   return filtered.map((s) => {
     const cook = byCook.get(s.cookId);
+    const duePaise = Math.max(0, s.netPaise - s.paidPaise);
     const needsManualPay =
       !s.manualPaidAt &&
       s.status !== "MANUAL_PAID" &&
-      (OPEN_SETTLEMENT_STATUSES as readonly string[]).includes(s.status);
+      (OPEN_SETTLEMENT_STATUSES as readonly string[]).includes(s.status) &&
+      duePaise > 0;
     const biz = new Date(`${s.businessDate}T00:00:00`);
     const ageDays = Math.max(
       0,
@@ -564,6 +577,8 @@ export async function listSettlementsForAdmin(
       clawbackPaise: s.clawbackPaise ?? 0,
       pendingClawbackPaise: pendingByCook.get(s.cookId) ?? 0,
       netPaise: s.netPaise,
+      paidPaise: s.paidPaise,
+      duePaise,
       orderCount: s.orderCount,
       status: s.status,
       gatewayBatchId: s.gatewayBatchId,
@@ -583,50 +598,65 @@ export async function adminMarkSettlementManualPaid(
   settlementId: number,
   input: { utr: string; note?: string },
 ) {
-  const settlement = await db.query.settlements.findFirst({
-    where: (t, { eq: e }) => e(t.id, settlementId),
-  });
-  if (!settlement) throw new Error("Settlement not found");
-  if (settlement.manualPaidAt || settlement.status === "MANUAL_PAID") {
-    return settlement;
-  }
-  if (settlement.status === "COMPLETED" && settlement.gatewayBatchId?.startsWith("trf_")) {
-    throw new Error("Already settled via Razorpay Route — no manual mark needed");
-  }
-
   const utr = input.utr.trim();
   if (utr.length < 4) throw new Error("Enter UTR / UPI reference (min 4 characters)");
+  const note = input.note?.trim() || null;
 
-  const paidAt = new Date();
-  const [updated] = await db
-    .update(settlements)
-    .set({
-      status: "MANUAL_PAID",
-      manualPaidAt: paidAt,
-      manualUtr: utr.slice(0, 80),
-      manualNote: input.note?.trim() || null,
-      gatewayBatchId: settlement.gatewayBatchId || `manual_${utr.slice(0, 40)}`,
-    })
-    .where(eq(settlements.id, settlementId))
-    .returning();
+  // Row lock: a double click, two admin tabs, or an EOD catch-up landing mid-request must not
+  // record the same money twice or mark an appended amount paid without paying it.
+  const result = await db.transaction(async (tx) => {
+    await tx.execute(sql`select id from ${settlements} where id = ${settlementId} for update`);
+    const settlement = await tx.query.settlements.findFirst({
+      where: (t, { eq: e }) => e(t.id, settlementId),
+    });
+    if (!settlement) throw new Error("Settlement not found");
+    if (settlement.manualPaidAt || settlement.status === "MANUAL_PAID") {
+      return { settlement, paidNowPaise: 0 };
+    }
+    if (settlement.status === "COMPLETED" && settlement.gatewayBatchId?.startsWith("trf_")) {
+      throw new Error("Already settled via Razorpay Route — no manual mark needed");
+    }
 
-  await db.insert(cookLedger).values({
-    cookId: settlement.cookId,
-    settlementId: settlement.id,
-    entryType: "MANUAL_PAYOUT",
-    amountPaise: settlement.netPaise,
-    note: [
-      `Manual payout · ${settlement.businessDate}`,
-      `UTR ${utr}`,
-      input.note?.trim() || null,
-    ]
-      .filter(Boolean)
-      .join(" · "),
+    const paidNowPaise = Math.max(0, settlement.netPaise - settlement.paidPaise);
+    const [updated] = await tx
+      .update(settlements)
+      .set({
+        status: "MANUAL_PAID",
+        manualPaidAt: new Date(),
+        manualUtr: utr.slice(0, 80),
+        manualNote: note,
+        paidPaise: settlement.netPaise,
+        gatewayBatchId: settlement.gatewayBatchId || `manual_${utr.slice(0, 40)}`,
+      })
+      .where(eq(settlements.id, settlementId))
+      .returning();
+
+    if (paidNowPaise > 0) {
+      await tx.insert(cookLedger).values({
+        cookId: settlement.cookId,
+        settlementId: settlement.id,
+        entryType: "MANUAL_PAYOUT",
+        amountPaise: paidNowPaise,
+        note: [
+          `Manual payout · ${settlement.businessDate}`,
+          settlement.paidPaise > 0 ? "catch-up" : null,
+          `UTR ${utr}`,
+          note,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      });
+    }
+    return { settlement: updated, paidNowPaise };
   });
+
+  const { settlement, paidNowPaise } = result;
+  if (paidNowPaise <= 0) return settlement;
 
   await logAdmin(db, "MANUAL_SETTLEMENT_PAID", "settlement", String(settlementId), input.note, {
     utr,
     netPaise: settlement.netPaise,
+    paidNowPaise,
     cookId: settlement.cookId,
     businessDate: settlement.businessDate,
   });
@@ -637,11 +667,28 @@ export async function adminMarkSettlementManualPaid(
   if (cook) {
     await getWhatsAppProvider().send({
       to: cook.mobileNumber,
-      body: `Settlement paid · ${settlement.businessDate}: ₹${(settlement.netPaise / 100).toFixed(2)} for ${settlement.orderCount} order(s). Ref ${utr}`,
+      body: `Settlement paid · ${settlement.businessDate}: ₹${(paidNowPaise / 100).toFixed(2)} for ${settlement.orderCount} order(s). Ref ${utr}`,
     });
   }
 
-  return updated;
+  return settlement;
+}
+
+/** Same reference for several settlements (e.g. one bank bulk-upload batch). Per-row errors don't stop the rest. */
+export async function adminMarkSettlementsManualPaidBulk(
+  db: Db,
+  input: { ids: number[]; utr: string; note?: string },
+) {
+  const results: Array<{ id: number; ok: boolean; error?: string }> = [];
+  for (const id of [...new Set(input.ids)]) {
+    try {
+      await adminMarkSettlementManualPaid(db, id, { utr: input.utr, note: input.note });
+      results.push({ id, ok: true });
+    } catch (e) {
+      results.push({ id, ok: false, error: (e as Error).message.slice(0, 200) });
+    }
+  }
+  return { results, paidCount: results.filter((r) => r.ok).length };
 }
 
 const TICKET_CATEGORIES = [

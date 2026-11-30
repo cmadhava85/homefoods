@@ -96,6 +96,9 @@ export function SiteFooter() {
                 <Link href="/legal/terms">{t("footer.terms")}</Link>
               </li>
               <li>
+                <Link href="/legal/cook-terms">{t("footer.cookTerms")}</Link>
+              </li>
+              <li>
                 <Link href="/legal/privacy">{t("footer.privacy")}</Link>
               </li>
               <li>

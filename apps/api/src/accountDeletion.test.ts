@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { eq } from "drizzle-orm";
 import { buildApp } from "./app.js";
 import { addresses, closeDb, cookProfiles, createDb, orders, users } from "@localmeals/db";
-import { customerWithAddress, loginCook, loginCustomer } from "./testHelpers.js";
+import { customerWithAddress, loginCook, loginCustomer, OPEN_LUNCH_MEAL_SETTINGS } from "./testHelpers.js";
 import { REDACTED_ADDRESS } from "./services/accountDeletion.js";
 
 process.env.LUNCH_CUTOFF_HOUR = "23";
@@ -27,7 +27,7 @@ describe("account deletion (DPDP erasure)", () => {
       method: "PATCH",
       url: "/cooks/csk-homemade-delights/meal-settings/LUNCH",
       headers: (await loginCook(app, "csk-homemade-delights")).headers,
-      payload: { cutoffHour: 23, cutoffMinute: 59 },
+      payload: OPEN_LUNCH_MEAL_SETTINGS,
     });
     const menu = await app.inject({ method: "GET", url: "/kitchens/csk-homemade-delights/menu" });
     assert.ok(menu.json().menus?.[0], "seed menu missing — run npm run db:seed");

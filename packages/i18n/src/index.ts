@@ -68,6 +68,23 @@ const enValueToKey: Map<string, MsgKey> = (() => {
     ["OTP expired — tap Send OTP again (dev code is 123456)", "error.otpExpired"],
     ["Invalid OTP", "error.otpInvalid"],
     ["This kitchen is not offering pickup right now", "error.pickupOff"],
+    [
+      "Address can only be changed before cut-off while the order is still open",
+      "error.addressChangeClosed",
+    ],
+    ["Pickup orders don’t use a delivery address", "error.addressChangePickup"],
+    [
+      "Cook delivery is only within 5 km — choose pickup or arrange your own drop",
+      "error.deliveryTooFar",
+    ],
+    [
+      "Delivery distance not available for this address — choose pickup or update address",
+      "error.deliveryDistanceUnavailable",
+    ],
+    [
+      "New address needs a higher delivery fee. Cancel for a refund and place again, or keep the current address.",
+      "error.addressChangeFeeUp",
+    ],
     ["Could not verify the request", "error.verifyRequest"],
     ["bad signature", "error.verifyRequest"],
     ["Mock pay is off — use the real UPI link", "error.mockPayOff"],

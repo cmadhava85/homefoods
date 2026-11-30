@@ -190,7 +190,15 @@ function FamilyInner() {
             <strong>
               {l.role === "SENIOR" ? t("family.yourPayers") : t("family.youPayFor")}
             </strong>
-            <span className="chip">{l.status}</span>
+            <span className="chip">
+              {l.status === "PENDING"
+                ? t("family.statusPending")
+                : l.status === "ACTIVE"
+                  ? t("family.statusActive")
+                  : l.status === "REVOKED"
+                    ? t("family.statusRevoked")
+                    : l.status}
+            </span>
           </div>
           <p className="muted" style={{ margin: "0.35rem 0" }}>
             {l.role === "SENIOR"

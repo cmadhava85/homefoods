@@ -6,7 +6,7 @@ config();
 
 import http from "node:http";
 import { and, eq, lt } from "drizzle-orm";
-import { closeDb, createDb, orders, supportTickets } from "@localmeals/db";
+import { closeDb, createDb, supportTickets } from "@localmeals/db";
 import {
   LogEvent,
   createServiceLogger,
@@ -16,7 +16,8 @@ import {
 } from "@localmeals/observability";
 import { drainOutboxOnce } from "./drainOutbox.js";
 import { drainUntilEmpty } from "./drainUntilEmpty.js";
-import { recordConfirmingStuckOnce, recordTicketSlaBreachedOnce } from "./opsLedger.js";
+import { recordTicketSlaBreachedOnce } from "./opsLedger.js";
+import { reconcileStuckConfirmingPayments } from "./reconcileConfirming.js";
 
 const flushTelemetry = await startTelemetry("localmeals-worker");
 
@@ -79,40 +80,12 @@ function internalHeaders(): Record<string, string> {
 }
 
 async function scanStuckConfirmingPayments() {
-  const cutoff = new Date(Date.now() - CONFIRMING_STUCK_MS);
-  const stuck = await db
-    .select({
-      id: orders.id,
-      publicId: orders.publicId,
-      updatedAt: orders.updatedAt,
-      customerMobile: orders.customerMobile,
-      cookId: orders.cookId,
-    })
-    .from(orders)
-    .where(and(eq(orders.status, "CONFIRMING_PAYMENT"), lt(orders.updatedAt, cutoff)))
-    .limit(50);
-  for (const o of stuck) {
-    log.warn(
-      {
-        event: LogEvent.PAYMENT_CONFIRMING_STUCK,
-        orderId: o.id,
-        publicId: o.publicId,
-        customerMobile: maskMobile(o.customerMobile),
-        cookId: o.cookId,
-        updatedAt: o.updatedAt?.toISOString?.() ?? o.updatedAt,
-        stuckMs: CONFIRMING_STUCK_MS,
-      },
-      "order stuck in CONFIRMING_PAYMENT",
-    );
-    await recordConfirmingStuckOnce(db, {
-      orderId: o.id,
-      publicId: o.publicId,
-      customerMobile: o.customerMobile,
-      cookId: o.cookId,
-      stuckMs: CONFIRMING_STUCK_MS,
-    }).catch(() => undefined);
-  }
-  return stuck.length;
+  const result = await reconcileStuckConfirmingPayments(db, {
+    apiBase,
+    stuckMs: CONFIRMING_STUCK_MS,
+    logger: log,
+  });
+  return result.scanned;
 }
 
 /** OPEN tickets past slaDueAt → log ticket.sla_breached once (ledger-deduped). */

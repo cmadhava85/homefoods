@@ -160,6 +160,7 @@ export const SettlementRow = z
     manualPaidAt: Timestamp.nullable(),
     manualUtr: Text(80).nullable(),
     manualNote: Text(2000).nullable(),
+    paidPaise: PaiseTotal.describe("Already paid outside Route"),
     createdAt: Timestamp,
   })
   .describe("Cook settlement (one per cook per business date)");

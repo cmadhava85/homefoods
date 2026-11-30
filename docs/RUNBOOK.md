@@ -197,11 +197,13 @@ Full log join: [OBSERVABILITY.md](./OBSERVABILITY.md).
 |-------|--------|
 | `MOCK_PAYMENTS` on prod | Must be `false`; mock-confirm returns 403 |
 | Razorpay webhook URL + secret | Dashboard → `…/webhooks/payments`; secret matches SM |
-| Events subscribed | `payment_link.paid`, `payment.captured`, failures, refunds |
+| Events subscribed | `payment_link.paid`, `qr_code.credited`, `payment.captured`, failures, refunds |
 | Order amount mismatch | 409 paths — check gateway amount vs order |
 | API logs around webhook | HMAC failures → wrong `RAZORPAY_WEBHOOK_SECRET` |
+| Still CONFIRMING after ~15m | Worker calls `POST /payments/confirm-return` (plink + QR); Activity `PAYMENT_CONFIRMING_STUCK` if still unpaid |
+| Paid on Razorpay, still AWAITING | Worker also silently reconciles stale AWAITING with a txn id; Admin → order lookup → **Pull payment from Razorpay** |
 
-Customer workaround: do not manually mark paid in DB; fix webhook then retry/reconcile via Razorpay dashboard + support ticket.
+Customer workaround: do not manually mark paid in DB; worker reconcile / Admin pull / webhook fix first; else Razorpay dashboard + support.
 
 ### C. WhatsApp silent / inbound broken
 
@@ -238,7 +240,8 @@ Multi-instance without GCS loses local disk files. Set `GCS_UPLOADS_BUCKET` (Ter
 1. Run EOD anyway (creates settlement rows).  
 2. Admin → Payouts → **Mark paid** + store UTR.  
 3. Export turnover CSV (Analytics) for compliance asks.  
-4. Route webhooks (`transfer.*`, `payout.*`) update status when unblocked.
+4. Route webhooks (`transfer.*`, `payout.*`) update status when unblocked.  
+5. Full payout options (Mark paid vs Route vs planned RazorpayX → cook UPI): [PAYOUTS.md](./PAYOUTS.md).
 
 ### H. Abuse / bad kitchen / refund
 

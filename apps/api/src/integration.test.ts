@@ -5,7 +5,7 @@ import { buildApp } from "./app.js";
 import { closeDb, createDb, cookProfiles } from "@localmeals/db";
 import { eq } from "drizzle-orm";
 import { appZoneDateTime, assertCanAcceptPaidOrders, serviceDateISO } from "@localmeals/domain";
-import { customerWithAddress, loginAdmin, loginCook, testMobile } from "./testHelpers.js";
+import { customerWithAddress, loginAdmin, loginCook, testMobile, OPEN_LUNCH_MEAL_SETTINGS } from "./testHelpers.js";
 
 process.env.LUNCH_CUTOFF_HOUR = "23";
 process.env.LUNCH_CUTOFF_MINUTE = "59";
@@ -33,7 +33,7 @@ describe("MVP-1 integration", () => {
       method: "PATCH",
       url: "/cooks/csk-homemade-delights/meal-settings/LUNCH",
       headers: cookHeaders,
-      payload: { cutoffHour: 23, cutoffMinute: 59 },
+      payload: OPEN_LUNCH_MEAL_SETTINGS,
     });
     assert.equal(cut.statusCode, 200, cut.body);
     let menu = await app.inject({ method: "GET", url: "/kitchens/csk-homemade-delights/menu" });
@@ -246,16 +246,7 @@ describe("MVP-1 integration", () => {
         method: "PATCH",
         url: "/cooks/csk-homemade-delights/meal-settings/LUNCH",
         headers: cookHeaders,
-        payload: {
-          cutoffHour: 23,
-          cutoffMinute: 59,
-          deliveryWindow: {
-            startHour: 12,
-            startMinute: 0,
-            endHour: 13,
-            endMinute: 0,
-          },
-        },
+        payload: OPEN_LUNCH_MEAL_SETTINGS,
       });
     }
   });

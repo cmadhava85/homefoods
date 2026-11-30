@@ -5,6 +5,7 @@ import { lineTotalPaise } from "@localmeals/domain";
 import Link from "next/link";
 import { useState, type ReactNode } from "react";
 import { CancelOrderButton } from "@/components/CancelOrderButton";
+import { ChangeOrderAddress } from "@/components/ChangeOrderAddress";
 import { ReviewForm } from "@/components/ReviewForm";
 import { useLocale } from "@/components/LocaleProvider";
 import {
@@ -34,6 +35,8 @@ export type ConfirmedOrderView = {
   deliveryTargetAddress?: string | null;
   /** Public view flag when address was stripped for privacy. */
   hasDeliveryAddress?: boolean;
+  /** Owner/staff: kitchen WhatsApp for wrong-address contact. */
+  cookContactMobile?: string | null;
   serviceDate: string;
   mealType?: string;
   kitchenName?: string | null;
@@ -61,6 +64,9 @@ export type ConfirmedOrderView = {
   payerMobile?: string | null;
   awaitingFamilyPay?: boolean;
   roleOnOrder?: "CUSTOMER" | "PAYER" | null;
+  creditAppliedPaise?: number;
+  paymentMethod?: string | null;
+  refund?: { amountPaise: number; toCreditPaise: number; toSourcePaise: number } | null;
 };
 
 export type ConfirmedCheckoutView = {
@@ -74,6 +80,7 @@ export type ConfirmedCheckoutView = {
   cancellable?: boolean;
   cancelRequestable?: boolean;
   orders: ConfirmedOrderView[];
+  creditAppliedPaise?: number;
   awaitingFamilyPay?: boolean;
   payerMobile?: string | null;
 };
@@ -113,6 +120,13 @@ function lineTotal(o: {
   return lineTotalPaise(o);
 }
 
+function inr(paise: number) {
+  return (paise / 100).toLocaleString("en-IN", {
+    minimumFractionDigits: paise % 100 ? 2 : 0,
+    maximumFractionDigits: 2,
+  });
+}
+
 function StarDisplay({ rating, label }: { rating: number; label: string }) {
   return (
     <div className="confirm-stars" role="img" aria-label={`${label}: ${rating} of 5`}>
@@ -131,11 +145,13 @@ function OrderProgress({
   childPays,
   fulfillmentMode,
   logisticsMode,
+  refund,
 }: {
   status: string;
   childPays?: boolean;
   fulfillmentMode?: string | null;
   logisticsMode?: string | null;
+  refund?: ConfirmedOrderView["refund"];
 }) {
   const { t } = useLocale();
   const tone = statusTone(status);
@@ -160,8 +176,29 @@ function OrderProgress({
       {showBanner ? (
         status === "REFUNDED" ? (
           <div className={`${bannerClass} confirm-refund-note`} role="status">
-            <strong className="confirm-refund-title">{t("status.blurb.refundedTitle")}</strong>
-            <p className="confirm-refund-body">{t("status.blurb.refunded")}</p>
+            {refund && refund.toCreditPaise > 0 && refund.toSourcePaise === 0 ? (
+              <>
+                <strong className="confirm-refund-title">
+                  {t("status.blurb.refundedCreditTitle", { amount: inr(refund.toCreditPaise) })}
+                </strong>
+                <p className="confirm-refund-body">{t("status.blurb.refundedCredit")}</p>
+              </>
+            ) : refund && refund.toCreditPaise > 0 ? (
+              <>
+                <strong className="confirm-refund-title">{t("status.blurb.refundedTitle")}</strong>
+                <p className="confirm-refund-body">
+                  {t("status.blurb.refundedSplit", {
+                    credit: inr(refund.toCreditPaise),
+                    source: inr(refund.toSourcePaise),
+                  })}
+                </p>
+              </>
+            ) : (
+              <>
+                <strong className="confirm-refund-title">{t("status.blurb.refundedTitle")}</strong>
+                <p className="confirm-refund-body">{t("status.blurb.refunded")}</p>
+              </>
+            )}
           </div>
         ) : delivered ? (
           <p className={bannerClass} role="status">
@@ -222,6 +259,10 @@ export function ConfirmedCheckoutClient({ checkout }: { checkout: ConfirmedCheck
   );
   const deliveryPaise = checkout.orders.reduce((s, o) => s + o.deliveryPaise, 0);
   const platformPaise = checkout.orders.reduce((s, o) => s + o.platformFeePaise, 0);
+  // Per-day cancel only makes sense while more than one day is still live.
+  const activeDays = checkout.orders.filter(
+    (o) => !["CANCELLED", "REFUNDED", "FAILED"].includes(o.status),
+  ).length;
 
   return (
     <main className="confirm-stage">
@@ -258,13 +299,27 @@ export function ConfirmedCheckoutClient({ checkout }: { checkout: ConfirmedCheck
                 <div className="confirm-line-copy">
                   <span className="confirm-line-meta">
                     {mealTitle(t, o.mealType)} · {formatServiceDate(o.serviceDate, locale)}
-                    {o.status === "CANCELLED" ? t("confirmed.cancelledSuffix") : ""}
+                    {o.status === "CANCELLED" || o.status === "REFUNDED" ? t("confirmed.cancelledSuffix") : ""}
                   </span>
                   <span className="confirm-line-name">
                     {o.qty}× {localizedDishName(locale, o)}
                   </span>
                 </div>
-                <span className="confirm-line-price">₹{(lineTotal(o) / 100).toFixed(0)}</span>
+                <div className="confirm-line-side">
+                  {o.status === "CANCELLED" || o.status === "REFUNDED" ? null : (
+                    <span className="confirm-line-price">₹{(lineTotal(o) / 100).toFixed(0)}</span>
+                  )}
+                  {activeDays > 1 ? (
+                    <CancelOrderButton
+                      publicId={o.publicId}
+                      dayLabel={`${mealTitle(t, o.mealType)} · ${formatServiceDate(o.serviceDate, locale)}`}
+                      paid={o.status === "PAID"}
+                      cancellable={o.cancellable}
+                      cancelRequestable={o.cancelRequestable}
+                      className="order-action-link"
+                    />
+                  ) : null}
+                </div>
               </li>
             ))}
           </ul>
@@ -283,6 +338,9 @@ export function ConfirmedCheckoutClient({ checkout }: { checkout: ConfirmedCheck
               <span>{t("confirmed.total")}</span>
               <strong>₹{(checkout.totalPaise / 100).toFixed(0)}</strong>
             </div>
+            {(checkout.creditAppliedPaise ?? 0) > 0 ? (
+              <DetailRow label={t("confirmed.paidWithCredit")}>−₹{inr(checkout.creditAppliedPaise ?? 0)}</DetailRow>
+            ) : null}
           </div>
         </div>
 
@@ -342,10 +400,13 @@ export function ConfirmedOrderClient({ order }: { order: ConfirmedOrderView }) {
     order.logisticsMode === "PARTNER" ||
     order.status === "ASSIGNING_RIDER";
   const showHowDelivered = !solo && order.fulfillmentMode !== "PICKUP";
-  const showAddressHelp = !["DELIVERED", "CANCELLED", "FAILED", "REFUNDED"].includes(order.status);
+  const showAddressHelp =
+    order.fulfillmentMode !== "PICKUP" &&
+    !["DELIVERED", "CANCELLED", "FAILED", "REFUNDED"].includes(order.status);
 
   const [review, setReview] = useState(order.review ?? null);
   const [canReview, setCanReview] = useState(Boolean(order.canReview) && !order.hasReview);
+  const [deliveryAddress, setDeliveryAddress] = useState(order.deliveryTargetAddress);
   const reorderHref = order.cookSlug
     ? kitchenOrderHref({
         slug: order.cookSlug,
@@ -386,7 +447,11 @@ export function ConfirmedOrderClient({ order }: { order: ConfirmedOrderView }) {
           childPays={childPays}
           fulfillmentMode={order.fulfillmentMode}
           logisticsMode={order.logisticsMode}
+          refund={order.refund}
         />
+        {order.paymentMethod === "CREDIT" && order.status !== "REFUNDED" ? (
+          <p className="muted confirm-note">{t("confirmed.paidFullyByCredit")}</p>
+        ) : null}
 
         <div className="confirm-hero-meal">
           <p className="confirm-hero-meta">
@@ -441,7 +506,7 @@ export function ConfirmedOrderClient({ order }: { order: ConfirmedOrderView }) {
             <>
               <DetailRow label={t("confirmed.deliverTo")}>
                 {formatDeliveryAddress(
-                  order.deliveryTargetAddress,
+                  deliveryAddress,
                   t,
                   order.hasDeliveryAddress,
                 )}
@@ -500,10 +565,25 @@ export function ConfirmedOrderClient({ order }: { order: ConfirmedOrderView }) {
               <span>{t("confirmed.total")}</span>
               <strong>₹{(total / 100).toFixed(0)}</strong>
             </div>
+            {(order.creditAppliedPaise ?? 0) > 0 ? (
+              <DetailRow label={t("confirmed.paidWithCredit")}>−₹{inr(order.creditAppliedPaise ?? 0)}</DetailRow>
+            ) : null}
           </div>
         </div>
 
-        {showAddressHelp ? <p className="confirm-help muted">{t("confirmed.wrongAddress")}</p> : null}
+        {showAddressHelp ? (
+          <>
+            <p className="confirm-help muted">{t("confirmed.wrongAddress")}</p>
+            <ChangeOrderAddress
+              publicId={order.publicId}
+              cancellable={order.cancellable}
+              fulfillmentMode={order.fulfillmentMode}
+              cookContactMobile={order.cookContactMobile}
+              kitchenName={order.kitchenName}
+              onUpdated={(addr) => setDeliveryAddress(addr)}
+            />
+          </>
+        ) : null}
 
         <div className="actions confirm-actions">
           {delivered ? (

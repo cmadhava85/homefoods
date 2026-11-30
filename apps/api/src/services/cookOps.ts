@@ -37,6 +37,8 @@ import {
   type DeliveryWindow,
   type MealPeriod,
   commissionPaise,
+  DomainError,
+  isDomainError,
   lineFoodNetPaise,
 } from "@localmeals/domain";
 import { buildMultiStopMapsUrl, getWhatsAppProvider } from "@localmeals/adapters";
@@ -48,6 +50,51 @@ import {
 } from "./orders.js";
 
 const log = createServiceLogger("localmeals-api");
+
+/** Same plate name (case-insensitive) already in this meal + date/weekday slot. */
+export const MENU_PLATE_DUPLICATE_MSG =
+  "That plate is already on this day — remove it first";
+
+function normalizePlateNameKey(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+function menuSlotMatches(
+  row: { serviceDate: string | null; dayOfWeek: number | null },
+  opts: { weeklyOnly: boolean; serviceDate: string | null; dayOfWeek: number | null },
+): boolean {
+  if (opts.weeklyOnly) {
+    return row.serviceDate == null && row.dayOfWeek === opts.dayOfWeek;
+  }
+  return row.serviceDate === opts.serviceDate;
+}
+
+async function assertNoDuplicateMenuPlate(
+  db: Db,
+  opts: {
+    cookId: string;
+    mealType: MealPeriod;
+    itemName: string;
+    weeklyOnly: boolean;
+    serviceDate: string | null;
+    dayOfWeek: number | null;
+    /** When renaming/moving an existing row. */
+    excludeId?: number;
+  },
+) {
+  const key = normalizePlateNameKey(opts.itemName);
+  if (!key) return;
+  const rows = await db.query.dailyMenus.findMany({
+    where: (t, { eq: e, and: a }) => a(e(t.cookId, opts.cookId), e(t.mealType, opts.mealType)),
+  });
+  const hit = rows.find(
+    (m) =>
+      m.id !== opts.excludeId &&
+      normalizePlateNameKey(m.itemName) === key &&
+      menuSlotMatches(m, opts),
+  );
+  if (hit) throw DomainError.conflict(MENU_PLATE_DUPLICATE_MSG);
+}
 
 export async function ensureCookMealSettings(db: Db, cookId: string) {
   const existing = await loadMealSettingsRows(db, cookId);
@@ -454,7 +501,10 @@ export async function runMealCutoff(
       });
       continue;
     }
-    if (!opts.force && !isAtOrPastCutoff(mealType, now, serviceDate, schedule.cutoff)) {
+    if (
+      !opts.force &&
+      !isAtOrPastCutoff(mealType, now, serviceDate, schedule.cutoff, schedule.deliveryWindow)
+    ) {
       results.push({
         cookId: cook.id,
         slugHandle: cook.slugHandle,
@@ -664,7 +714,8 @@ function payoutLabel(settlement: {
   }
   return {
     status: "OTHER" as const,
-    label: settlement.status,
+    // Never surface raw DB enum codes on the cook desk chip.
+    label: "Payout processing",
     detail: `₹${(settlement.netPaise / 100).toFixed(0)}`,
   };
 }
@@ -1390,6 +1441,15 @@ export async function addCookMenuItem(
         : null;
 
   const mealType = input.mealType ?? "LUNCH";
+  await assertNoDuplicateMenuPlate(db, {
+    cookId: cook.id,
+    mealType,
+    itemName,
+    weeklyOnly,
+    serviceDate,
+    dayOfWeek,
+  });
+
   const [row] = await db
     .insert(dailyMenus)
     .values({
@@ -1482,10 +1542,32 @@ export async function updateCookMenuItem(
     patch.pricePaise ??
     (patch.priceRupees != null ? Math.round(Number(patch.priceRupees) * 100) : undefined);
 
+  const nextName = patch.itemName != null ? patch.itemName.trim() : existing.itemName;
+  const nextServiceDate =
+    patch.serviceDate !== undefined ? patch.serviceDate : existing.serviceDate;
+  const nextDayOfWeek =
+    patch.dayOfWeek !== undefined ? patch.dayOfWeek : existing.dayOfWeek;
+  const weeklyOnly = nextServiceDate == null && nextDayOfWeek != null;
+  if (
+    patch.itemName != null ||
+    patch.serviceDate !== undefined ||
+    patch.dayOfWeek !== undefined
+  ) {
+    await assertNoDuplicateMenuPlate(db, {
+      cookId: cook.id,
+      mealType: (existing.mealType ?? "LUNCH") as MealPeriod,
+      itemName: nextName,
+      weeklyOnly,
+      serviceDate: nextServiceDate,
+      dayOfWeek: nextDayOfWeek,
+      excludeId: existing.id,
+    });
+  }
+
   const [row] = await db
     .update(dailyMenus)
     .set({
-      ...(patch.itemName != null ? { itemName: patch.itemName.trim() } : {}),
+      ...(patch.itemName != null ? { itemName: nextName } : {}),
       ...(patch.itemNameTa !== undefined
         ? { itemNameTa: patch.itemNameTa?.trim() || null }
         : {}),
@@ -1721,10 +1803,16 @@ function normalizeTemplateItems(raw: unknown): CookMenuTemplateItem[] {
     throw new Error("Add at least one plate to the template");
   }
   if (raw.length > 12) throw new Error("Templates are limited to 12 plates");
+  const seen = new Set<string>();
   return raw.map((item, i) => {
     const row = item as Partial<CookMenuTemplateItem>;
     const itemName = String(row.itemName ?? "").trim();
     if (!itemName) throw new Error(`Plate ${i + 1} needs a name`);
+    const key = normalizePlateNameKey(itemName);
+    if (seen.has(key)) {
+      throw DomainError.conflict("This plan lists the same plate twice — remove the duplicate");
+    }
+    seen.add(key);
     const pricePaise = Number(row.pricePaise);
     if (!Number.isFinite(pricePaise) || pricePaise < 1) {
       throw new Error(`Plate ${i + 1} needs a price`);
@@ -1859,20 +1947,33 @@ export async function postCookMenuTemplate(
   }
 
   const posted = [];
+  let skipped = 0;
   for (const item of items) {
-    posted.push(
-      await addCookMenuItem(db, cookSlug, {
-        itemName: item.itemName,
-        itemNameTa: item.itemNameTa,
-        pricePaise: item.pricePaise,
-        isVeg: item.isVeg,
-        imageUrl: item.imageUrl,
-        mealType: template.mealType as MealPeriod,
-        serviceDate,
-        dayOfWeek: weekly ? dayOfWeek : undefined,
-        saveToLibrary: false,
-      }),
-    );
+    try {
+      posted.push(
+        await addCookMenuItem(db, cookSlug, {
+          itemName: item.itemName,
+          itemNameTa: item.itemNameTa,
+          pricePaise: item.pricePaise,
+          isVeg: item.isVeg,
+          imageUrl: item.imageUrl,
+          mealType: template.mealType as MealPeriod,
+          serviceDate,
+          dayOfWeek: weekly ? dayOfWeek : undefined,
+          saveToLibrary: false,
+        }),
+      );
+    } catch (e) {
+      // Post all: skip plates already on this day instead of failing mid-plan.
+      if (isDomainError(e) && e.message === MENU_PLATE_DUPLICATE_MSG) {
+        skipped += 1;
+        continue;
+      }
+      throw e;
+    }
   }
-  return { ok: true as const, count: posted.length, items: posted };
+  if (!posted.length && skipped > 0) {
+    throw DomainError.conflict(MENU_PLATE_DUPLICATE_MSG);
+  }
+  return { ok: true as const, count: posted.length, skipped, items: posted };
 }

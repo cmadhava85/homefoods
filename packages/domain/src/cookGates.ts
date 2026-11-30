@@ -26,6 +26,17 @@ export function hasCookPayoutDetails(cook: CookGateInput): boolean {
   );
 }
 
+/**
+ * Soft VPA shape check (name@handle). Does **not** prove the UPI exists —
+ * live verification needs a PSP penny-drop / RazorpayX, which we skip at enroll.
+ */
+export function isLikelyUpiVpa(raw: string): boolean {
+  const v = raw.trim().toLowerCase();
+  if (!v || v.length > 80) return false;
+  // NPCI-ish: local-part @ handle (letters); allow . _ - in local.
+  return /^[a-z0-9][a-z0-9._-]{0,255}@[a-z][a-z0-9]{1,63}$/.test(v);
+}
+
 export function canAcceptPaidOrders(cook: CookGateInput): boolean {
   return (
     cook.onboardingStatus === "LIVE" &&

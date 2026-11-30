@@ -81,6 +81,10 @@ resource "google_cloud_run_v2_service" "api" {
         value = tostring(var.mock_payments)
       }
       env {
+        name  = "RAZORPAY_ROUTE_ENABLED"
+        value = tostring(var.razorpay_route_enabled)
+      }
+      env {
         name  = "MOCK_AUTH"
         value = tostring(var.mock_auth)
       }

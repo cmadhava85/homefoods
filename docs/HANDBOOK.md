@@ -247,6 +247,7 @@ Incident response: flip flags off in Admin before code rollback when possible ([
 | Ops / incidents | [RUNBOOK.md](./RUNBOOK.md) |
 | Product decisions | [PRODUCT_DECISIONS.md](./PRODUCT_DECISIONS.md) |
 | Roadmap | [ROADMAP.md](./ROADMAP.md) · [MVP3.md](./MVP3.md) |
+| Cook payouts (Mark paid / Route / RazorpayX) | [PAYOUTS.md](./PAYOUTS.md) |
 | Partner logistics | [LOGISTICS.md](./LOGISTICS.md) |
 | Technical design | [TECHNICAL_DESIGN.md](./TECHNICAL_DESIGN.md) |
 | API routes | [API.md](./API.md) |
@@ -266,6 +267,7 @@ Incident response: flip flags off in Admin before code rollback when possible ([
 | **LIVE** | Cook approved + FSSAI + payout + active — can take paid orders |
 | **Cut-off** | Last time customers may order for that meal without late flow |
 | **EOD** | End-of-day settlement batch for cook food |
-| **Route** | Razorpay Route linked account / transfer (may be RBI-blocked → manual Mark paid) |
+| **Route** | Razorpay Route linked account / transfer (may be RBI-blocked → manual Mark paid) — see [PAYOUTS.md](./PAYOUTS.md) |
+| **RazorpayX payouts** | Planned: business balance → cook UPI (VPA); not personal GPay — [PAYOUTS.md](./PAYOUTS.md) |
 | **Outbox** | DB rows for async work the worker drains |
 | **Child Pays** | Family payer settles UPI for another customer |

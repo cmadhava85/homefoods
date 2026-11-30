@@ -143,6 +143,23 @@ export function KitchenBrowse({
     const when = day.isToday ? t("common.today") : day.dayLabel;
     return `${when} · ${Number(d)}/${Number(m)}`;
   }
+
+  /** Prefer an open day with plates; otherwise first day that still has a menu. */
+  function pickBestServiceDay(plan: DayPlan[]): string | null {
+    return (
+      plan.find((d) => d.orderingOpen && d.itemCount > 0)?.serviceDate ??
+      plan.find((d) => d.itemCount > 0)?.serviceDate ??
+      plan[0]?.serviceDate ??
+      null
+    );
+  }
+
+  function friendlyPlanDate(iso: string) {
+    return friendlyServiceDate(iso, locale, {
+      today: t("common.today"),
+      tomorrow: t("common.tomorrow"),
+    });
+  }
   const [mealType, setMealType] = useState<MealType>(() =>
     mealParam === "BREAKFAST" || mealParam === "LUNCH" || mealParam === "DINNER"
       ? mealParam
@@ -160,6 +177,7 @@ export function KitchenBrowse({
   const [selected, setSelected] = useState<string | null>(() => {
     if (!initialWeek || mealType !== "LUNCH") return null;
     return (
+      initialWeek.plan.find((d) => d.orderingOpen && d.itemCount > 0)?.serviceDate ??
       initialWeek.plan.find((d) => d.itemCount > 0)?.serviceDate ??
       initialWeek.plan[0]?.serviceDate ??
       null
@@ -171,6 +189,9 @@ export function KitchenBrowse({
   const [checkoutErr, setCheckoutErr] = useState<string | null>(null);
   const [checkingOut, setCheckingOut] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  /** "Order this day only": one line confirmed + paid on its own (cart untouched). */
+  const [instantLine, setInstantLine] = useState<CartAddPayload | null>(null);
+  const [instantErr, setInstantErr] = useState<string | null>(null);
   const [reviews, setReviews] = useState<PublicReview[]>([]);
   const [payers, setPayers] = useState<string[]>([]);
   const [payerMobile, setPayerMobile] = useState<string>("");
@@ -244,11 +265,7 @@ export function KitchenBrowse({
         if (!cancelled) {
           setData(json as WeekPayload);
           if (!againMode) {
-            const firstWithItems =
-              (json as WeekPayload).plan.find((d) => d.itemCount > 0)?.serviceDate ??
-              (json as WeekPayload).plan[0]?.serviceDate ??
-              null;
-            setSelected(firstWithItems);
+            setSelected(pickBestServiceDay((json as WeekPayload).plan));
           }
         }
       })
@@ -572,14 +589,122 @@ export function KitchenBrowse({
       );
       return;
     }
+    // Re-check cut-off so stale open days don’t reach pay after browsing.
+    try {
+      const res = await fetch(
+        `${API_BASE}/kitchens/${slug}/week?days=7&meal=${mealType}`,
+      );
+      const json = (await res.json()) as WeekPayload;
+      if (res.ok && Array.isArray(json.plan)) {
+        setData(json);
+        const closedDates = new Set(
+          cart
+            .filter((c) => {
+              const d = json.plan.find((p) => p.serviceDate === c.serviceDate);
+              return !d?.orderingOpen;
+            })
+            .map((c) => c.serviceDate),
+        );
+        if (closedDates.size > 0) {
+          setCart((prev) => prev.filter((c) => !closedDates.has(c.serviceDate)));
+          setCheckoutErr(t("cart.daysClosedRemove"));
+          setCartExpanded(true);
+          return;
+        }
+      }
+    } catch {
+      /* fall through with cached plan */
+      const closedDates = new Set(
+        cart
+          .filter((c) => {
+            const d = data?.plan.find((p) => p.serviceDate === c.serviceDate);
+            return !d?.orderingOpen;
+          })
+          .map((c) => c.serviceDate),
+      );
+      if (closedDates.size > 0) {
+        setCart((prev) => prev.filter((c) => !closedDates.has(c.serviceDate)));
+        setCheckoutErr(t("cart.daysClosedRemove"));
+        setCartExpanded(true);
+        return;
+      }
+    }
     const overlaps = cart.some((c) => orderedDates.has(c.serviceDate));
     if (overlaps && !window.confirm(t("kitchen.confirmAnotherOrder"))) return;
     // Confirm-before-pay: breakdown, credit, payment method, cut-off note.
+    setInstantLine(null);
     setConfirmOpen(true);
+  }
+
+  /** Same confirm-before-pay step as the week cart, so credit use is visible and optional. */
+  function orderNow(line: CartAddPayload) {
+    if (!user || user.role !== "CUSTOMER") {
+      router.push(loginPath("CUSTOMER", `/kitchen/${slug}`));
+      return;
+    }
+    setInstantErr(null);
+    if (deliveryBlocked) {
+      setInstantErr(
+        deliveryQuote.band === "TOO_FAR"
+          ? t("cart.deliveryTooFar")
+          : t("cart.deliveryDistanceUnavailable"),
+      );
+      return;
+    }
+    setInstantLine(line);
+    setConfirmOpen(true);
+  }
+
+  async function placeInstant(line: CartAddPayload, choice: ConfirmPayChoice) {
+    if (!user) return;
+    setCheckingOut(true);
+    setInstantErr(null);
+    try {
+      const res = await authFetch("/orders", {
+        method: "POST",
+        headers: { "Idempotency-Key": crypto.randomUUID() },
+        body: JSON.stringify({
+          customerMobile: user.mobile,
+          cookSlug: slug,
+          menuItemId: line.menuItemId,
+          qty: line.qty,
+          spice: line.spice,
+          serviceDate: line.serviceDate,
+          fulfillmentMode: effectiveFulfillment,
+          payerMobile: payerMobile || null,
+          addressId: needsAddress && addressId ? Number(addressId) : null,
+          useCredit: choice.useCredit,
+          paymentMethod: choice.paymentMethod,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Order failed");
+      setConfirmOpen(false);
+      setInstantLine(null);
+      if (json.status === "PAID" || json.status === "PENDING_APPROVAL" || payerMobile) {
+        router.push(`/order/confirmed/${json.publicId}`);
+        return;
+      }
+      if (isExternalPaymentUrl(json.paymentUrl)) {
+        window.location.href = json.paymentUrl as string;
+        return;
+      }
+      router.push(payPageHref(json.publicId, json.gatewayTxnId));
+    } catch (e) {
+      setConfirmOpen(false);
+      setInstantLine(null);
+      setInstantErr(e instanceof Error ? e.message : "Order failed");
+    } finally {
+      setCheckingOut(false);
+    }
   }
 
   async function placeCheckout(choice: ConfirmPayChoice) {
     if (!user) return;
+    if (instantLine) {
+      await placeInstant(instantLine, choice);
+      return;
+    }
     setCheckingOut(true);
     setCheckoutErr(null);
     try {
@@ -631,13 +756,33 @@ export function KitchenBrowse({
   }
 
   const confirmSummary: ConfirmPaySummary = useMemo(() => {
+    if (instantLine) {
+      const food = instantLine.pricePaise * instantLine.qty;
+      return {
+        rows: [
+          {
+            key: `${instantLine.serviceDate}-${instantLine.menuItemId}`,
+            label: `${instantLine.serviceDate} · ${instantLine.qty}× ${localizedDishName(locale, instantLine)}`,
+            amountPaise: food,
+          },
+        ],
+        lineBasesPaise: [food + deliveryPaise + platformFeePaise],
+        foodPaise: food,
+        discountPaise: 0,
+        deliveryPaise,
+        platformPaise: platformFeePaise,
+        fulfillmentMode: effectiveFulfillment,
+        cutoff: data?.cutoff ?? data?.lunchCutoff ?? null,
+        childPays: Boolean(payerMobile),
+      };
+    }
     const pct = weekDiscountOn ? (weekRule?.percent ?? 0) : 0;
     const platform = cart.length > 0 ? platformFeePaise : 0;
     const sorted = [...cart].sort((a, b) => a.serviceDate.localeCompare(b.serviceDate));
     return {
       rows: sorted.map((c, i) => ({
         key: `${c.serviceDate}-${c.menuItemId}-${i}`,
-        label: `${c.serviceDate} · ${c.qty}× ${c.itemName}`,
+        label: `${c.serviceDate} · ${c.qty}× ${localizedDishName(locale, c)}`,
         amountPaise: c.pricePaise * c.qty,
       })),
       lineBasesPaise: sorted.map((c, i) => {
@@ -653,7 +798,7 @@ export function KitchenBrowse({
       cutoff: data?.cutoff ?? data?.lunchCutoff ?? null,
       childPays: Boolean(payerMobile),
     };
-  }, [cart, weekDiscountOn, weekRule?.percent, deliveryPaise, cartFoodPaise, cartDiscountPaise, cartDeliveryPaise, effectiveFulfillment, data?.cutoff, data?.lunchCutoff, payerMobile, platformFeePaise]);
+  }, [instantLine, locale, cart, weekDiscountOn, weekRule?.percent, deliveryPaise, cartFoodPaise, cartDiscountPaise, cartDeliveryPaise, effectiveFulfillment, data?.cutoff, data?.lunchCutoff, payerMobile, platformFeePaise]);
 
   if (err) return <p className="err">{err}</p>;
   if (!data || !day) return <p className="muted">Loading week’s menu…</p>;
@@ -664,18 +809,29 @@ export function KitchenBrowse({
   const inCartForDay = cart.find(
     (c) => c.serviceDate === day.serviceDate && c.mealType === mealType,
   );
+  const nextOpenDay =
+    data.plan.find((d) => d.orderingOpen && d.itemCount > 0) ??
+    data.plan.find(
+      (d) =>
+        d.itemCount > 0 &&
+        d.serviceDate !== day.serviceDate &&
+        (!day.isToday || d.serviceDate > day.serviceDate),
+    ) ??
+    null;
+  const nextOpenLabel = nextOpenDay
+    ? friendlyPlanDate(nextOpenDay.serviceDate)
+    : data.nextServiceDate
+      ? friendlyPlanDate(data.nextServiceDate)
+      : null;
 
   // Compose client-side so the date is human-friendly and localized (API label is English ISO).
   const statusText = data.intakePaused
     ? (data.openStatusLabel ?? t("kitchen.closed"))
     : data.orderingOpen
       ? t("kitchen.openStatus", { cutoff })
-      : data.nextServiceDate
+      : nextOpenLabel
         ? t("kitchen.closedNextBy", {
-            date: friendlyServiceDate(data.nextServiceDate, locale, {
-              today: t("common.today"),
-              tomorrow: t("common.tomorrow"),
-            }),
+            date: nextOpenLabel,
             cutoff,
           })
         : (data.openStatusLabel ?? t("kitchen.closed"));
@@ -690,7 +846,10 @@ export function KitchenBrowse({
         <ConfirmPayDialog
           summary={confirmSummary}
           busy={checkingOut}
-          onCancel={() => setConfirmOpen(false)}
+          onCancel={() => {
+            setConfirmOpen(false);
+            setInstantLine(null);
+          }}
           onConfirm={(choice) => void placeCheckout(choice)}
         />
       ) : null}
@@ -731,8 +890,17 @@ export function KitchenBrowse({
             {data.cook.fssaiNumber ?? "—"}
           </li>
           <li>
+            <span className="kitchen-fact-inline-label">{t("kitchen.orderBy")}</span> {cutoff}
+          </li>
+          <li>
             <span className="kitchen-fact-inline-label">{t("kitchen.window")}</span>{" "}
             {data.deliveryWindow ?? "12:00–13:00"}
+          </li>
+          <li>
+            <span className="kitchen-fact-inline-label">{t("kitchen.feeFact")}</span>{" "}
+            {t("kitchen.feeFactValue", {
+              amount: (platformFeePaise / 100).toFixed(0),
+            })}
           </li>
           {data.cook.deliveryType === "PARTNER" ? (
             <li>
@@ -741,6 +909,37 @@ export function KitchenBrowse({
             </li>
           ) : null}
         </ul>
+        <p className="kitchen-trust muted">
+          {t("kitchen.trustLead")}
+          {" · "}
+          <Link href="/legal/delivery">{t("kitchen.trustDelivery")}</Link>
+          {" · "}
+          <Link href="/legal/terms">{t("kitchen.trustTerms")}</Link>
+        </p>
+
+        {!data.intakePaused &&
+        !data.orderingOpen &&
+        nextOpenDay &&
+        day.serviceDate !== nextOpenDay.serviceDate ? (
+          <div className="kitchen-next-open">
+            <button
+              type="button"
+              className="btn mustard"
+              onClick={() => selectServiceDay(nextOpenDay.serviceDate)}
+            >
+              {t("kitchen.orderNextCta", {
+                date: friendlyPlanDate(nextOpenDay.serviceDate),
+              })}
+            </button>
+            <p className="muted kitchen-next-open-hint">
+              {t("kitchen.orderNextHint", {
+                date: friendlyPlanDate(nextOpenDay.serviceDate),
+                cutoff,
+              })}
+            </p>
+          </div>
+        ) : null}
+
         {cateringOn && cateringOpen ? (
           <p>
             <Link className="btn sm secondary" href={`/kitchen/${slug}/party`}>
@@ -755,8 +954,13 @@ export function KitchenBrowse({
           </p>
         ) : null}
 
-        {data.weekDiscount?.label ? (
-          <p className="ok kitchen-discount">{data.weekDiscount.label}</p>
+        {data.weekDiscount && data.weekDiscount.percent > 0 ? (
+          <p className="ok kitchen-discount">
+            {t("kitchen.weekDiscount", {
+              pct: data.weekDiscount.percent,
+              days: data.weekDiscount.minDays,
+            })}
+          </p>
         ) : null}
 
         {user?.role === "CUSTOMER" ? (
@@ -806,11 +1010,17 @@ export function KitchenBrowse({
       <div className="kitchen-sticky-tools">
         {(() => {
           // Never fall back to Breakfast/Lunch/Dinner — that showed empty tabs for lunch-only kitchens.
+          const mealKey = (id: MealType) =>
+            id === "BREAKFAST"
+              ? "meal.breakfast"
+              : id === "DINNER"
+                ? "meal.dinner"
+                : "meal.lunch";
           const tabs = mealsLoaded
             ? availableMeals.length
               ? availableMeals.map((m) => ({
                   id: m.mealType,
-                  label: m.mealLabel,
+                  label: t(mealKey(m.mealType)),
                   sub:
                     availableMeals.length > 1 && m.openDayCount
                       ? t("kitchen.daysCount", { n: m.openDayCount })
@@ -899,6 +1109,11 @@ export function KitchenBrowse({
       ) : (
         <>
           <section className="day-panel">
+            {instantErr ? (
+              <p className="err" role="alert">
+                {instantErr}
+              </p>
+            ) : null}
             <div className="day-head">
               <h2>
                 {mealName} · {formatDayTitle(day)}
@@ -911,6 +1126,27 @@ export function KitchenBrowse({
                     : t("kitchen.orderingClosed")}
               </span>
             </div>
+
+            {!day.orderingOpen && !data.intakePaused ? (
+              <div className="cart-day-banner tone-warn">
+                <span>
+                  {day.lateOrderingOpen && data.lateOrdersEnabled !== false
+                    ? t("kitchen.dayPastCutoff", { cutoff })
+                    : t("kitchen.dayClosedBanner", { cutoff })}
+                </span>
+                {nextOpenDay && nextOpenDay.serviceDate !== day.serviceDate ? (
+                  <button
+                    type="button"
+                    className="btn sm mustard"
+                    onClick={() => selectServiceDay(nextOpenDay.serviceDate)}
+                  >
+                    {t("kitchen.orderNextCta", {
+                      date: friendlyPlanDate(nextOpenDay.serviceDate),
+                    })}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
 
             {orderedDates.has(day.serviceDate) ? (
               <div className="cart-day-banner tone-warn">
@@ -967,6 +1203,14 @@ export function KitchenBrowse({
                           src={src}
                           alt={dish}
                           loading="lazy"
+                          onLoad={(e) => {
+                            // WA/test stubs are often 1×1 pink pixels — hide like a missing photo.
+                            const img = e.currentTarget;
+                            if (img.naturalWidth <= 2 || img.naturalHeight <= 2) {
+                              const media = img.parentElement;
+                              if (media) media.style.display = "none";
+                            }
+                          }}
                           onError={(e) => {
                             const media = e.currentTarget.parentElement;
                             if (media) media.style.display = "none";
@@ -976,7 +1220,7 @@ export function KitchenBrowse({
                     ) : (
                       <div className="plate-fallback" aria-hidden>
                         <span className="plate-fallback-mark">{t("common.plate")}</span>
-                        <span className="plate-fallback-name">{dish}</span>
+                        <span className="plate-fallback-hint">{t("kitchen.photoSoon")}</span>
                       </div>
                     )}
                     <div className="plate-body">
@@ -988,11 +1232,13 @@ export function KitchenBrowse({
                             {source ? ` · ${source}` : ""}
                             {m.allergens?.length
                               ? ` · ${t("kitchen.allergens")}: ${m.allergens.join(", ")}`
-                              : ""}
+                              : ` · ${t("kitchen.allergensNone")}`}
                           </p>
                           {m.portionNote ? (
                             <p className="plate-portion">{m.portionNote}</p>
-                          ) : null}
+                          ) : (
+                            <p className="plate-portion muted">{t("kitchen.portionDefault")}</p>
+                          )}
                         </div>
                         <strong className="plate-price">₹{(m.pricePaise / 100).toFixed(0)}</strong>
                       </div>
@@ -1008,6 +1254,7 @@ export function KitchenBrowse({
                           data.lateOrdersEnabled !== false && Boolean(day.lateOrderingOpen)
                         }
                         onAddToCart={day.orderingOpen ? addToCart : undefined}
+                        onOrderNow={day.orderingOpen ? orderNow : undefined}
                         confirmBeforeOrder={
                           orderedDates.has(day.serviceDate)
                             ? () => window.confirm(t("kitchen.confirmAnotherOrder"))
@@ -1017,6 +1264,19 @@ export function KitchenBrowse({
                         needsAddress={needsAddress}
                         fulfillmentMode={effectiveFulfillment}
                         payerMobile={payerMobile || null}
+                        nextOpenLabel={
+                          !day.orderingOpen &&
+                          !(data.lateOrdersEnabled !== false && day.lateOrderingOpen)
+                            ? nextOpenLabel
+                            : null
+                        }
+                        onGoNextOpen={
+                          !day.orderingOpen &&
+                          !(data.lateOrdersEnabled !== false && day.lateOrderingOpen) &&
+                          nextOpenDay
+                            ? () => selectServiceDay(nextOpenDay.serviceDate)
+                            : null
+                        }
                       />
                     </div>
                   </article>
@@ -1082,7 +1342,12 @@ export function KitchenBrowse({
                       ? t("cart.title", { n: cartDayCount })
                       : t("cart.title_plural", { n: cartDayCount })}
                   </strong>
-                  <span className="muted cart-dock-compact-hint">{t("cart.addMoreDays")}</span>
+                  <span className="muted cart-dock-compact-hint">
+                    {t("cart.compactTotalHint", {
+                      food: (cartFoodPaise / 100).toFixed(0),
+                      fee: (cartPlatformPaise / 100).toFixed(0),
+                    })}
+                  </span>
                 </span>
                 <strong className="cart-dock-total">₹{(cartTotalPaise / 100).toFixed(0)}</strong>
               </button>
@@ -1116,9 +1381,14 @@ export function KitchenBrowse({
                 <div style={{ textAlign: "right" }}>
                   <strong className="cart-dock-total">₹{(cartTotalPaise / 100).toFixed(0)}</strong>
                   {cartDiscountPaise > 0 ? (
-                    <p className="ok" style={{ margin: "0.15rem 0 0", fontSize: "0.82rem" }}>
-                      {t("cart.weekOff", { amount: (cartDiscountPaise / 100).toFixed(0) })}
-                    </p>
+                    <>
+                      <p className="ok" style={{ margin: "0.15rem 0 0", fontSize: "0.82rem" }}>
+                        {t("cart.weekOff", { amount: (cartDiscountPaise / 100).toFixed(0) })}
+                      </p>
+                      <p className="muted" style={{ margin: "0.1rem 0 0", fontSize: "0.72rem" }}>
+                        {t("cart.weekOffHelp")}
+                      </p>
+                    </>
                   ) : weekRule?.percent &&
                     cartDayCount > 0 &&
                     cartDayCount < weekRule.minDays ? (
@@ -1153,7 +1423,12 @@ export function KitchenBrowse({
                             {localizedDishName(locale, line)}
                           </strong>
                           <span className="muted cart-dock-line-meta">
-                            {dayTitle} · {line.mealLabel}
+                            {dayTitle} ·{" "}
+                            {line.mealType === "BREAKFAST"
+                              ? t("meal.breakfast")
+                              : line.mealType === "DINNER"
+                                ? t("meal.dinner")
+                                : t("meal.lunch")}
                             {line.qty > 1 ? ` · ×${line.qty}` : ""}
                             {line.spice === "LESS" ? ` · ${t("cart.lessSpice")}` : ""}
                           </span>

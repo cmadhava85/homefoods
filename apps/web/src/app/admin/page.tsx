@@ -62,6 +62,8 @@ type Settlement = {
   clawbackPaise?: number;
   pendingClawbackPaise?: number;
   netPaise: number;
+  /** Still owed (net − already paid); differs from net after a catch-up append. */
+  duePaise?: number;
   orderCount: number;
   status: string;
   gatewayBatchId: string | null;
@@ -721,9 +723,9 @@ function AdminInner() {
   }
 
   const openRows = settlements.filter((s) => s.needsManualPay);
-  const openTotal = openRows.reduce((n, s) => n + s.netPaise, 0);
+  const openTotal = openRows.reduce((n, s) => n + (s.duePaise ?? s.netPaise), 0);
   const overdueRows = openRows.filter((s) => s.overdue);
-  const overdueTotal = overdueRows.reduce((n, s) => n + s.netPaise, 0);
+  const overdueTotal = overdueRows.reduce((n, s) => n + (s.duePaise ?? s.netPaise), 0);
 
   async function lookupOrder() {
     const id = orderLookup.trim();
@@ -874,6 +876,8 @@ function AdminInner() {
             <>
               <p className="muted" style={{ marginTop: "0.75rem" }}>
                 {turnover.range.label} · LIVE cooks {turnover.liveCookCount}
+                {" · "}
+                {t("admin.tableScrollHint")}
               </p>
 
               <div className="admin-table-wrap" style={{ marginTop: "0.55rem" }}>
@@ -914,7 +918,7 @@ function AdminInner() {
                 <p className="muted">{t("admin.noTurnover")}</p>
               ) : (
                 <div className="admin-table-wrap" style={{ marginTop: "0.75rem" }}>
-                  <table className="admin-table">
+                  <table className="admin-table admin-table-sticky">
                     <caption>{t("admin.byCook")}</caption>
                     <thead>
                       <tr>
@@ -1086,8 +1090,8 @@ function AdminInner() {
 
           <div className="card">
             <strong>{t("admin.adNew")}</strong>
-            <div className="row" style={{ flexWrap: "wrap", gap: "0.75rem", marginTop: "0.75rem" }}>
-              <label>
+            <div className="admin-ad-form">
+              <label className="admin-ad-field">
                 <span className="muted">{t("admin.adType")}</span>
                 <select
                   value={adForm.type}
@@ -1102,7 +1106,7 @@ function AdminInner() {
                   <option value="KITCHEN_BOOST">KITCHEN_BOOST</option>
                 </select>
               </label>
-              <label>
+              <label className="admin-ad-field">
                 <span className="muted">{t("admin.adStatus")}</span>
                 <select
                   value={adForm.status}
@@ -1120,7 +1124,7 @@ function AdminInner() {
                   ))}
                 </select>
               </label>
-              <label>
+              <label className="admin-ad-field admin-ad-field-pin">
                 <span className="muted">PIN</span>
                 <input
                   value={adForm.pinCode}
@@ -1134,7 +1138,7 @@ function AdminInner() {
                 />
               </label>
               {adForm.type === "KITCHEN_BOOST" ? (
-                <label>
+                <label className="admin-ad-field admin-ad-field-wide">
                   <span className="muted">cookId</span>
                   <input
                     value={adForm.cookId}
@@ -1143,21 +1147,21 @@ function AdminInner() {
                   />
                 </label>
               ) : null}
-              <label style={{ flex: "1 1 12rem" }}>
+              <label className="admin-ad-field admin-ad-field-wide">
                 <span className="muted">{t("admin.adTitleField")}</span>
                 <input
                   value={adForm.title}
                   onChange={(e) => setAdForm((f) => ({ ...f, title: e.target.value }))}
                 />
               </label>
-              <label style={{ flex: "1 1 12rem" }}>
+              <label className="admin-ad-field admin-ad-field-wide">
                 <span className="muted">CTA URL</span>
                 <input
                   value={adForm.ctaUrl}
                   onChange={(e) => setAdForm((f) => ({ ...f, ctaUrl: e.target.value }))}
                 />
               </label>
-              <label>
+              <label className="admin-ad-field admin-ad-field-prio">
                 <span className="muted">{t("admin.adPriority")}</span>
                 <input
                   type="number"
@@ -1167,15 +1171,15 @@ function AdminInner() {
                   onChange={(e) => setAdForm((f) => ({ ...f, priority: e.target.value }))}
                 />
               </label>
+              <label className="admin-ad-field admin-ad-field-full">
+                <span className="muted">{t("admin.adBody")}</span>
+                <textarea
+                  rows={2}
+                  value={adForm.body}
+                  onChange={(e) => setAdForm((f) => ({ ...f, body: e.target.value }))}
+                />
+              </label>
             </div>
-            <label style={{ display: "block", marginTop: "0.5rem" }}>
-              <span className="muted">{t("admin.adBody")}</span>
-              <textarea
-                rows={2}
-                value={adForm.body}
-                onChange={(e) => setAdForm((f) => ({ ...f, body: e.target.value }))}
-              />
-            </label>
             <button
               className="btn mustard"
               type="button"
@@ -1411,7 +1415,7 @@ function AdminInner() {
                     >
                       {busy === `settle-${s.id}`
                         ? t("admin.saving")
-                        : t("admin.markPaid", { amount: (s.netPaise / 100).toFixed(2) })}
+                        : t("admin.markPaid", { amount: ((s.duePaise ?? s.netPaise) / 100).toFixed(2) })}
                     </button>
                   </div>
                 </>
@@ -1881,6 +1885,44 @@ function AdminInner() {
                   </p>
                 ) : null}
                 <div className="actions" style={{ marginTop: "0.65rem" }}>
+                  {(supportBundle.order.status === "AWAITING_PAYMENT" ||
+                    supportBundle.order.status === "CONFIRMING_PAYMENT") &&
+                  supportBundle.order.gatewayTxnId ? (
+                    <button
+                      className="btn"
+                      type="button"
+                      disabled={busy === `reconcile-${supportBundle.order.publicId}`}
+                      onClick={() => {
+                        void (async () => {
+                          setBusy(`reconcile-${supportBundle.order.publicId}`);
+                          setErr(null);
+                          try {
+                            const res = await authFetch(
+                              `/admin/orders/${encodeURIComponent(supportBundle.order.publicId)}/reconcile-payment`,
+                              { method: "POST", body: "{}" },
+                            );
+                            const json = await res.json();
+                            if (!res.ok) throw new Error(json.error ?? "Reconcile failed");
+                            if (json.pending) {
+                              setMsg(t("admin.reconcilePaymentPending"));
+                            } else {
+                              setMsg(t("admin.reconcilePaymentOk"));
+                            }
+                            await lookupOrder();
+                            await refreshAttention().catch(() => undefined);
+                          } catch (e) {
+                            setErr((e as Error).message);
+                          } finally {
+                            setBusy(null);
+                          }
+                        })();
+                      }}
+                    >
+                      {busy === `reconcile-${supportBundle.order.publicId}`
+                        ? "…"
+                        : t("admin.reconcilePayment")}
+                    </button>
+                  ) : null}
                   <button
                     className="btn"
                     type="button"

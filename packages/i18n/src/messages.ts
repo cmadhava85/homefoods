@@ -33,6 +33,7 @@ export const messages = {
     "login.signIn": "Sign in",
     "login.sendOtp": "Send OTP",
     "login.devHint": "Dev: use OTP 123456",
+    "login.devOtp": "Test OTP for this number: {code}",
     "login.otpSentWa": "OTP sent on WhatsApp to this number.",
     "login.checking": "Checking…",
     "login.mobileRequired": "Enter your mobile number",
@@ -49,6 +50,16 @@ export const messages = {
     "onboard.pointFssai": "FSSAI number optional now — required before you go LIVE",
     "onboard.pointPayout": "UPI or bank note for EOD payout",
     "onboard.pointNoAadhaar": "We do not collect Aadhaar",
+    "onboard.sectionKitchen": "Your kitchen",
+    "onboard.sectionPayout": "How we pay you",
+    "onboard.sectionPickup": "Pickup landmark",
+    "onboard.payoutHelp": "Add UPI (preferred) or a bank note — at least one is required for EOD payout.",
+    "onboard.upiHelp": "Format like name@upi or name@oksbi. We check the shape only — ops confirm before LIVE.",
+    "onboard.upiInvalid": "UPI ID should look like name@upi (or your bank handle)",
+    "onboard.payoutRequired": "Add a UPI ID or bank note so we can pay you",
+    "onboard.orBank": "or bank details instead",
+    "onboard.kitchenShort": "Kitchen name is too short",
+    "onboard.fssaiInvalid": "FSSAI must be 14 digits (or leave blank for now)",
     "onboard.standardsTitle": "Kitchen standards (read before you apply)",
     "onboard.standardsLead":
       "You cook the food. LocalMeals handles customer pay and complaints. By applying you agree:",
@@ -58,6 +69,10 @@ export const messages = {
       "“Didn’t like the taste” may get a food-only or goodwill refund; we will tell you.",
     "onboard.stdHygieneRefund":
       "Hair / hygiene / food-safety complaints → customer refund; that order can be held out of your EOD payout.",
+    "onboard.stdCommission":
+      "An admin-set commission on food net (max 10%) is deducted at EOD payout — never added to the customer bill.",
+    "onboard.stdClawback":
+      "If we refund a customer after you were already paid for that plate, we may recover it from a later EOD.",
     "onboard.stdPlatform":
       "Customers complain to LocalMeals (WhatsApp Help), not to you directly for money.",
     "onboard.stdPause":
@@ -67,7 +82,8 @@ export const messages = {
     "onboard.stdPhotos":
       "Food photos and FSSAI must stay truthful; fake listings get paused.",
     "onboard.acceptLabel":
-      "I understand quality issues are my kitchen’s responsibility, and LocalMeals may refund customers and hold or pause payouts as above.",
+      "I agree to the kitchen standards above and the Cook terms. Quality issues are my kitchen’s responsibility; LocalMeals may refund customers and hold, claw back, or pause payouts as described.",
+    "onboard.acceptLink": "Cook terms",
     "onboard.acceptRequired": "Tick the standards checkbox to continue",
     "onboard.mobile": "WhatsApp mobile",
     "onboard.kitchenName": "Kitchen name",
@@ -200,6 +216,8 @@ export const messages = {
     "error.addressLineShort": "Enter a fuller address (tower / flat / street)",
     "error.noLabelAddress": "No {label} address saved. Reply: Save {label} <your full address>",
     "error.plateUnavailable": "That item is not available",
+    "error.menuDuplicate": "That plate is already on this day — remove it first",
+    "error.templatePlateDuplicate": "This plan lists the same plate twice — remove the duplicate",
     "error.menuNotFound": "Menu item not found",
     "error.pastDate": "Cannot order for a past date",
     "error.advanceLimit": "Advance orders are limited to the next 7 days",
@@ -211,6 +229,15 @@ export const messages = {
     "error.otpExpired": "OTP expired — tap Send OTP again (dev code is 123456)",
     "error.otpInvalid": "Invalid OTP",
     "error.pickupOff": "This kitchen is not offering pickup right now",
+    "error.addressChangeClosed":
+      "Address can only be changed before cut-off while the order is still open",
+    "error.addressChangePickup": "Pickup orders don’t use a delivery address",
+    "error.addressChangeFeeUp":
+      "New address needs a higher delivery fee. Cancel for a refund and place again, or keep the current address.",
+    "error.deliveryTooFar":
+      "Cook delivery is only within 5 km — choose pickup or arrange your own drop",
+    "error.deliveryDistanceUnavailable":
+      "Delivery distance not available for this address — choose pickup or update address",
 
     // Pay
     "pay.title": "Pay",
@@ -235,6 +262,7 @@ export const messages = {
     "confirm.title": "Check your order",
     "confirm.food": "Food",
     "confirm.weekOff": "Week discount",
+    "confirm.weekOffHelp": "Food only — delivery and platform fee are unchanged.",
     "confirm.delivery": "Delivery",
     "confirm.platform": "Platform fee",
     "confirm.fee": "Convenience fee",
@@ -247,6 +275,8 @@ export const messages = {
     "confirm.payQr": "UPI QR (lower fee)",
     "confirm.cutoff": "Orders close at {time}. Before then you can cancel for a full refund; after that the cook decides.",
     "confirm.policy": "Cancellation & refund policy",
+    "confirm.agreeTerms": "By paying you agree to the Terms of service and Cancellation & refund policy.",
+    "confirm.termsLink": "Terms of service",
     "confirm.cta": "Confirm & pay ₹{amount}",
     "confirm.ctaCredit": "Confirm — paid by credit",
     "confirm.back": "Go back",
@@ -329,6 +359,7 @@ export const messages = {
     "discover.loading": "Loading kitchens…",
     "discover.emptyTitle": "No LIVE kitchens in {pin}",
     "discover.emptyHint": "Try pin 600119 for the staging neighbourhood.",
+    "discover.tryStagingPin": "Try pin 600119",
     "discover.openBy": "Open · order by {cutoff}",
     "discover.closedNext": "Closed · next {date}",
     "discover.closedNow": "Closed now",
@@ -372,11 +403,29 @@ export const messages = {
     "kitchen.openStatus": "Open · order by {cutoff}",
     "kitchen.closedNext": "Closed · next {date}",
     "kitchen.closed": "Closed",
+    "kitchen.feeFact": "Fees",
+    "kitchen.feeFactValue": "Platform ₹{amount} once at checkout · delivery shown before pay",
+    "kitchen.orderNextCta": "Order for {date}",
+    "kitchen.orderNextHint": "Today’s cut-off passed. {date} is open — order by {cutoff}.",
+    "kitchen.dayClosedBanner": "Ordering closed for this day (cut-off {cutoff}).",
+    "kitchen.dayPastCutoff": "Cut-off ({cutoff}) passed — you can still request a late order below.",
+    "kitchen.portionDefault": "Home-cooked plate · portion as prepared",
+    "kitchen.photoSoon": "Photo from kitchen",
+    "kitchen.weekDiscount": "{pct}% off food when you order ≥ {days} days · delivery & platform fee not discounted",
+    "kitchen.browseOther": "Browse other kitchens",
+    "kitchen.allergensNone": "Allergens not listed — ask the cook if needed",
+    "kitchen.trustLead": "FSSAI kitchen · home-cooked plate",
+    "kitchen.trustDelivery": "Delivery policy",
+    "kitchen.trustTerms": "Terms",
+    "cart.compactTotalHint": "Food ₹{food} · platform ₹{fee} · review for delivery",
 
     // Cart
     "cart.title": "Week cart · {n} day",
     "cart.title_plural": "Week cart · {n} days",
     "cart.weekOff": "−₹{amount} week food",
+    "cart.weekOffHelp": "Discount applies to food only — not delivery or the platform fee.",
+    "cart.daysClosedRemove":
+      "Cut-off passed for one or more days in your cart — those days were removed. Add an open day and try again.",
     "cart.addMore": "Add {n} more day for {pct}% off food",
     "cart.addMore_plural": "Add {n} more days for {pct}% off food",
     "cart.delivery": "Delivery",
@@ -412,6 +461,7 @@ export const messages = {
     "order.spice": "Spice",
     "order.spiceNormal": "Normal",
     "order.spiceLess": "Less spicy",
+    "order.spiceHelp": "Less spicy asks the cook to go milder — not spice-free.",
     "order.addWeek": "Add to week",
     "order.add": "Add",
     "order.creating": "Creating…",
@@ -429,8 +479,8 @@ export const messages = {
 
     // Orders list
     "orders.title": "My orders",
-    "orders.blurb": "Cancel before that meal’s cut-off. Week carts can cancel one day or the whole checkout.",
-    "orders.blurbShort": "Track, pay, or cancel before cut-off.",
+    "orders.blurb": "A week plan is one booking. Skip a day before that day’s cut-off, or cancel the whole plan.",
+    "orders.blurbShort": "Track, pay, skip a day, or cancel a plan before cut-off.",
     "orders.leanWaTitle": "Lean WhatsApp status",
     "orders.leanWaHelp":
       "Optional sparse pings: Cooking started · Ready. Off by default — pay / on-the-way / delivered still send.",
@@ -442,9 +492,15 @@ export const messages = {
     "orders.filterPast": "Past",
     "orders.filterAll": "All",
     "orders.filterEmpty": "Nothing in this filter.",
+    "orders.ticket": "Ticket #{id}",
+    "orders.ticketOpen": "Open",
+    "orders.ticketResolved": "Resolved",
+    "orders.ticketClosed": "Closed",
     "orders.payHint": "{n} order(s) waiting for payment.",
-    "orders.weekCart": "Week cart",
+    "orders.weekCart": "Week plan",
     "orders.weekDays": "{n} days",
+    "orders.weekPlanHelp":
+      "Skip a day before that day’s cut-off. Cancel plan drops every day still open.",
     "orders.kitchenFallback": "Kitchen",
     "orders.menuLink": "Menu",
     "orders.familyPayYou": "Family pay · you settle UPI",
@@ -454,8 +510,17 @@ export const messages = {
     "orders.emptyBody": "Home kitchens near you — pick an item for today or the week.",
     "orders.week": "Week · {id}",
     "orders.daysOpen": "{n} days open",
-    "orders.cancelWeek": "Cancel week",
+    "orders.cancelWeek": "Cancel plan",
+    "orders.cancelDay": "Skip this day",
+    "orders.confirmCancelDay":
+      "Skip {date}? That meal won’t be cooked. Other days on this plan stay booked. If you paid, that day’s food is refunded (week discount may change on what’s left).",
+    "cancel.previewLoading": "Working out your refund…",
+    "cancel.previewRefund": "You’ll get back ₹{amount}.",
+    "cancel.previewDiscount": "₹{amount} of the multi-day discount is taken back — only {n} day(s) remain, below the minimum for the discount.",
+    "cancel.previewFee": "The ₹{amount} platform fee stays with your remaining days.",
+    "cancel.previewCreditPart": "₹{amount} of this returns as LocalMeals credit, because credit was used to pay.",
     "orders.cancelling": "Cancelling…",
+    "orders.skipping": "Skipping…",
     "orders.cancelOne": "Cancel",
     "orders.payNow": "Pay now",
     "orders.reorder": "Order another day",
@@ -464,17 +529,25 @@ export const messages = {
     "orders.confirmCancelRequest":
       "Ask the kitchen to cancel {id}? After cut-off they must Accept or Decline. If accepted, refund usually takes a few hours.",
     "orders.confirmCancelWeek":
-      "Cancel whole week {id}? Days still before cut-off will cancel. Paid days: refund usually takes a few hours.",
+      "Cancel this week plan? Every day still before cut-off will stop. Paid days refund; days already cooking or delivered stay. Refunds usually take a few hours.",
     "orders.confirmCancelRequestWeek":
-      "Ask the kitchen to cancel week {id}? After cut-off each day needs Accept or Decline. Accepted refunds usually take a few hours.",
+      "Ask the kitchen to cancel this week plan? After cut-off each open day needs Accept or Decline. Accepted refunds usually take a few hours.",
     "orders.confirmCancelYes": "Yes, cancel",
+    "orders.confirmSkipYes": "Skip & refund",
+    "orders.confirmSkipUnpaid": "Skip day",
+    "orders.confirmCancelPlanYes": "Cancel plan",
     "orders.keepOrder": "Keep order",
+    "orders.keepDay": "Keep day",
+    "orders.keepPlan": "Keep plan",
     "orders.cancelled": "Cancelled {id}",
+    "orders.skippedDay": "Skipped {date}. Other days on this plan stay booked.",
     "orders.refunded":
       "Cancelled {id}. Refund initiated — money returns to the same UPI/bank, usually within a few hours (up to 1–2 working days).",
+    "orders.refundedDay":
+      "Skipped {date}. Refund started — usually a few hours back to the same UPI/bank.",
     "orders.cancelRequested": "Asked kitchen to cancel {id} — waiting for cook",
     "orders.requestCancel": "Request cancel",
-    "orders.requestCancelWeek": "Request cancel week",
+    "orders.requestCancelWeek": "Request cancel plan",
     "orders.waitingKitchenCancel": "Waiting for kitchen",
     "orders.featureOff": "This feature is turned off right now.",
     "orders.concern": "Raise a concern",
@@ -515,6 +588,9 @@ export const messages = {
     "family.youPayFor": "You pay for",
     "family.revoke": "Revoke",
     "family.none": "No family links yet.",
+    "family.statusPending": "Invite pending",
+    "family.statusActive": "Active",
+    "family.statusRevoked": "Revoked",
 
     // Footer
     "footer.blurb": "Home-cooked meals from FSSAI kitchens near your pin. Order before cut-off · pay once on UPI.",
@@ -537,6 +613,7 @@ export const messages = {
     "account.deleteDone": "Your account has been deleted.",
     "footer.legal": "Policies & help",
     "footer.terms": "Terms of service",
+    "footer.cookTerms": "Cook terms",
     "footer.privacy": "Privacy policy",
     "footer.refunds": "Cancellation & refunds",
     "footer.delivery": "Delivery policy",
@@ -588,6 +665,7 @@ export const messages = {
     "login.signIn": "உள்நுழையுங்கள்",
     "login.sendOtp": "OTP அனுப்புங்கள்",
     "login.devHint": "சோதனைக்கு: OTP 123456 பயன்படுத்துங்கள்",
+    "login.devOtp": "இந்த எண்ணுக்கான சோதனை OTP: {code}",
     "login.otpSentWa": "இந்த எண்ணுக்கு WhatsApp-இல் OTP அனுப்பப்பட்டது.",
     "login.checking": "சரிபார்க்கிறோம்…",
     "login.mobileRequired": "உங்கள் கைபேசி எண்ணை உள்ளிடுங்கள்",
@@ -604,6 +682,18 @@ export const messages = {
     "onboard.pointFssai": "FSSAI எண் இப்போது கட்டாயமில்லை — நேரலைக்கு வரும் முன் தேவை",
     "onboard.pointPayout": "நாள் முடிவு வருமானப் பட்டுவாடாவுக்கு UPI அல்லது வங்கி விவரம்",
     "onboard.pointNoAadhaar": "நாங்கள் ஆதார் விவரங்களைச் சேகரிப்பதில்லை",
+    "onboard.sectionKitchen": "உங்கள் சமையலறை",
+    "onboard.sectionPayout": "நாங்கள் உங்களுக்கு எப்படிப் பணம் செலுத்துவோம்",
+    "onboard.sectionPickup": "நேரில் பெறுவதற்கான அடையாள இடம்",
+    "onboard.payoutHelp":
+      "UPI (பரிந்துரை) அல்லது வங்கி விவரம் சேருங்கள் — நாள் முடிவுப் பட்டுவாடாவுக்கு குறைந்தபட்சம் ஒன்று தேவை.",
+    "onboard.upiHelp":
+      "name@upi அல்லது name@oksbi போன்ற வடிவம். வடிவத்தை மட்டும் சரிபார்க்கிறோம் — நேரலைக்கு முன் ops உறுதிசெய்யும்.",
+    "onboard.upiInvalid": "UPI முகவரி name@upi (அல்லது உங்கள் வங்கிக் கைப்பிடி) போல் இருக்க வேண்டும்",
+    "onboard.payoutRequired": "உங்களுக்குப் பணம் செலுத்த UPI அல்லது வங்கி விவரம் சேருங்கள்",
+    "onboard.orBank": "அல்லது வங்கி விவரம்",
+    "onboard.kitchenShort": "சமையலறைப் பெயர் மிகக் குறுகியது",
+    "onboard.fssaiInvalid": "FSSAI 14 இலக்கங்களாக இருக்க வேண்டும் (அல்லது இப்போது காலியாக விடுங்கள்)",
     "onboard.standardsTitle": "சமையலறைத் தரநிலைகள் (விண்ணப்பிக்கும் முன் படியுங்கள்)",
     "onboard.standardsLead":
       "உணவைச் சமைப்பது நீங்கள். வாடிக்கையாளர் கட்டணம், புகார்களை LocalMeals கவனிக்கும். விண்ணப்பிப்பதன் மூலம் நீங்கள் ஒப்புக்கொள்வது:",
@@ -613,6 +703,10 @@ export const messages = {
       "“சுவை பிடிக்கவில்லை” என்ற புகாருக்கு உணவுத் தொகை மட்டும் அல்லது நல்லெண்ண அடிப்படையில் பணம் திருப்பி அளிக்கப்படலாம்; அதை உங்களுக்குத் தெரிவிப்போம்.",
     "onboard.stdHygieneRefund":
       "முடி / சுகாதாரம் / உணவுப் பாதுகாப்புப் புகார் → வாடிக்கையாளருக்குப் பணம் திருப்பி அளிக்கப்படும்; அந்த முன்பதிவின் தொகை உங்கள் நாள் முடிவு வருமானப் பட்டுவாடாவில் நிறுத்தி வைக்கப்படலாம்.",
+    "onboard.stdCommission":
+      "உணவு நிகரத் தொகையில் நிர்வாகம் அமைக்கும் கமிஷன் (அதிகபட்சம் 10%) நாள் முடிவு வருமானப் பட்டுவாடாவில் கழிக்கப்படும் — வாடிக்கையாளர் கட்டணத்தில் சேர்க்கப்படாது.",
+    "onboard.stdClawback":
+      "நீங்கள் ஏற்கனவே பெற்ற உணவுத் தொகைக்குப் பிறகு வாடிக்கையாளருக்குப் பணம் திருப்பி அளித்தால், அதை அடுத்த நாள் முடிவு வருமானப் பட்டுவாடாவிலிருந்து மீட்கலாம்.",
     "onboard.stdPlatform":
       "பணம் தொடர்பான புகார்களை வாடிக்கையாளர்கள் உங்களிடம் நேரடியாக அல்ல, LocalMeals-இடம் (WhatsApp உதவி) தெரிவிப்பார்கள்.",
     "onboard.stdPause":
@@ -622,7 +716,8 @@ export const messages = {
     "onboard.stdPhotos":
       "உணவுப் படங்களும் FSSAI விவரங்களும் உண்மையாக இருக்க வேண்டும்; போலிப் பதிவுகள் நிறுத்தி வைக்கப்படும்.",
     "onboard.acceptLabel":
-      "தரக் குறைபாடுகள் என் சமையலறையின் பொறுப்பு என்பதைப் புரிந்துகொள்கிறேன். மேலே கூறியபடி LocalMeals வாடிக்கையாளர்களுக்குப் பணத்தைத் திருப்பி அளிக்கலாம், வருமானப் பட்டுவாடாவை நிறுத்தி வைக்கலாம் அல்லது இடைநிறுத்தலாம்.",
+      "மேலே உள்ள சமையலறைத் தரநிலைகளையும் சமையலர் விதிமுறைகளையும் ஒப்புக்கொள்கிறேன். தரக் குறைபாடுகள் என் சமையலறையின் பொறுப்பு; LocalMeals வாடிக்கையாளர்களுக்குப் பணத்தைத் திருப்பி அளிக்கலாம், வருமானப் பட்டுவாடாவை நிறுத்தி வைக்கலாம், மீட்கலாம் அல்லது இடைநிறுத்தலாம்.",
+    "onboard.acceptLink": "சமையலர் விதிமுறைகள்",
     "onboard.acceptRequired": "தொடர, தரநிலைகள் பெட்டியில் குறியிடுங்கள்",
     "onboard.mobile": "WhatsApp கைபேசி எண்",
     "onboard.kitchenName": "சமையலறையின் பெயர்",
@@ -754,6 +849,9 @@ export const messages = {
     "error.noLabelAddress":
       "{label} முகவரி சேமிக்கப்படவில்லை. பதில் அனுப்புங்கள்: Save {label} <உங்கள் முழு முகவரி>",
     "error.plateUnavailable": "அந்த உணவு இப்போது கிடைக்காது",
+    "error.menuDuplicate": "இந்த உணவு ஏற்கனவே இந்த நாளில் உள்ளது — முதலில் நீக்குங்கள்",
+    "error.templatePlateDuplicate":
+      "இந்த மாதிரிப் பட்டியலில் அதே உணவு இருமுறை உள்ளது — நகலை நீக்குங்கள்",
     "error.menuNotFound": "உணவுப் பட்டியலில் இந்த உணவு இல்லை",
     "error.pastDate": "கடந்த தேதிக்கு முன்பதிவு செய்ய முடியாது",
     "error.advanceLimit": "அடுத்த 7 நாட்களுக்கு மட்டுமே முன்கூட்டியே முன்பதிவு செய்யலாம்",
@@ -765,6 +863,15 @@ export const messages = {
     "error.otpExpired": "OTP காலாவதியானது — “OTP அனுப்புங்கள்” என்பதை மீண்டும் தட்டுங்கள் (சோதனைக் குறியீடு 123456)",
     "error.otpInvalid": "தவறான OTP",
     "error.pickupOff": "இந்தச் சமையலறையில் இப்போது நேரில் பெறும் வசதி இல்லை",
+    "error.addressChangeClosed":
+      "முன்பதிவு திறந்திருக்கும்போதும் கடைசி நேரத்துக்கு முன் மட்டுமே முகவரியை மாற்றலாம்",
+    "error.addressChangePickup": "நேரில் பெறும் முன்பதிவுக்கு விநியோக முகவரி தேவையில்லை",
+    "error.addressChangeFeeUp":
+      "புதிய முகவரிக்கு அதிக விநியோகக் கட்டணம் தேவை. ரத்து செய்து மீண்டும் முன்பதிவு செய்யுங்கள், அல்லது தற்போதைய முகவரியை வைத்திருங்கள்.",
+    "error.deliveryTooFar":
+      "சமையலர் விநியோகம் 5 km-க்குள் மட்டுமே — நேரில் பெறுதல் அல்லது நீங்களே ஏற்பாடு செய்யுங்கள்",
+    "error.deliveryDistanceUnavailable":
+      "இந்த முகவரிக்கு விநியோகத் தூரம் கிடைக்கவில்லை — நேரில் பெறுதல் அல்லது முகவரியைப் புதுப்பிக்கவும்",
 
     "pay.title": "பணம் செலுத்துங்கள்",
     "pay.ref": "முன்பதிவு {id}",
@@ -788,6 +895,7 @@ export const messages = {
     "confirm.title": "உங்கள் முன்பதிவைச் சரிபாருங்கள்",
     "confirm.food": "உணவு",
     "confirm.weekOff": "வாரத் தள்ளுபடி",
+    "confirm.weekOffHelp": "உணவுக்கு மட்டும் — விநியோகம் மற்றும் தளக் கட்டணம் மாறாது.",
     "confirm.delivery": "விநியோகம்",
     "confirm.platform": "தளக் கட்டணம்",
     "confirm.fee": "வசதிக் கட்டணம்",
@@ -800,6 +908,9 @@ export const messages = {
     "confirm.payQr": "UPI QR (குறைந்த கட்டணம்)",
     "confirm.cutoff": "முன்பதிவுகள் {time}-க்கு முடிவடையும். அதற்கு முன் ரத்து செய்தால் முழுத் தொகையும் திருப்பி அளிக்கப்படும்; அதன் பிறகு சமையலர் முடிவு செய்வார்.",
     "confirm.policy": "ரத்து செய்தல் & பணத்தைத் திருப்பி அளித்தல் கொள்கை",
+    "confirm.agreeTerms":
+      "பணம் செலுத்துவதன் மூலம் சேவை விதிமுறைகளையும் ரத்து & பணத்தைத் திருப்பி அளித்தல் கொள்கையையும் ஒப்புக்கொள்கிறீர்கள்.",
+    "confirm.termsLink": "சேவை விதிமுறைகள்",
     "confirm.cta": "உறுதிசெய்து ₹{amount} செலுத்துங்கள்",
     "confirm.ctaCredit": "உறுதிசெய் — இருப்புத் தொகையில் செலுத்தப்படும்",
     "confirm.back": "பின்செல்",
@@ -877,6 +988,7 @@ export const messages = {
     "discover.loading": "சமையலறைகளை ஏற்றுகிறோம்…",
     "discover.emptyTitle": "{pin} பகுதியில் நேரலையில் சமையலறை இல்லை",
     "discover.emptyHint": "சோதனைப் பகுதிக்கு 600119 என்ற அஞ்சல் குறியீட்டை முயலுங்கள்.",
+    "discover.tryStagingPin": "600119 அஞ்சல் குறியீட்டை முயலுங்கள்",
     "discover.openBy": "திறந்துள்ளது · {cutoff}-க்குள் முன்பதிவு செய்யுங்கள்",
     "discover.closedNext": "மூடப்பட்டுள்ளது · அடுத்து {date}",
     "discover.closedNow": "இப்போது மூடப்பட்டுள்ளது",
@@ -919,10 +1031,32 @@ export const messages = {
     "kitchen.openStatus": "திறந்துள்ளது · {cutoff}-க்குள் முன்பதிவு செய்யுங்கள்",
     "kitchen.closedNext": "மூடப்பட்டுள்ளது · அடுத்து {date}",
     "kitchen.closed": "மூடப்பட்டுள்ளது",
+    "kitchen.feeFact": "கட்டணங்கள்",
+    "kitchen.feeFactValue":
+      "தளக் கட்டணம் ₹{amount} ஒரு முறை முன்பதிவில் · விநியோகம் பணம் செலுத்தும் முன் காட்டப்படும்",
+    "kitchen.orderNextCta": "{date}-க்கு முன்பதிவு செய்",
+    "kitchen.orderNextHint":
+      "இன்றைய கடைசி நேரம் முடிந்தது. {date} திறந்துள்ளது — {cutoff}-க்குள் முன்பதிவு செய்யுங்கள்.",
+    "kitchen.dayClosedBanner": "இந்த நாளுக்கான முன்பதிவு மூடப்பட்டது (கடைசி நேரம் {cutoff}).",
+    "kitchen.dayPastCutoff":
+      "கடைசி நேரம் ({cutoff}) கடந்தது — கீழே தாமத முன்பதிவு கோரலாம்.",
+    "kitchen.portionDefault": "வீட்டுச் சமையல் தட்டு · தயாரிக்கப்பட்ட அளவு",
+    "kitchen.photoSoon": "சமையலறைப் படம்",
+    "kitchen.weekDiscount":
+      "{days} அல்லது அதற்கு மேல் நாட்கள் முன்பதிவு செய்தால் உணவில் {pct}% தள்ளுபடி · விநியோகம் & தளக் கட்டணத்துக்குத் தள்ளுபடி இல்லை",
+    "kitchen.browseOther": "மற்ற சமையலறைகளைப் பாருங்கள்",
+    "kitchen.allergensNone": "ஒவ்வாமைப் பொருட்கள் பட்டியலிடப்படவில்லை — தேவைப்பட்டால் சமையலரிடம் கேளுங்கள்",
+    "kitchen.trustLead": "FSSAI சமையலறை · வீட்டுச் சமையல் தட்டு",
+    "kitchen.trustDelivery": "விநியோகக் கொள்கை",
+    "kitchen.trustTerms": "விதிமுறைகள்",
+    "cart.compactTotalHint": "உணவு ₹{food} · தளம் ₹{fee} · விநியோகத்தை மதிப்பாய்வில் பாருங்கள்",
 
     "cart.title": "வாரக் கூடை · {n} நாள்",
     "cart.title_plural": "வாரக் கூடை · {n} நாட்கள்",
     "cart.weekOff": "−₹{amount} வார உணவுத் தள்ளுபடி",
+    "cart.weekOffHelp": "தள்ளுபடி உணவுக்கு மட்டும் — விநியோகம் அல்லது தளக் கட்டணத்துக்கு அல்ல.",
+    "cart.daysClosedRemove":
+      "கூடையில் உள்ள ஒன்று அல்லது அதற்கு மேற்பட்ட நாட்களுக்குக் கடைசி நேரம் கடந்துவிட்டது — அவை நீக்கப்பட்டன. திறந்த ஒரு நாளைச் சேர்த்து மீண்டும் முயலுங்கள்.",
     "cart.addMore": "உணவில் {pct}% தள்ளுபடி பெற இன்னும் {n} நாள் சேருங்கள்",
     "cart.addMore_plural": "உணவில் {pct}% தள்ளுபடி பெற இன்னும் {n} நாட்கள் சேருங்கள்",
     "cart.delivery": "விநியோகம்",
@@ -957,6 +1091,7 @@ export const messages = {
     "order.spice": "காரம்",
     "order.spiceNormal": "வழக்கமான காரம்",
     "order.spiceLess": "குறைந்த காரம்",
+    "order.spiceHelp": "குறைந்த காரம் என்பது மிதமான காரம் — முற்றிலும் காரமில்லாதது அல்ல.",
     "order.addWeek": "வாரத்தில் சேர்",
     "order.add": "சேர்",
     "order.creating": "உருவாக்குகிறோம்…",
@@ -973,8 +1108,8 @@ export const messages = {
     "order.signInTo": " — {date} அன்று {item} முன்பதிவு செய்ய.",
 
     "orders.title": "என் முன்பதிவுகள்",
-    "orders.blurb": "அந்த உணவு நேரத்தின் கடைசி நேரத்துக்கு முன் ரத்து செய்யுங்கள். வாரக் கூடையில் ஒரு நாளையோ முழு முன்பதிவையோ ரத்து செய்யலாம்.",
-    "orders.blurbShort": "நிலையைப் பாருங்கள், பணம் செலுத்துங்கள், அல்லது கடைசி நேரத்துக்கு முன் ரத்து செய்யுங்கள்.",
+    "orders.blurb": "வாரத் திட்டம் ஒரே முன்பதிவு. அந்த நாளின் கடைசி நேரத்துக்கு முன் ஒரு நாளைத் தவிர்க்கலாம், அல்லது முழுத் திட்டத்தையும் ரத்து செய்யலாம்.",
+    "orders.blurbShort": "நிலையைப் பாருங்கள், பணம் செலுத்துங்கள், ஒரு நாளைத் தவிருங்கள், அல்லது கடைசி நேரத்துக்கு முன் திட்டத்தை ரத்து செய்யுங்கள்.",
     "orders.leanWaTitle": "சுருக்கமான WhatsApp நிலை அறிவிப்புகள்",
     "orders.leanWaHelp":
       "விருப்பத்தேர்வான சில அறிவிப்புகள்: சமையல் தொடங்கியது · தயார். இயல்பாக முடக்கப்பட்டுள்ளது — கட்டணம் / வழியில் உள்ளது / விநியோகிக்கப்பட்டது ஆகிய அறிவிப்புகள் எப்போதும் வரும்.",
@@ -986,9 +1121,15 @@ export const messages = {
     "orders.filterPast": "முந்தையவை",
     "orders.filterAll": "அனைத்தும்",
     "orders.filterEmpty": "இந்த வடிகட்டியில் எதுவும் இல்லை.",
+    "orders.ticket": "டிக்கெட் #{id}",
+    "orders.ticketOpen": "திறந்துள்ளது",
+    "orders.ticketResolved": "தீர்க்கப்பட்டது",
+    "orders.ticketClosed": "மூடப்பட்டது",
     "orders.payHint": "{n} முன்பதிவு(கள்) கட்டணத்துக்காகக் காத்திருக்கின்றன.",
-    "orders.weekCart": "வாரக் கூடை",
+    "orders.weekCart": "வாரத் திட்டம்",
     "orders.weekDays": "{n} நாட்கள்",
+    "orders.weekPlanHelp":
+      "அந்த நாளின் கடைசி நேரத்துக்கு முன் ஒரு நாளைத் தவிருங்கள். திட்டத்தை ரத்து செய்தால் இன்னும் திறந்திருக்கும் எல்லா நாட்களும் நின்றுவிடும்.",
     "orders.kitchenFallback": "சமையலறை",
     "orders.menuLink": "உணவுப் பட்டியல்",
     "orders.familyPayYou": "குடும்பக் கட்டணம் · நீங்கள் UPI-இல் செலுத்துங்கள்",
@@ -998,8 +1139,17 @@ export const messages = {
     "orders.emptyBody": "உங்களுக்கு அருகிலுள்ள வீட்டுச் சமையலறைகள் — இன்றைக்கோ இந்த வாரத்துக்கோ உணவைத் தேர்ந்தெடுங்கள்.",
     "orders.week": "வாரம் · {id}",
     "orders.daysOpen": "{n} நாட்கள் நிலுவையில்",
-    "orders.cancelWeek": "வாரத்தை ரத்து செய்",
+    "orders.cancelWeek": "திட்டத்தை ரத்து செய்",
+    "orders.cancelDay": "இந்த நாளைத் தவிர்",
+    "orders.confirmCancelDay":
+      "{date}-ஐத் தவிர்க்கவா? அந்த உணவு சமைக்கப்படாது. இந்தத் திட்டத்தின் மற்ற நாட்கள் முன்பதிவில் இருக்கும். பணம் செலுத்தியிருந்தால் அந்த நாளின் உணவுத் தொகை திரும்பும் (மீதமுள்ள நாட்களில் வாரத் தள்ளுபடி மாறலாம்).",
+    "cancel.previewLoading": "திருப்பித் தரும் தொகையைக் கணக்கிடுகிறோம்…",
+    "cancel.previewRefund": "உங்களுக்கு ₹{amount} திரும்பக் கிடைக்கும்.",
+    "cancel.previewDiscount": "பல நாள் தள்ளுபடியில் ₹{amount} திரும்பப் பெறப்படுகிறது — இனி {n} நாள்(கள்) மட்டுமே உள்ளன, தள்ளுபடிக்கான குறைந்தபட்சத்தை விடக் குறைவு.",
+    "cancel.previewFee": "₹{amount} தளக் கட்டணம் மீதமுள்ள நாட்களுடன் இருக்கும்.",
+    "cancel.previewCreditPart": "பணம் செலுத்த LocalMeals கிரெடிட் பயன்படுத்தப்பட்டதால், இதில் ₹{amount} கிரெடிட்டாகத் திரும்பும்.",
     "orders.cancelling": "ரத்து செய்கிறோம்…",
+    "orders.skipping": "தவிர்க்கிறோம்…",
     "orders.cancelOne": "ரத்து செய்",
     "orders.payNow": "இப்போதே பணம் செலுத்துங்கள்",
     "orders.reorder": "வேறொரு நாளுக்கு முன்பதிவு செய்யுங்கள்",
@@ -1008,17 +1158,25 @@ export const messages = {
     "orders.confirmCancelRequest":
       "{id}-ஐ ரத்து செய்யச் சமையலறையிடம் கேட்கவா? கடைசி நேரம் கடந்த பிறகு அவர்கள் ஏற்கவோ மறுக்கவோ வேண்டும். ஏற்றால், பொதுவாகச் சில மணி நேரங்களில் பணம் திருப்பி அளிக்கப்படும்.",
     "orders.confirmCancelWeek":
-      "வாரம் முழுவதையும் ({id}) ரத்து செய்யவா? கடைசி நேரம் கடக்காத நாட்கள் ரத்தாகும். பணம் செலுத்திய நாட்களுக்கு, பொதுவாகச் சில மணி நேரங்களில் பணம் திருப்பி அளிக்கப்படும்.",
+      "இந்த வாரத் திட்டத்தை ரத்து செய்யவா? கடைசி நேரம் கடக்காத எல்லா நாட்களும் நிற்கும். பணம் செலுத்திய நாட்கள் திரும்பும்; ஏற்கனவே சமைக்கப்படும் அல்லது விநியோகிக்கப்பட்ட நாட்கள் இருக்கும். திருப்பங்கள் பொதுவாகச் சில மணி நேரம்.",
     "orders.confirmCancelRequestWeek":
-      "வாரம் {id}-ஐ ரத்து செய்யச் சமையலறையிடம் கேட்கவா? கடைசி நேரம் கடந்த ஒவ்வொரு நாளையும் அவர்கள் ஏற்கவோ மறுக்கவோ வேண்டும். ஏற்கப்பட்டால், பொதுவாகச் சில மணி நேரங்களில் பணம் திருப்பி அளிக்கப்படும்.",
+      "இந்த வாரத் திட்டத்தை ரத்து செய்யச் சமையலறையிடம் கேட்கவா? கடைசி நேரம் கடந்த ஒவ்வொரு திறந்த நாளையும் அவர்கள் ஏற்கவோ மறுக்கவோ வேண்டும். ஏற்கப்பட்டால், பொதுவாகச் சில மணி நேரங்களில் பணம் திரும்பும்.",
     "orders.confirmCancelYes": "ஆம், ரத்து செய்",
+    "orders.confirmSkipYes": "தவிர்த்துப் பணம் திரும்பப் பெறு",
+    "orders.confirmSkipUnpaid": "நாளைத் தவிர்",
+    "orders.confirmCancelPlanYes": "திட்டத்தை ரத்து செய்",
     "orders.keepOrder": "முன்பதிவை வைத்திரு",
+    "orders.keepDay": "நாளை வைத்திரு",
+    "orders.keepPlan": "திட்டத்தை வைத்திரு",
     "orders.cancelled": "{id} ரத்து செய்யப்பட்டது",
+    "orders.skippedDay": "{date} தவிர்க்கப்பட்டது. இந்தத் திட்டத்தின் மற்ற நாட்கள் முன்பதிவில் இருக்கும்.",
     "orders.refunded":
       "{id} ரத்து செய்யப்பட்டது. பணத்தைத் திருப்பி அளித்தல் தொடங்கியது — அதே UPI/வங்கிக் கணக்குக்குப் பொதுவாகச் சில மணி நேரங்களில் (அதிகபட்சம் 1–2 வேலை நாட்களில்) வந்துசேரும்.",
+    "orders.refundedDay":
+      "{date} தவிர்க்கப்பட்டது. பணத் திருப்பம் தொடங்கியது — பொதுவாகச் சில மணி நேரங்களில் அதே UPI/வங்கிக்கு.",
     "orders.cancelRequested": "{id}-ஐ ரத்து செய்யச் சமையலறையிடம் கேட்டுள்ளோம் — சமையலரின் பதிலுக்குக் காத்திருக்கிறோம்",
     "orders.requestCancel": "ரத்து செய்யக் கோருங்கள்",
-    "orders.requestCancelWeek": "வாரத்தை ரத்து செய்யக் கோருங்கள்",
+    "orders.requestCancelWeek": "திட்டத்தை ரத்து செய்யக் கோருங்கள்",
     "orders.waitingKitchenCancel": "சமையலறையின் பதிலுக்குக் காத்திருக்கிறோம்",
     "orders.featureOff": "இந்த வசதி இப்போது முடக்கப்பட்டுள்ளது.",
     "orders.concern": "புகார் தெரிவியுங்கள்",
@@ -1058,6 +1216,9 @@ export const messages = {
     "family.youPayFor": "நீங்கள் பணம் செலுத்துவது இவர்களுக்காக",
     "family.revoke": "நீக்கு",
     "family.none": "இன்னும் குடும்ப இணைப்புகள் இல்லை.",
+    "family.statusPending": "அழைப்பு நிலுவையில்",
+    "family.statusActive": "செயலில்",
+    "family.statusRevoked": "நீக்கப்பட்டது",
 
     "footer.blurb": "உங்கள் பகுதியிலுள்ள FSSAI சமையலறைகளிலிருந்து வீட்டுச் சமையல் உணவு. கடைசி நேரத்துக்கு முன் முன்பதிவு · UPI-இல் ஒருமுறை கட்டணம்.",
     "footer.explore": "உலாவுங்கள்",
@@ -1079,6 +1240,7 @@ export const messages = {
     "account.deleteDone": "உங்கள் கணக்கு நீக்கப்பட்டது.",
     "footer.legal": "கொள்கைகள் & உதவி",
     "footer.terms": "சேவை விதிமுறைகள்",
+    "footer.cookTerms": "சமையலர் விதிமுறைகள்",
     "footer.privacy": "தனியுரிமைக் கொள்கை",
     "footer.refunds": "ரத்து செய்தல் & பணத்தைத் திருப்பி அளித்தல்",
     "footer.delivery": "விநியோகக் கொள்கை",

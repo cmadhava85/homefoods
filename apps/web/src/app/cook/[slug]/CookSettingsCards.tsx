@@ -29,13 +29,11 @@ type CookSettingsCardsProps = {
   offerCookDelivery: boolean;
   pickupOn: boolean;
   pickupPlatformOn: boolean;
-  offerCustomerArrange: boolean;
   pickupLandmark: string;
   savingFulfillment: boolean;
   savingPickup: boolean;
   onToggleOfferCookDelivery: () => void;
   onTogglePickup: () => void;
-  onToggleOfferCustomerArrange: () => void;
   onPickupLandmarkChange: (value: string) => void;
   onSaveFulfillmentOffers: () => void;
   partnerActive: boolean;
@@ -74,13 +72,11 @@ export function CookSettingsCards({
   offerCookDelivery,
   pickupOn,
   pickupPlatformOn,
-  offerCustomerArrange,
   pickupLandmark,
   savingFulfillment,
   savingPickup,
   onToggleOfferCookDelivery,
   onTogglePickup,
-  onToggleOfferCustomerArrange,
   onPickupLandmarkChange,
   onSaveFulfillmentOffers,
   partnerActive,
@@ -274,16 +270,6 @@ export function CookSettingsCards({
         {!pickupPlatformOn ? (
           <p className="cook-pref-banner">{t("cook.pickupPlatformOff")}</p>
         ) : null}
-        <button
-          type="button"
-          className={`cook-toggle ${offerCustomerArrange ? "on" : ""}`}
-          role="switch"
-          aria-checked={offerCustomerArrange}
-          onClick={onToggleOfferCustomerArrange}
-        >
-          <span className="cook-toggle-knob" aria-hidden />
-          <span className="cook-toggle-text">{t("cook.offerCustomerArrange")}</span>
-        </button>
         <label className="cook-pref-field cook-pref-field-full">
           <span className="cook-time-label">{t("cook.pickupLandmark")}</span>
           <input

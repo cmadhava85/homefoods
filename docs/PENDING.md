@@ -56,6 +56,10 @@ See [ROADMAP.md](./ROADMAP.md).
 3. Admin → **Cooks** — keep UPI filled for LIVE kitchens  
 4. Admin → **Analytics** — week/month/year turnover CSV for Route / RBI reviews  
 
+## Payouts / RazorpayX (not built)
+
+Route is RBI-blocked for this MID. Manual Mark paid is production. Preferred future automation: **RazorpayX UPI payouts** to cook VPAs from business balance (not personal GPay). Prerequisites + engineering sketch: **[PAYOUTS.md](./PAYOUTS.md)**. Blocked on Razorpay RM confirmation (X + UPI payout eligibility).
+
 ## Built for Route filings
 
 - `GET /admin/analytics/turnover` aggregates paid-order food GMV, platform/delivery fees, refunds, and settlement nets per cook for week / month / year (or custom `from`–`to`).  

@@ -437,6 +437,27 @@ export async function drainOutboxOnce(
         }
       }
 
+      if (row.eventName === "OrderAddressChanged") {
+        const cookMobile = str(payload.cookMobile);
+        if (cookMobile.length > 5) {
+          const body = [
+            `📍 Address updated · ${str(payload.publicId)}`,
+            `${payload.qty ?? 1}× ${str(payload.itemName) || "plate"}`,
+            payload.serviceDate ? `Date: ${str(payload.serviceDate)}` : null,
+            `Was: ${str(payload.previousAddress) || "—"}`,
+            `Now: ${str(payload.deliveryTargetAddress) || "—"}`,
+          ]
+            .filter(Boolean)
+            .join("\n");
+          await sendWa(logger, wa, {
+            to: cookMobile,
+            body,
+            buttons: ["Status"],
+          });
+          logger.info({ event: LogEvent.OUTBOX_PROCESSED, channel: "whatsapp", toRole: "cook" }, "OrderAddressChanged notified");
+        }
+      }
+
       if (row.eventName === "CancelRequested") {
         const cookMobile = str(payload.cookMobile);
         const pid = str(payload.publicId);

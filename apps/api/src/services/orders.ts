@@ -569,7 +569,7 @@ export async function nextOpenSlotForCook(
   const today = serviceDateISO();
   for (let i = 0; i <= 7; i++) {
     const d = addDaysISO(today, i);
-    if (isBeforeCutoff(mealType, new Date(), d, schedule.cutoff)) {
+    if (isBeforeCutoff(mealType, new Date(), d, schedule.cutoff, schedule.deliveryWindow)) {
       return {
         orderingOpen: i === 0,
         nextServiceDate: d,
@@ -729,7 +729,13 @@ export async function getKitchenMenu(
     lunchCutoff: formatCutoffLabel(schedule.cutoff),
     cutoff: formatCutoffLabel(schedule.cutoff),
     deliveryWindow: formatDeliveryWindowLabel(schedule.deliveryWindow),
-    orderingOpen: isBeforeCutoff(mealType, new Date(), serviceDate, schedule.cutoff),
+    orderingOpen: isBeforeCutoff(
+      mealType,
+      new Date(),
+      serviceDate,
+      schedule.cutoff,
+      schedule.deliveryWindow,
+    ),
     mealEnabled: true,
   };
 }
@@ -803,7 +809,8 @@ export async function getKitchenWeekPlan(
       dayLabel: WEEKDAY_SHORT[dayOfWeek],
       isToday: serviceDate === serviceDateISO(),
       orderingOpen:
-        schedule.enabled && isBeforeCutoff(mealType, new Date(), serviceDate, schedule.cutoff),
+        schedule.enabled &&
+        isBeforeCutoff(mealType, new Date(), serviceDate, schedule.cutoff, schedule.deliveryWindow),
       itemCount: menus.length,
       menus,
     };
@@ -936,7 +943,7 @@ async function nextOpenServiceDateHint(
   const schedule = await scheduleForCook(db, cook as never, mealType);
   for (let i = 1; i <= 7; i++) {
     const d = addDaysISO(fromServiceDate, i);
-    if (isBeforeCutoff(mealType, new Date(), d, schedule.cutoff)) {
+    if (isBeforeCutoff(mealType, new Date(), d, schedule.cutoff, schedule.deliveryWindow)) {
       return `${d} (order by ${formatCutoffLabel(schedule.cutoff)})`;
     }
   }
@@ -1314,7 +1321,7 @@ export async function createOrder(
   }
   if (
     !input.allowAfterCutoff &&
-    !isBeforeCutoff(mealType, new Date(), serviceDate, schedule.cutoff)
+    !isBeforeCutoff(mealType, new Date(), serviceDate, schedule.cutoff, schedule.deliveryWindow)
   ) {
     const nextHint = await nextOpenServiceDateHint(db, cook, mealType, serviceDate);
     throw new Error(
@@ -2128,7 +2135,15 @@ export async function createOrderBatch(
     if (!schedule.enabled) {
       throw new Error(`${mealLabel(mealType)} is not offered by this kitchen`);
     }
-    if (!isBeforeCutoff(mealType, new Date(), line.serviceDate, schedule.cutoff)) {
+    if (
+      !isBeforeCutoff(
+        mealType,
+        new Date(),
+        line.serviceDate,
+        schedule.cutoff,
+        schedule.deliveryWindow,
+      )
+    ) {
       const nextHint = await nextOpenServiceDateHint(db, cook, mealType, line.serviceDate);
       throw new Error(
         `${mealLabel(mealType)} on ${line.serviceDate}: cut-off passed (${formatCutoffLabel(schedule.cutoff)})` +
@@ -2637,7 +2652,15 @@ async function assertCustomerCanCancelInstant(
     throw new Error("This order can’t be cancelled anymore");
   }
   const schedule = await scheduleForCook(db, cook, order.mealType as MealPeriod);
-  if (!isBeforeCutoff(order.mealType as MealPeriod, new Date(), order.serviceDate, schedule.cutoff)) {
+  if (
+    !isBeforeCutoff(
+      order.mealType as MealPeriod,
+      new Date(),
+      order.serviceDate,
+      schedule.cutoff,
+      schedule.deliveryWindow,
+    )
+  ) {
     throw new Error(
       `Cannot cancel after ${mealLabel(order.mealType as MealPeriod)} cut-off (${formatCutoffLabel(schedule.cutoff)}) — ask the kitchen (Request cancel) or contact support`,
     );
@@ -2671,6 +2694,7 @@ export async function isOrderCancellable(
     new Date(),
     order.serviceDate,
     schedule.cutoff,
+    schedule.deliveryWindow,
   );
 }
 
@@ -2698,12 +2722,82 @@ export async function isOrderCancelRequestable(
     new Date(),
     order.serviceDate,
     schedule.cutoff,
+    schedule.deliveryWindow,
   );
 }
 
 type ActivityChannel = "VOICE_IVR" | "WHATSAPP_BOT" | "WEB_STOREFRONT" | "SYSTEM_CRON" | "ADMIN";
 
+/** Where a line's refund went (credit vs original UPI/bank), from the REFUND payment rows. */
+export async function refundSummaryForOrder(db: DbOrTx, orderId: number) {
+  const rows = await db
+    .select({ amountPaise: payments.amountPaise, status: payments.status, rawPayload: payments.rawPayload })
+    .from(payments)
+    .where(and(eq(payments.orderId, orderId), eq(payments.kind, "REFUND")));
+  const done = rows.filter((r) => r.status !== "FAILED");
+  if (!done.length) return null;
+  const amountPaise = done.reduce((n, r) => n + r.amountPaise, 0);
+  const toCreditPaise = Math.min(
+    amountPaise,
+    done.reduce((n, r) => {
+      const v = (r.rawPayload as { toCreditPaise?: unknown } | null)?.toCreditPaise;
+      return n + (typeof v === "number" && v > 0 ? v : 0);
+    }, 0),
+  );
+  return { amountPaise, toCreditPaise, toSourcePaise: amountPaise - toCreditPaise };
+}
+
 const CHECKOUT_TERMINAL = new Set(["CANCELLED", "REFUNDED", "FAILED"]);
+
+/**
+ * Customer cancels one day of a paid week cart (called inside refundOrder's claim txn, order row locked):
+ * - Move the platform fee onto the earliest remaining day (don't refund the fee while days remain).
+ * - If the remaining *calendar days* drop below minDays, claw the remaining paid days' week discount
+ *   out of this refund (the cart no longer qualifies). Percent comes from the order snapshot; minDays
+ *   from the cook profile (not snapshotted).
+ * Unpaid siblings are left alone: the shared payment link amount is fixed, so changing their totals
+ * would make the eventual capture mismatch.
+ */
+type OrderRowT = typeof orders.$inferSelect;
+
+/**
+ * Pure plan for cancelling one day of a week cart — shared by the real rebalance and the
+ * customer-facing refund preview so the two can never disagree.
+ */
+export function planLineCancelRebalance(
+  order: OrderRowT,
+  siblings: OrderRowT[],
+  minDays: number | null | undefined,
+) {
+  const remaining = siblings
+    .filter((o) => o.id !== order.id && !CHECKOUT_TERMINAL.has(o.status))
+    .sort((a, b) => a.serviceDate.localeCompare(b.serviceDate) || a.id - b.id);
+  const empty = { feeTargetId: null as number | null, feeMovePaise: 0, clawFromIds: [] as number[], clawDiscountPaise: 0 };
+  if (!order.checkoutId || !remaining.length) return empty;
+
+  // Prefer a stable paid sibling for the fee — never park it on CANCEL_REQUESTED (that cancel
+  // may later refund the fee while other days continue without it).
+  const feeTarget = remaining.find((o) => REBALANCE_ACTIVE.includes(o.status as OrderState));
+  const feeMove = order.platformFeePaise > 0 && feeTarget ? order.platformFeePaise : 0;
+
+  if (order.weekDiscountPercent == null) {
+    return { ...empty, feeTargetId: feeMove ? feeTarget!.id : null, feeMovePaise: feeMove };
+  }
+  const rule = normalizeWeekDiscountRule({ percent: order.weekDiscountPercent, minDays });
+  if (weekDiscountSurvivesCancel(remaining.map((o) => o.serviceDate), rule)) {
+    return { ...empty, feeTargetId: feeMove ? feeTarget!.id : null, feeMovePaise: feeMove };
+  }
+  // Skip CANCEL_REQUESTED siblings — if that cancel is later declined they must keep their discount.
+  const clawFrom = remaining.filter(
+    (s) => REBALANCE_ACTIVE.includes(s.status as OrderState) && (s.foodDiscountPaise ?? 0) > 0,
+  );
+  return {
+    feeTargetId: feeMove ? feeTarget!.id : null,
+    feeMovePaise: feeMove,
+    clawFromIds: clawFrom.map((s) => s.id),
+    clawDiscountPaise: clawFrom.reduce((n, s) => n + (s.foodDiscountPaise ?? 0), 0),
+  };
+}
 
 /**
  * Customer cancels one day of a paid week cart (called inside refundOrder's claim txn, order row locked):
@@ -2720,62 +2814,69 @@ export async function rebalanceCheckoutForLineCancel(tx: DbOrTx, orderId: number
   const siblings = await tx.query.orders.findMany({
     where: (t, { eq: e }) => e(t.checkoutId, order.checkoutId!),
   });
-  const remaining = siblings
-    .filter((o) => o.id !== order.id && !CHECKOUT_TERMINAL.has(o.status))
-    .sort((a, b) => a.serviceDate.localeCompare(b.serviceDate) || a.id - b.id);
-  if (!remaining.length) return;
+  const cook = await tx.query.cookProfiles.findFirst({
+    where: (t, { eq: e }) => e(t.id, order.cookId),
+  });
+  const plan = planLineCancelRebalance(order, siblings, cook?.weekDiscountMinDays);
 
-  // Prefer a stable paid sibling for the fee — never park it on CANCEL_REQUESTED (that cancel
-  // may later refund the fee while other days continue without it).
-  const feeTarget = remaining.find((o) =>
-    REBALANCE_ACTIVE.includes(o.status as OrderState),
-  );
-  if (order.platformFeePaise > 0 && feeTarget) {
+  if (plan.feeMovePaise > 0 && plan.feeTargetId != null) {
     await tx
       .update(orders)
       .set({
-        platformFeePaise: sql`${orders.platformFeePaise} + ${order.platformFeePaise}`,
+        platformFeePaise: sql`${orders.platformFeePaise} + ${plan.feeMovePaise}`,
         updatedAt: new Date(),
       })
-      .where(eq(orders.id, feeTarget.id));
+      .where(eq(orders.id, plan.feeTargetId));
     await tx
       .update(orders)
       .set({ platformFeePaise: 0, updatedAt: new Date() })
       .where(eq(orders.id, order.id));
   }
 
-  if (order.weekDiscountPercent == null) return;
-  const cook = await tx.query.cookProfiles.findFirst({
-    where: (t, { eq: e }) => e(t.id, order.cookId),
-  });
-  const rule = normalizeWeekDiscountRule({
-    percent: order.weekDiscountPercent,
-    minDays: cook?.weekDiscountMinDays,
-  });
-  if (weekDiscountSurvivesCancel(remaining.map((o) => o.serviceDate), rule)) return;
-
   // Move (not copy) the discount: remaining paid days become full price and this refund shrinks
   // by the same amount, so repeated or whole-cart cancels never claw the same discount twice.
-  // Skip CANCEL_REQUESTED siblings — if that cancel is later declined they must keep their discount.
-  const clawFrom = remaining.filter(
-    (s) => REBALANCE_ACTIVE.includes(s.status as OrderState) && (s.foodDiscountPaise ?? 0) > 0,
-  );
-  const clawDiscountPaise = clawFrom.reduce((n, s) => n + (s.foodDiscountPaise ?? 0), 0);
-  if (clawDiscountPaise > 0) {
-    for (const s of clawFrom) {
+  if (plan.clawDiscountPaise > 0) {
+    for (const id of plan.clawFromIds) {
       await tx
         .update(orders)
         .set({ foodDiscountPaise: 0, weekDiscountPercent: null, updatedAt: new Date() })
-        .where(eq(orders.id, s.id));
+        .where(eq(orders.id, id));
     }
     await tx
       .update(orders)
       .set({
-        foodDiscountPaise: (order.foodDiscountPaise ?? 0) + clawDiscountPaise,
+        foodDiscountPaise: (order.foodDiscountPaise ?? 0) + plan.clawDiscountPaise,
         updatedAt: new Date(),
       })
       .where(eq(orders.id, order.id));
   }
+}
+
+/** What cancelling this one day would refund, before the customer confirms (read-only). */
+export async function previewLineCancel(db: Db, order: OrderRowT) {
+  const paid = REBALANCE_ACTIVE.includes(order.status as OrderState) || order.status === "CANCEL_REQUESTED";
+  if (!paid) {
+    return { refundPaise: 0, discountRemovedPaise: 0, feeKeptPaise: 0, creditPartPaise: 0, remainingDays: 0 };
+  }
+  const siblings = order.checkoutId
+    ? await db.query.orders.findMany({ where: (t, { eq: e }) => e(t.checkoutId, order.checkoutId!) })
+    : [order];
+  const cook = await db.query.cookProfiles.findFirst({ where: (t, { eq: e }) => e(t.id, order.cookId) });
+  const plan = planLineCancelRebalance(order, siblings, cook?.weekDiscountMinDays);
+  const refundPaise = lineTotalPaise({
+    ...order,
+    platformFeePaise: plan.feeMovePaise > 0 ? 0 : order.platformFeePaise,
+    foodDiscountPaise: (order.foodDiscountPaise ?? 0) + plan.clawDiscountPaise,
+  });
+  return {
+    refundPaise,
+    discountRemovedPaise: plan.clawDiscountPaise,
+    feeKeptPaise: plan.feeMovePaise,
+    creditPartPaise: Math.min(refundPaise, order.creditAppliedPaise ?? 0),
+    remainingDays: new Set(
+      siblings.filter((o) => o.id !== order.id && !CHECKOUT_TERMINAL.has(o.status)).map((o) => o.serviceDate),
+    ).size,
+  };
 }
 
 async function finalizeCancelInTx(
@@ -2822,6 +2923,114 @@ async function finalizeCancelInTx(
       checkoutId: order.checkoutId,
     },
   });
+  return updated;
+}
+
+/**
+ * Customer may change drop address before cut-off while the order is still cancellable.
+ * Rejects pickup, out-of-range (when distance limits on), and fee *increases*
+ * (cancel + reorder required). Cook gets a WhatsApp ping with the new pin.
+ */
+export async function changeOrderDeliveryAddress(
+  db: Db,
+  publicId: string,
+  input: { customerMobile: string; addressId: number },
+) {
+  const { assertCustomerOwnsOrder } = await import("../http/orderOwnership.js");
+  const order = await getOrderByPublicId(db, publicId);
+  if (!order) throw new Error("Order not found");
+  assertCustomerOwnsOrder(order, input.customerMobile);
+
+  const fulfillmentMode = normalizeFulfillmentMode(order.fulfillmentMode);
+  if (fulfillmentMode === "PICKUP") {
+    throw new Error("Pickup orders don’t use a delivery address");
+  }
+
+  const cook = await findCookById(db, order.cookId);
+  if (!cook) throw new Error("Cook not found");
+  if (!(await isOrderCancellable(db, order, cook))) {
+    throw new Error(
+      "Address can only be changed before cut-off while the order is still open",
+    );
+  }
+
+  const { address, deliveryTargetAddress } = await resolveCheckoutAddress(db, {
+    customerMobile: input.customerMobile,
+    cookPin: cook.pinCode,
+    fulfillmentMode,
+    addressId: input.addressId,
+    channel: "WEB_STOREFRONT",
+  });
+
+  const { getFeatureFlags } = await import("./featureFlags.js");
+  const flags = await getFeatureFlags(db);
+  const baseDeliveryPaise = isZeroDeliveryFulfillment(fulfillmentMode)
+    ? 0
+    : isFeatureEnabled(flags, "self_delivery_fee_enabled")
+      ? Math.round(Number(cook.flatSelfDeliveryFee) * 100)
+      : 0;
+  const newDeliveryPaise = await applyDeliveryDistancePaise(db, {
+    cook,
+    address,
+    fulfillmentMode,
+    baseDeliveryPaise,
+  });
+
+  if (newDeliveryPaise > order.deliveryPaise) {
+    throw new Error(
+      "New address needs a higher delivery fee. Cancel for a refund and place again, or keep the current address.",
+    );
+  }
+
+  if (
+    deliveryTargetAddress === order.deliveryTargetAddress &&
+    order.addressId === input.addressId
+  ) {
+    return {
+      ...order,
+      deliveryTargetAddress: order.deliveryTargetAddress,
+      addressId: order.addressId,
+    };
+  }
+
+  const [updated] = await db
+    .update(orders)
+    .set({
+      deliveryTargetAddress,
+      addressId: input.addressId,
+      updatedAt: new Date(),
+    })
+    .where(eq(orders.id, order.id))
+    .returning();
+  if (!updated) throw new Error("Order not found");
+
+  await enqueueOutbox(db, "OrderAddressChanged", {
+    publicId: order.publicId,
+    cookMobile: cook.mobileNumber,
+    cookId: cook.id,
+    customerMobile: order.customerMobile,
+    itemName: order.itemName,
+    qty: order.qty,
+    serviceDate: order.serviceDate,
+    mealType: order.mealType,
+    deliveryTargetAddress,
+    previousAddress: order.deliveryTargetAddress,
+  });
+
+  const { recordOrderActivity } = await import("./orderActivity.js");
+  await recordOrderActivity(db, {
+    orderId: order.id,
+    customerMobile: order.customerMobile,
+    cookId: order.cookId,
+    channel: "WEB_STOREFRONT",
+    eventName: "ORDER_ADDRESS_CHANGED",
+    payload: {
+      addressId: input.addressId,
+      deliveryTargetAddress,
+      previousAddress: order.deliveryTargetAddress,
+    },
+  });
+
   return updated;
 }
 

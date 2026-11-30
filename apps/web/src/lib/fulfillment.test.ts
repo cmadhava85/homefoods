@@ -6,13 +6,14 @@ describe("resolveEffectiveFulfillment", () => {
     expect(
       resolveEffectiveFulfillment("PICKUP", { cookDelivery: true, pickup: true }, true),
     ).toBe("PICKUP");
+    // Customer cart ignores arrange even if the cook flag is on
     expect(
       resolveEffectiveFulfillment(
         "CUSTOMER_ARRANGE",
-        { cookDelivery: false, pickup: false, customerArrange: true },
+        { cookDelivery: true, pickup: false, customerArrange: true },
         false,
       ),
-    ).toBe("CUSTOMER_ARRANGE");
+    ).toBe("DELIVERY");
     expect(
       resolveEffectiveFulfillment(
         "DELIVERY",
@@ -25,7 +26,8 @@ describe("resolveEffectiveFulfillment", () => {
   it("shows chooser only when more than one path", () => {
     expect(showFulfillmentChooser({ cookDelivery: true }, false)).toBe(false);
     expect(showFulfillmentChooser({ cookDelivery: true, customerArrange: true }, false)).toBe(
-      true,
+      false,
     );
+    expect(showFulfillmentChooser({ cookDelivery: true, pickup: true }, true)).toBe(true);
   });
 });

@@ -3,6 +3,7 @@ import { legal, legalDetailsMissing } from "@/lib/legal";
 
 const LINKS = [
   ["/legal/terms", "Terms"],
+  ["/legal/cook-terms", "Cook terms"],
   ["/legal/privacy", "Privacy"],
   ["/legal/refunds", "Cancellation & refunds"],
   ["/legal/delivery", "Delivery"],

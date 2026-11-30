@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { cookProfiles, type Db } from "@localmeals/db";
-import { hasCookPayoutDetails } from "@localmeals/domain";
+import { hasCookPayoutDetails, isLikelyUpiVpa } from "@localmeals/domain";
 
 function normalizeMobile(mobile: string) {
   const trimmed = mobile.trim().replace(/[\s-]/g, "");
@@ -79,12 +79,16 @@ export async function applyAsCook(db: Db, input: CookApplyInput) {
   }
   const fssaiNumber = fssaiRaw || null;
 
-  const payoutUpiId = input.payoutUpiId?.trim() || null;
+  const payoutUpiRaw = input.payoutUpiId?.trim() || "";
+  const payoutUpiId = payoutUpiRaw ? payoutUpiRaw.toLowerCase() : null;
   const payoutAccountNote = input.payoutAccountNote?.trim() || null;
   const pickupLandmark = input.pickupLandmark?.trim() || null;
 
   if (!payoutUpiId && !payoutAccountNote) {
     throw new Error("Add a UPI ID or bank payout note so we can pay you");
+  }
+  if (payoutUpiId && !isLikelyUpiVpa(payoutUpiId)) {
+    throw new Error("UPI ID should look like name@upi (or your bank handle)");
   }
 
   const existing = await db.query.cookProfiles.findFirst({

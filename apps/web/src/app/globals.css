@@ -716,6 +716,24 @@ h2 {
   color: var(--ink-soft);
 }
 
+.kitchen-next-open {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0.75rem 0 0.15rem;
+  justify-items: start;
+}
+
+.kitchen-next-open .btn {
+  min-height: 44px;
+}
+
+.kitchen-next-open-hint {
+  margin: 0;
+  font-size: 0.86rem;
+  line-height: 1.4;
+  max-width: 36rem;
+}
+
 .kitchen-fact {
   padding: 0.65rem 0.7rem;
   border-radius: 14px;
@@ -1009,7 +1027,6 @@ h2 {
   flex-direction: column;
   justify-content: center;
   align-items: flex-start;
-  gap: 0.2rem;
   background:
     radial-gradient(90% 120% at 100% 0%, rgba(232, 168, 12, 0.16), transparent 55%),
     linear-gradient(145deg, #e3eee8, #c5d9ce);
@@ -1025,13 +1042,11 @@ h2 {
   opacity: 0.65;
 }
 
-.plate-fallback-name {
-  font-family: var(--font-display);
-  font-size: clamp(1.05rem, 3.5vw, 1.25rem);
-  font-weight: 650;
-  line-height: 1.2;
-  max-width: none;
-  margin: 0;
+.plate-fallback-hint {
+  margin-top: 0.35rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  opacity: 0.8;
 }
 
 .plate-meta {
@@ -1077,7 +1092,8 @@ h2 {
 
 .order-controls {
   display: grid;
-  grid-template-columns: auto 1fr;
+  /* max-content keeps the qty stepper from shrinking under Spice (clipped +). */
+  grid-template-columns: max-content minmax(0, 1fr);
   gap: 0.55rem;
   align-items: end;
 }
@@ -1090,6 +1106,10 @@ h2 {
   font-weight: 650;
   color: var(--ink-soft);
   min-width: 0;
+}
+
+.order-field:has(.qty-stepper) {
+  min-width: max-content;
 }
 
 .order-field input,
@@ -1113,6 +1133,8 @@ h2 {
   overflow: hidden;
   background: #fff;
   min-height: 44px;
+  width: max-content;
+  flex-shrink: 0;
 }
 
 .qty-stepper-btn {
@@ -1180,6 +1202,38 @@ h2 {
 .order-note {
   margin: 0;
   font-size: 0.82rem;
+}
+
+.order-spice-help {
+  margin: -0.25rem 0 0;
+  font-size: 0.75rem;
+  line-height: 1.35;
+}
+
+.order-actions-closed {
+  gap: 0.55rem;
+}
+
+.order-actions-closed .btn {
+  width: 100%;
+  min-height: 44px;
+  justify-content: center;
+}
+
+.kitchen-trust {
+  margin: 0.55rem 0 0;
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+
+.kitchen-trust a {
+  color: var(--brand-deep);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.discover-empty-actions {
+  margin-top: 0.85rem;
 }
 
 .btn.order-signin {
@@ -1630,6 +1684,21 @@ h2 {
   color: var(--ink);
 }
 
+.cancel-preview {
+  margin: -0.35rem 0 0.75rem;
+  font-size: 0.86rem;
+  line-height: 1.4;
+}
+
+.cancel-preview p {
+  margin: 0 0 0.3rem;
+}
+
+.cancel-preview-amount {
+  font-weight: 700;
+  color: var(--ink);
+}
+
 .cancel-confirm-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1704,9 +1773,68 @@ h2 {
   font-size: 1.05rem;
 }
 
+.order-week-help {
+  margin: 0.35rem 0 0;
+  font-size: 0.82rem;
+  line-height: 1.35;
+  max-width: 28rem;
+}
+
 .order-week-days {
   margin-top: 0.45rem;
   border-top: 1px solid var(--line);
+}
+
+.confirm-address-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.45rem;
+  margin: 0.35rem 0 0.75rem;
+}
+
+.change-address-panel {
+  width: 100%;
+  margin-top: 0.25rem;
+  padding: 0.75rem 0.85rem;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-2, rgba(0, 0, 0, 0.03));
+}
+
+.change-address-title {
+  margin: 0 0 0.55rem;
+  font-weight: 650;
+  font-size: 0.95rem;
+}
+
+.change-address-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  width: 100%;
+  font-size: 0.88rem;
+}
+
+.change-address-field select {
+  width: 100%;
+  min-height: 2.5rem;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  padding: 0.35rem 0.55rem;
+  background: var(--surface, #fff);
+}
+
+.change-address-hint {
+  margin: 0.45rem 0 0;
+  font-size: 0.8rem;
+}
+
+.change-address-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.65rem;
 }
 
 .order-concern {
@@ -2008,6 +2136,24 @@ h2 {
   color: var(--ink-soft);
 }
 
+.confirm-line-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.25rem;
+  flex-shrink: 0;
+}
+
+/* The inline confirm needs the full row width, not the narrow price column. */
+.confirm-line:has(.cancel-confirm) {
+  flex-wrap: wrap;
+}
+
+.confirm-line:has(.cancel-confirm) .confirm-line-side {
+  flex-basis: 100%;
+  align-items: stretch;
+}
+
 .confirm-detail-row {
   display: flex;
   justify-content: space-between;
@@ -2192,6 +2338,240 @@ h2 {
   padding-bottom: 1.5rem;
 }
 
+.cook-desk-run {
+  padding-bottom: calc(7.5rem + env(safe-area-inset-bottom));
+}
+
+.cook-today-strip {
+  display: grid;
+  gap: 0.65rem;
+  margin: 0 0 0.75rem;
+  padding: 0.75rem 0.85rem;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.cook-today-attention {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.cook-today-attention strong {
+  font-size: 0.92rem;
+}
+
+.cook-today-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.cook-today-chip {
+  border: 1px solid rgba(180, 90, 20, 0.35);
+  background: rgba(232, 168, 12, 0.16);
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 0.35rem 0.75rem;
+  font-size: 0.82rem;
+  font-weight: 650;
+  font-family: var(--font-ui);
+  cursor: pointer;
+}
+
+.cook-today-chip.tone-warn:hover {
+  background: rgba(232, 168, 12, 0.28);
+}
+
+.cook-today-money-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.45rem 0.65rem;
+}
+
+.cook-today-money-main strong {
+  font-size: 1.25rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.cook-today-money-note {
+  margin: 0.35rem 0 0;
+  font-size: 0.82rem;
+  line-height: 1.35;
+}
+
+.cook-today-menu-cta {
+  justify-self: start;
+}
+
+.cook-run-summary-line {
+  margin: 0.15rem 0 0.55rem;
+  font-size: 0.92rem;
+  font-weight: 650;
+  color: var(--ink);
+  line-height: 1.35;
+}
+
+.cook-clear-day {
+  align-self: flex-start;
+}
+
+.cook-menu-daybar-week {
+  margin-bottom: 0.35rem;
+}
+
+.cook-run-filters {
+  margin: 0 0 0.75rem;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  flex-wrap: nowrap;
+}
+
+.cook-run-filters .btn,
+.cook-run-filters button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.cook-run-deliveries-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin: 0.35rem 0 0.55rem;
+}
+
+.cook-stop-compact {
+  padding: 0.75rem 0.85rem;
+  margin-bottom: 0.55rem;
+}
+
+.cook-stop-compact-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.55rem;
+}
+
+.cook-stop-compact-copy {
+  min-width: 0;
+}
+
+.cook-stop-compact-copy strong {
+  display: block;
+  font-size: 0.98rem;
+  line-height: 1.25;
+}
+
+.cook-stop-addr-sm {
+  margin: 0.2rem 0 0;
+  font-size: 0.88rem;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.cook-stop-line {
+  margin-top: 0.45rem;
+}
+
+.cook-stop-id {
+  margin: 0.15rem 0 0.25rem;
+  font-size: 0.78rem;
+}
+
+.cook-stop-secondary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 0.45rem;
+}
+
+.cook-stop-compact .cook-stop-actions {
+  margin-top: 0.4rem;
+}
+
+.cook-stop-compact .cook-stop-actions .btn {
+  min-height: 44px;
+}
+
+.cook-run-more-block {
+  margin: 0.85rem 0 1rem;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface, #fff);
+}
+
+.cook-run-more-block summary {
+  cursor: pointer;
+  font-weight: 650;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  list-style: none;
+}
+
+.cook-run-more-block summary::-webkit-details-marker {
+  display: none;
+}
+
+.cook-run-dock {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  padding: 0.55rem 0.75rem calc(0.55rem + env(safe-area-inset-bottom));
+  background: rgba(232, 239, 235, 0.96);
+  backdrop-filter: blur(12px);
+  border-top: 1px solid var(--line);
+  box-shadow: 0 -8px 24px rgba(8, 28, 22, 0.08);
+}
+
+.cook-run-dock-primary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.4rem;
+}
+
+.cook-run-dock-primary .btn {
+  min-height: 48px;
+  width: 100%;
+  font-size: 0.82rem;
+  padding-inline: 0.35rem;
+}
+
+.cook-run-more-toggle {
+  display: block;
+  width: 100%;
+  margin-top: 0.35rem;
+  min-height: 40px;
+  border: 0;
+  background: transparent;
+  color: var(--brand-deep, #0f3d2e);
+  font: inherit;
+  font-weight: 650;
+  font-size: 0.88rem;
+  cursor: pointer;
+}
+
+.cook-run-dock-more {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.4rem;
+  margin-top: 0.35rem;
+}
+
+.cook-run-dock-more .btn {
+  min-height: 44px;
+}
+
 .cook-hero {
   margin-bottom: 0.85rem;
   animation: rise-in 0.45s var(--ease-out) both;
@@ -2374,25 +2754,9 @@ h2 {
   letter-spacing: 0.03em;
 }
 
+/* Legacy top sticky bar replaced by .cook-run-dock on Today’s run. */
 .cook-run-bar {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.45rem;
-  position: sticky;
-  top: calc(max(0.35rem, env(safe-area-inset-top)) + 4.5rem);
-  z-index: 15;
-  background: rgba(232, 239, 235, 0.94);
-  backdrop-filter: blur(10px);
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  padding: 0.65rem;
-  margin-bottom: 0.9rem;
-  box-shadow: var(--shadow-soft);
-}
-
-.cook-run-bar .btn {
-  min-height: 48px;
-  width: 100%;
+  display: none;
 }
 
 .cook-stop {
@@ -2478,8 +2842,16 @@ h2 {
 
 .cook-menu-daybar {
   display: flex;
-  align-items: center;
-  gap: 0.55rem;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.35rem;
+  margin-bottom: 0.35rem;
+}
+
+.cook-menu-target-hint {
+  margin: 0 0 0.55rem;
+  font-size: 0.86rem;
+  line-height: 1.35;
 }
 
 .cook-menu-date {
@@ -2729,9 +3101,25 @@ h2 {
   color: var(--ink-soft);
 }
 
+.cook-week-day-preview {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  max-width: 100%;
+}
+
 .cook-week-day.on {
   border-color: var(--brand);
   background: rgba(13, 88, 64, 0.08);
+}
+
+.cook-week-selected {
+  margin-top: 0.85rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 0.55rem;
 }
 
 .cook-add-plate {
@@ -3262,39 +3650,217 @@ h2 {
   }
 }
 
-.onboard-panel .onboard-points {
-  margin: 0.75rem 0 0;
-  padding-left: 1.15rem;
+.onboard-page {
+  width: min(100%, 34rem);
+  margin: 0 auto 2rem;
+  animation: rise-in 0.5s var(--ease-out) both;
+}
+
+.onboard-shell {
+  padding: 1.15rem 1.1rem 1.35rem;
+  border-radius: 20px;
+  background:
+    linear-gradient(165deg, rgba(255, 252, 246, 0.96), rgba(241, 246, 243, 0.92)),
+    var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-soft);
+}
+
+.onboard-hero {
+  margin-bottom: 1.15rem;
+}
+
+.onboard-brand {
+  margin: 0 0 0.55rem;
+  font-family: var(--font-display);
+  font-size: clamp(1.55rem, 5.5vw, 1.9rem);
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--brand-deep);
+  line-height: 1.1;
+}
+
+.onboard-hero h1,
+.onboard-done h1 {
+  margin: 0.45rem 0 0.35rem;
+  font-family: var(--font-display);
+  font-size: clamp(1.45rem, 5vw, 1.75rem);
+  font-weight: 650;
+  line-height: 1.15;
+  color: var(--ink);
+}
+
+.onboard-lead {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 0.95rem;
   line-height: 1.45;
 }
 
-.onboard-standards {
-  margin-top: 1.25rem;
-  padding: 0.9rem 1rem;
+.onboard-trust {
+  list-style: none;
+  margin: 0.85rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: 0.4rem;
+}
+
+.onboard-trust li {
+  position: relative;
+  padding: 0.45rem 0.65rem 0.45rem 1.7rem;
+  border-radius: 10px;
+  background: rgba(13, 88, 64, 0.07);
+  color: var(--ink-soft);
+  font-size: 0.86rem;
+  line-height: 1.35;
+}
+
+.onboard-trust li::before {
+  content: "";
+  position: absolute;
+  left: 0.65rem;
+  top: 0.72rem;
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background: var(--brand);
+}
+
+.onboard-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
+}
+
+.onboard-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  padding: 0.95rem 0.9rem;
+  border-radius: 16px;
   border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.45);
+}
+
+.onboard-section h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.12rem;
+  font-weight: 650;
+  color: var(--brand-deep);
+}
+
+.onboard-section-help {
+  margin: -0.2rem 0 0;
+  font-size: 0.84rem;
+  line-height: 1.4;
+}
+
+.onboard-payout {
+  background:
+    radial-gradient(120% 80% at 100% 0%, rgba(232, 168, 12, 0.12), transparent 55%),
+    rgba(255, 255, 255, 0.5);
+}
+
+.onboard-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+  font-size: 0.8rem;
+  font-weight: 650;
+  color: var(--ink-soft);
+  min-width: 0;
+}
+
+.onboard-field input {
+  width: 100%;
+  min-height: 48px;
+  padding: 0.55rem 0.8rem;
+  font-size: 16px;
+  font-weight: 500;
+  font-family: var(--font-ui);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.onboard-field input[aria-invalid="true"] {
+  border-color: #b42318;
+}
+
+.onboard-field-row {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.7rem;
+}
+
+@media (min-width: 520px) {
+  .onboard-field-row {
+    grid-template-columns: 7.5rem 1fr;
+  }
+}
+
+.onboard-hint {
+  font-size: 0.76rem;
+  font-weight: 500;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+.onboard-field-err,
+.onboard-form-err {
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #b42318;
+}
+
+.onboard-or {
+  margin: 0;
+  text-align: center;
+  font-size: 0.82rem;
+  font-weight: 650;
+  color: var(--muted);
+}
+
+.onboard-help,
+.onboard-standards {
+  margin: 0;
+  padding: 0.75rem 0.85rem;
+  border: 1px dashed var(--line);
   border-radius: 12px;
   background: rgba(13, 88, 64, 0.04);
 }
 
+.onboard-help summary,
 .onboard-standards-title {
   font-family: var(--font-display);
-  font-size: 1.05rem;
-  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 650;
   cursor: pointer;
   min-height: 32px;
-  display: list-item;
+  color: var(--brand-deep);
 }
 
+.onboard-help[open] summary,
 .onboard-standards[open] .onboard-standards-title {
-  margin-bottom: 0.35rem;
+  margin-bottom: 0.4rem;
+}
+
+.onboard-steps {
+  margin: 0.35rem 0 0.65rem;
+  padding-left: 1.15rem;
+  line-height: 1.45;
+  font-size: 0.88rem;
+  color: var(--ink-soft);
 }
 
 .onboard-accept {
   display: flex;
   gap: 0.65rem;
   align-items: flex-start;
-  margin-top: 1rem;
-  font-size: 0.92rem;
+  font-size: 0.9rem;
   line-height: 1.4;
   color: var(--ink-soft);
 }
@@ -3302,6 +3868,42 @@ h2 {
 .onboard-accept input {
   margin-top: 0.2rem;
   flex-shrink: 0;
+  width: 1.1rem;
+  height: 1.1rem;
+}
+
+.onboard-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  align-items: center;
+  position: sticky;
+  bottom: max(0.5rem, env(safe-area-inset-bottom));
+  padding: 0.65rem 0 0.15rem;
+  background: linear-gradient(180deg, transparent, var(--surface) 28%);
+}
+
+.onboard-actions .btn {
+  min-height: 48px;
+}
+
+.onboard-slug {
+  margin: 0.75rem 0 0.35rem;
+  font-weight: 650;
+}
+
+.onboard-done .onboard-actions {
+  margin-top: 1rem;
+  position: static;
+  background: none;
+  padding: 0;
+}
+
+/* Legacy class kept for any leftover references */
+.onboard-panel .onboard-points {
+  margin: 0.75rem 0 0;
+  padding-left: 1.15rem;
+  line-height: 1.45;
 }
 
 .home-cook-cta {
@@ -3317,8 +3919,73 @@ h2 {
 }
 
 /* —— Admin payouts —— */
+.admin-page {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .admin-page .desk-tabs {
   margin: 0.85rem 0 1rem;
+}
+
+.admin-ad-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+  gap: 0.75rem 0.85rem;
+  margin-top: 0.75rem;
+  align-items: start;
+}
+
+.admin-ad-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.admin-ad-field span {
+  font-size: 0.8rem;
+  line-height: 1.2;
+}
+
+.admin-ad-field input,
+.admin-ad-field select,
+.admin-ad-field textarea {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.admin-ad-field-wide {
+  grid-column: span 2;
+}
+
+.admin-ad-field-full {
+  grid-column: 1 / -1;
+}
+
+.admin-ad-field-pin {
+  max-width: 7rem;
+}
+
+.admin-ad-field-prio {
+  max-width: 6rem;
+}
+
+@media (max-width: 640px) {
+  .admin-ad-form {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .admin-ad-field-wide,
+  .admin-ad-field-full {
+    grid-column: 1 / -1;
+  }
+
+  .admin-ad-field-pin,
+  .admin-ad-field-prio {
+    max-width: none;
+  }
 }
 
 .admin-payout-hero {
@@ -3359,17 +4026,25 @@ h2 {
 }
 
 .admin-table-wrap {
+  /* Stay inside .shell — body uses overflow-x: clip, so unbounded tables vanish. */
+  display: block;
+  width: 100%;
+  max-width: 100%;
   overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--surface);
+  scrollbar-gutter: stable;
 }
 
 .admin-table {
-  width: 100%;
+  width: max-content;
+  min-width: 100%;
   border-collapse: collapse;
   font-size: 0.88rem;
-  min-width: 720px;
 }
 
 .admin-table caption {
@@ -3406,6 +4081,25 @@ h2 {
   font-variant-numeric: tabular-nums;
 }
 
+/* Keep kitchen name visible while scrolling wide analytics rows. */
+.admin-table-sticky th:first-child,
+.admin-table-sticky td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--surface);
+  box-shadow: 6px 0 10px -8px rgba(8, 28, 22, 0.35);
+}
+
+.admin-table-sticky thead th:first-child {
+  z-index: 2;
+  background: var(--surface-2, rgba(0, 0, 0, 0.03));
+}
+
+.admin-table-sticky tbody tr:hover td:first-child {
+  background: #f3f8f5;
+}
+
 .admin-table-kitchen {
   display: flex;
   flex-wrap: wrap;
@@ -3419,6 +4113,10 @@ h2 {
   font-size: 0.78rem;
   white-space: normal;
   max-width: 16rem;
+}
+
+body:has(.admin-page) .shell {
+  max-width: 1180px;
 }
 
 @media (min-width: 720px) {
@@ -4916,7 +5614,7 @@ select {
   }
 
   .order-controls {
-    grid-template-columns: auto 1fr;
+    grid-template-columns: max-content minmax(0, 1fr);
   }
 
   .orders-hero h1 {
@@ -4975,18 +5673,9 @@ select {
     grid-template-columns: 1fr;
   }
 
-  .cook-run-summary {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .cook-run-bar {
-    top: max(0.35rem, env(safe-area-inset-top));
-    grid-template-columns: 1fr;
-  }
-
-  .cook-run-bar .btn:nth-child(1),
-  .cook-run-bar .btn:nth-child(2) {
-    grid-column: auto;
+  .cook-run-dock-primary .btn {
+    font-size: 0.78rem;
+    letter-spacing: -0.01em;
   }
 }
 

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { confirmPayDialog } from "./helpers";
 
 function uniqueMobile() {
   return `+91${String(Date.now()).slice(-10)}`.slice(0, 13);
@@ -33,6 +34,7 @@ test.describe("customer address → checkout", () => {
 
     const orderDay = page.getByRole("button", { name: "Order this day only" }).first();
     await expect(orderDay).toBeVisible({ timeout: 15_000 });
+    await orderDay.click();
 
     const orderOk = page.waitForResponse(
       (r) =>
@@ -42,9 +44,9 @@ test.describe("customer address → checkout", () => {
         r.status() === 200,
       { timeout: 20_000 },
     );
-    // Click + wait together. Body may be unavailable after client navigates to /pay —
+    // Confirm + wait together. Body may be unavailable after client navigates to /pay —
     // X-Trace-Id header is enough to prove durable correlation on the create call.
-    const [orderRes] = await Promise.all([orderOk, orderDay.click()]);
+    const [orderRes] = await Promise.all([orderOk, confirmPayDialog(page)]);
     const traceHeader = orderRes.headers()["x-trace-id"];
     expect(traceHeader, "X-Trace-Id on create order").toMatch(/^trc_/);
 

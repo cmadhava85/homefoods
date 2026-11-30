@@ -65,6 +65,27 @@ export const AdminManualPayBody = z
     note: z.string().max(2000).optional(),
   })
   .describe("Mark a settlement paid outside Route");
+export const AdminManualPayBulkBody = z
+  .object({
+    ids: z.array(Id).min(1).max(100).describe("Settlement ids paid in this batch"),
+    utr: z.string().min(4).max(80).describe("Shared UTR / bank batch reference"),
+    note: z.string().max(2000).optional(),
+  })
+  .describe("Mark several settlements paid with one reference");
+export const AdminManualPayBulkResult = z
+  .object({
+    results: z
+      .array(
+        z.object({
+          id: Id,
+          ok: z.boolean(),
+          error: z.string().max(200).optional(),
+        }),
+      )
+      .max(100),
+    paidCount: Count,
+  })
+  .describe("Per-settlement outcome of a bulk mark-paid");
 export const AdminTurnoverQuery = z.object({
   period: z.enum(["week", "month", "year", "custom"]).default("month"),
   from: IsoDate.optional().describe("custom period start"),
@@ -266,6 +287,8 @@ const AdminSettlementRow = z.object({
   clawbackPaise: PaiseTotal,
   pendingClawbackPaise: PaiseTotal,
   netPaise: PaiseTotal,
+  paidPaise: PaiseTotal.describe("Already paid outside Route"),
+  duePaise: PaiseTotal.describe("Still owed: netPaise − paidPaise"),
   orderCount: Count,
   status: Text(32),
   gatewayBatchId: Text(100).nullable(),
@@ -435,6 +458,34 @@ export const adminOperations = defineOperations([
     response: SupportBundle,
   },
   {
+    method: "post",
+    path: "/admin/orders/:publicId/reconcile-payment",
+    operationId: "adminReconcilePayment",
+    summary:
+      "Pull Payment Link / UPI QR status from Razorpay and mark paid if captured (missed webhook recovery)",
+    tags: Tags,
+    access: "admin",
+    params: AdminOrderKeyParams,
+    body: z.object({}).describe("No body fields"),
+    response: z
+      .object({
+        ok: z.boolean(),
+        pending: z.boolean().optional(),
+        status: z.string().optional(),
+        linkStatus: z.string().nullable().optional(),
+        checkoutId: z.string().nullable().optional(),
+        publicId: z.string().optional(),
+        error: z.string().optional(),
+        message: z.string().optional(),
+      })
+      .describe("Gateway confirm result"),
+    errors: {
+      404: "Order not found",
+      409: "Amount mismatch / missing",
+      503: "Verification unavailable",
+    },
+  },
+  {
     method: "get",
     path: "/admin/tickets/:id",
     operationId: "adminGetTicket",
@@ -489,6 +540,16 @@ export const adminOperations = defineOperations([
     params: AdminIdParams,
     body: AdminManualPayBody,
     response: SettlementRow,
+  },
+  {
+    method: "post",
+    path: "/admin/settlements/manual-pay-bulk",
+    operationId: "adminMarkSettlementsPaidBulk",
+    summary: "Mark several settlements paid with one UTR / bank batch reference",
+    tags: Tags,
+    access: "admin",
+    body: AdminManualPayBulkBody,
+    response: AdminManualPayBulkResult,
   },
   {
     method: "post",

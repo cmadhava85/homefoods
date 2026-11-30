@@ -287,6 +287,8 @@ export const settlements = pgTable(
     manualPaidAt: timestamp("manual_paid_at", { withTimezone: true }),
     manualUtr: varchar("manual_utr", { length: 80 }),
     manualNote: text("manual_note"),
+    /** Paid outside Route so far (UPI / bank). Open amount = netPaise − paidPaise. */
+    paidPaise: integer("paid_paise").default(0).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [uniqueIndex("settlements_cook_date_uidx").on(t.cookId, t.businessDate)],

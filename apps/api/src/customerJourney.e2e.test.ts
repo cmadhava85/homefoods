@@ -18,7 +18,7 @@ import { closeDb, createDb, outbox } from "@localmeals/db";
 import { CORR_PAYLOAD_KEY, fastifyLoggerOptions } from "@localmeals/observability";
 import { isMockPayments as paymentsAreMock } from "@localmeals/adapters";
 import { buildApp } from "./app.js";
-import { customerWithAddress, loginCook, testMobile } from "./testHelpers.js";
+import { customerWithAddress, loginCook, testMobile, OPEN_LUNCH_MEAL_SETTINGS } from "./testHelpers.js";
 
 process.env.LUNCH_CUTOFF_HOUR = "23";
 process.env.LUNCH_CUTOFF_MINUTE = "59";
@@ -69,7 +69,7 @@ describe("customer ordering journey + logs", () => {
       method: "PATCH",
       url: "/cooks/csk-homemade-delights/meal-settings/LUNCH",
       headers: cookHeaders,
-      payload: { cutoffHour: 23, cutoffMinute: 59 },
+      payload: OPEN_LUNCH_MEAL_SETTINGS,
     });
     const menu = await app.inject({ method: "GET", url: "/kitchens/csk-homemade-delights/menu" });
     assert.ok(menu.json().menus?.[0], "No menu for csk-homemade-delights — run npm run db:seed");

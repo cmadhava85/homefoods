@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { buildApp } from "./app.js";
 import { closeDb, createDb, cookProfiles, orders } from "@localmeals/db";
 import { eq } from "drizzle-orm";
-import { customerWithAddress, loginAdmin, loginCook, testMobile } from "./testHelpers.js";
+import { customerWithAddress, loginAdmin, loginCook, testMobile, OPEN_LUNCH_MEAL_SETTINGS } from "./testHelpers.js";
 
 process.env.LUNCH_CUTOFF_HOUR = "23";
 process.env.LUNCH_CUTOFF_MINUTE = "59";
@@ -34,13 +34,13 @@ describe("MVP-1 API flows", () => {
       method: "PATCH",
       url: "/cooks/csk-homemade-delights/meal-settings/LUNCH",
       headers: cookHeaders,
-      payload: { cutoffHour: 23, cutoffMinute: 59 },
+      payload: OPEN_LUNCH_MEAL_SETTINGS,
     });
     await app.inject({
       method: "PATCH",
       url: "/cooks/amma-priya/meal-settings/LUNCH",
       headers: ammaHeaders,
-      payload: { cutoffHour: 23, cutoffMinute: 59 },
+      payload: OPEN_LUNCH_MEAL_SETTINGS,
     });
     const menu = await app.inject({ method: "GET", url: "/kitchens/csk-homemade-delights/menu" });
     assert.ok(menu.json().menus?.[0], "No menu for csk-homemade-delights today — run npm run db:seed");
@@ -133,6 +133,45 @@ describe("MVP-1 API flows", () => {
       headers: cookHeaders,
     });
     assert.equal(removed.statusCode, 200, removed.body);
+  });
+
+  it("rejects duplicate plate name on the same day", async () => {
+    const name = `Dup Plate ${Date.now()}`;
+    const first = await app.inject({
+      method: "POST",
+      url: "/cooks/csk-homemade-delights/menu",
+      headers: cookHeaders,
+      payload: { itemName: name, priceRupees: 70, isVeg: true },
+    });
+    assert.equal(first.statusCode, 201, first.body);
+
+    const dup = await app.inject({
+      method: "POST",
+      url: "/cooks/csk-homemade-delights/menu",
+      headers: cookHeaders,
+      payload: { itemName: name.toUpperCase(), priceRupees: 75, isVeg: true },
+    });
+    assert.equal(dup.statusCode, 409, dup.body);
+    assert.match(String(dup.json().error ?? ""), /already on this day/i);
+
+    const other = await app.inject({
+      method: "POST",
+      url: "/cooks/csk-homemade-delights/menu",
+      headers: cookHeaders,
+      payload: { itemName: `${name} Alt`, priceRupees: 80, isVeg: true },
+    });
+    assert.equal(other.statusCode, 201, other.body);
+
+    await app.inject({
+      method: "DELETE",
+      url: `/cooks/csk-homemade-delights/menu/${first.json().id}`,
+      headers: cookHeaders,
+    });
+    await app.inject({
+      method: "DELETE",
+      url: `/cooks/csk-homemade-delights/menu/${other.json().id}`,
+      headers: cookHeaders,
+    });
   });
 
   async function placeOrder(opts: {
@@ -269,7 +308,7 @@ describe("MVP-1 API flows", () => {
       method: "PATCH",
       url: "/cooks/csk-homemade-delights/meal-settings/LUNCH",
       headers: cookHeaders,
-      payload: { cutoffHour: 23, cutoffMinute: 59 },
+      payload: OPEN_LUNCH_MEAL_SETTINGS,
     });
     // If wall clock is before 23:59, non-force may skip; if after, it won't.
     // Force a skip by setting hour to tomorrow-style: use hour 23 and only assert shape.
@@ -298,7 +337,7 @@ describe("MVP-1 API flows", () => {
       method: "PATCH",
       url: "/cooks/csk-homemade-delights/meal-settings/LUNCH",
       headers: cookHeaders,
-      payload: { cutoffHour: 23, cutoffMinute: 59 },
+      payload: OPEN_LUNCH_MEAL_SETTINGS,
     });
   });
 
@@ -318,7 +357,7 @@ describe("MVP-1 API flows", () => {
         method: "PATCH",
         url: "/cooks/csk-homemade-delights/meal-settings/LUNCH",
         headers: cookHeaders,
-        payload: { cutoffHour: 23, cutoffMinute: 59 },
+        payload: OPEN_LUNCH_MEAL_SETTINGS,
       });
     }
   });

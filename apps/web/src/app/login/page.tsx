@@ -63,11 +63,8 @@ function LoginForm() {
     }
   }, [logout, switchAccount, user]);
 
-  const demoMobile =
-    role === "COOK" ? "+919876543210" : role === "ADMIN" ? "+919900000001" : "+919840111111";
-
-  const [mobile, setMobile] = useState(demoMobile);
-  const [code, setCode] = useState("123456");
+  const [mobile, setMobile] = useState("");
+  const [code, setCode] = useState("");
   const [hint, setHint] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [fieldErr, setFieldErr] = useState<{ mobile?: string; otp?: string }>({});
@@ -93,11 +90,7 @@ function LoginForm() {
     setErr(null);
     try {
       const res = await requestOtp(mobile, role);
-      setHint(
-        res.mockCode
-          ? `Dev OTP: ${res.mockCode}`
-          : t("login.otpSentWa"),
-      );
+      setHint(res.mockCode ? t("login.devOtp", { code: res.mockCode }) : t("login.otpSentWa"));
       if (res.mockCode) setCode(res.mockCode);
     } catch (e) {
       setErr((e as Error).message);
@@ -141,9 +134,9 @@ function LoginForm() {
               className={role === r ? "on" : ""}
               onClick={() => {
                 router.replace(loginPath(r, next, switchAccount));
-                setMobile(r === "COOK" ? "+919876543210" : "+919840111111");
-                setCode("123456");
-                setHint(t("login.devHint"));
+                setMobile("");
+                setCode("");
+                setHint(null);
                 setErr(null);
                 setFieldErr({});
               }}

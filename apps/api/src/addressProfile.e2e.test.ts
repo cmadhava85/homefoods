@@ -13,7 +13,9 @@ import {
   loginCook,
   loginCustomer,
   testMobile,
+  OPEN_LUNCH_MEAL_SETTINGS,
 } from "./testHelpers.js";
+import { setFeatureFlag } from "./services/featureFlags.js";
 
 process.env.LUNCH_CUTOFF_HOUR = "23";
 process.env.LUNCH_CUTOFF_MINUTE = "59";
@@ -36,7 +38,7 @@ describe("address + profile e2e", () => {
       method: "PATCH",
       url: "/cooks/csk-homemade-delights/meal-settings/LUNCH",
       headers: cookHeaders,
-      payload: { cutoffHour: 23, cutoffMinute: 59 },
+      payload: OPEN_LUNCH_MEAL_SETTINGS,
     });
     const menu = await app.inject({ method: "GET", url: "/kitchens/csk-homemade-delights/menu" });
     assert.ok(menu.json().menus?.[0], "No menu for csk-homemade-delights today — run npm run db:seed");
@@ -231,5 +233,108 @@ describe("address + profile e2e", () => {
     });
     assert.equal(patched.statusCode, 200, patched.body);
     assert.equal(patched.json().line1, "After edit address line XYZ");
+  });
+
+  it("PATCH /orders/:publicId/address changes drop before cut-off", async () => {
+    const { mobile, addressId, headers } = await customerWithAddress(app);
+    const office = await app.inject({
+      method: "POST",
+      url: "/me/addresses",
+      headers,
+      payload: {
+        label: "OFFICE",
+        line1: "E2E Office Tower 8 Flat 101",
+        pinCode: "600119",
+      },
+    });
+    assert.equal(office.statusCode, 200, office.body);
+    const officeId = office.json().id as number;
+
+    const placed = await app.inject({
+      method: "POST",
+      url: "/orders",
+      headers,
+      payload: {
+        customerMobile: mobile,
+        cookSlug: "csk-homemade-delights",
+        menuItemId,
+        qty: 1,
+        spice: "NORMAL",
+        addressId,
+      },
+    });
+    assert.equal(placed.statusCode, 200, placed.body);
+    const publicId = placed.json().publicId as string;
+
+    const changed = await app.inject({
+      method: "PATCH",
+      url: `/orders/${publicId}/address`,
+      headers,
+      payload: { addressId: officeId },
+    });
+    assert.equal(changed.statusCode, 200, changed.body);
+    assert.match(changed.json().deliveryTargetAddress, /Office Tower 8/i);
+    assert.equal(changed.json().addressId, officeId);
+
+    const got = await app.inject({
+      method: "GET",
+      url: `/orders/${publicId}`,
+      headers,
+    });
+    assert.equal(got.statusCode, 200);
+    assert.match(got.json().deliveryTargetAddress, /Office Tower 8/i);
+    assert.ok(got.json().cookContactMobile);
+  });
+
+  it("PATCH /orders/:publicId/address rejects when distance cannot be priced", async () => {
+    await setFeatureFlag(db, {
+      key: "delivery_distance_limits_enabled",
+      enabled: true,
+      actor: "test",
+    });
+    try {
+      const { mobile, addressId, headers } = await customerWithAddress(app);
+      const far = await app.inject({
+        method: "POST",
+        url: "/me/addresses",
+        headers,
+        payload: {
+          label: "OTHER",
+          line1: "Far away pin without centroid",
+          pinCode: "110001",
+        },
+      });
+      assert.equal(far.statusCode, 200, far.body);
+
+      const placed = await app.inject({
+        method: "POST",
+        url: "/orders",
+        headers,
+        payload: {
+          customerMobile: mobile,
+          cookSlug: "csk-homemade-delights",
+          menuItemId,
+          qty: 1,
+          spice: "NORMAL",
+          addressId,
+        },
+      });
+      assert.equal(placed.statusCode, 200, placed.body);
+
+      const changed = await app.inject({
+        method: "PATCH",
+        url: `/orders/${placed.json().publicId}/address`,
+        headers,
+        payload: { addressId: far.json().id },
+      });
+      assert.equal(changed.statusCode, 400, changed.body);
+      assert.match(changed.json().error, /distance|pickup|address/i);
+    } finally {
+      await setFeatureFlag(db, {
+        key: "delivery_distance_limits_enabled",
+        enabled: false,
+        actor: "test",
+      });
+    }
   });
 });

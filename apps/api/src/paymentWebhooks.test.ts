@@ -26,7 +26,13 @@ import { lineTotalPaise } from "@localmeals/domain";
 import { buildApp } from "./app.js";
 import { handlePaymentWebhook } from "./services/paymentWebhooks.js";
 import { markOrderPaid } from "./services/orders.js";
-import { customerWithAddress, loginCook, testMobile } from "./testHelpers.js";
+import {
+  customerWithAddress,
+  loginAdmin,
+  loginCook,
+  testMobile,
+  OPEN_LUNCH_MEAL_SETTINGS,
+} from "./testHelpers.js";
 
 process.env.LUNCH_CUTOFF_HOUR = "23";
 process.env.LUNCH_CUTOFF_MINUTE = "59";
@@ -71,6 +77,10 @@ describe("payment webhooks + confirm-return", () => {
     await markOrderPaid(db, { gatewayTxnId: o.gatewayTxnId!, paymentId: `pay_${o.publicId}` });
     return reload(o.id);
   }
+  /** Cut-off lock may advance PAID → COOKING in the same markOrderPaid txn. */
+  function assertPaidLike(status: string) {
+    assert.ok(status === "PAID" || status === "COOKING", `expected PAID|COOKING, got ${status}`);
+  }
 
   before(async () => {
     await app.ready();
@@ -79,7 +89,7 @@ describe("payment webhooks + confirm-return", () => {
       method: "PATCH",
       url: `/cooks/${SLUG}/meal-settings/LUNCH`,
       headers: cook.headers,
-      payload: { cutoffHour: 23, cutoffMinute: 59 },
+      payload: OPEN_LUNCH_MEAL_SETTINGS,
     });
     const row = (await db.query.cookProfiles.findFirst({ where: eq(cookProfiles.slugHandle, SLUG) }))!;
     cookId = row.id;
@@ -113,7 +123,7 @@ describe("payment webhooks + confirm-return", () => {
         db,
         ev({ kind: "PAYMENT_CAPTURED", gatewayTxnId: o.gatewayTxnId!, paymentId: "pay_cap_1", amountPaise: lineTotalPaise(o) }),
       );
-      assert.equal((await reload(o.id)).status, "PAID");
+      assertPaidLike((await reload(o.id)).status);
       const audit = await db
         .select()
         .from(platformEventLedger)
@@ -156,7 +166,7 @@ describe("payment webhooks + confirm-return", () => {
       const o = await paidOrder();
       const r = (await handlePaymentWebhook(db, ev({ kind: "PAYMENT_FAILED", gatewayTxnId: o.gatewayTxnId! }))) as { matched: number };
       assert.equal(r.matched, 0);
-      assert.equal((await reload(o.id)).status, "PAID");
+      assertPaidLike((await reload(o.id)).status);
     });
 
     it("failed for an unknown link is audited and acked", async () => {
@@ -307,7 +317,7 @@ describe("payment webhooks + confirm-return", () => {
       const o = await paidOrder();
       const res = await confirm({ publicId: o.publicId });
       assert.equal(res.statusCode, 200);
-      assert.equal(res.json().status, "PAID");
+      assertPaidLike(res.json().status);
     });
 
     it("refuses a payment link that is not the one stored on the order", async () => {
@@ -347,7 +357,39 @@ describe("payment webhooks + confirm-return", () => {
         () => confirm({ publicId: o.publicId }),
       );
       assert.equal(right.statusCode, 200, right.body);
-      assert.equal((await reload(o.id)).status, "PAID");
+      assertPaidLike((await reload(o.id)).status);
+    });
+
+    it("marks paid for a UPI QR gatewayTxnId when status resolves paid", async () => {
+      const o = await placeOrder();
+      const qrId = `qr_${RUN}${o.id}`;
+      await db.update(orders).set({ gatewayTxnId: qrId }).where(eq(orders.id, o.id));
+      const res = await withLinkStatus(
+        MockPaymentProvider,
+        async () => ({ status: "paid", paymentId: "pay_qr", amountPaise: lineTotalPaise(o) }),
+        () => confirm({ publicId: o.publicId }),
+      );
+      assert.equal(res.statusCode, 200, res.body);
+      assertPaidLike((await reload(o.id)).status);
+    });
+
+    it("admin reconcile-payment pulls gateway status and marks paid", async () => {
+      const admin = await loginAdmin(app);
+      const o = await placeOrder();
+      const res = await withLinkStatus(
+        MockPaymentProvider,
+        async () => ({ status: "paid", paymentId: "pay_adm", amountPaise: lineTotalPaise(o) }),
+        () =>
+          app.inject({
+            method: "POST",
+            url: `/admin/orders/${o.publicId}/reconcile-payment`,
+            headers: admin.headers,
+            payload: {},
+          }),
+      );
+      assert.equal(res.statusCode, 200, res.body);
+      assert.equal(res.json().ok, true);
+      assertPaidLike((await reload(o.id)).status);
     });
 
     it("live gateway: a missing or mismatched amount is refused", async () => {

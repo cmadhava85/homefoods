@@ -24,7 +24,6 @@ export function FulfillmentChooser({
   const { t } = useLocale();
   const cookDeliveryOk = offers?.cookDelivery !== false;
   const pickupOk = Boolean(pickupAvailable || offers?.pickup);
-  const arrangeOk = Boolean(offers?.customerArrange);
 
   if (!showFulfillmentChooser(offers, pickupAvailable)) return null;
 
@@ -46,15 +45,6 @@ export function FulfillmentChooser({
           onClick={() => onChange("PICKUP")}
         >
           {t("cart.pickup")}
-        </button>
-      ) : null}
-      {arrangeOk ? (
-        <button
-          type="button"
-          className={value === "CUSTOMER_ARRANGE" ? "on" : ""}
-          onClick={() => onChange("CUSTOMER_ARRANGE")}
-        >
-          {t("cart.customerArrange")}
         </button>
       ) : null}
     </div>

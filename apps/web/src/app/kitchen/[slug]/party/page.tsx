@@ -54,8 +54,8 @@ export default function KitchenPartyPage() {
         const json = (await r.json()) as KitchenCatering;
         setData(json);
         setEventDate(json.earliestEventDate);
-        if (!json.fulfillment.cookDelivery) {
-          setMode(json.fulfillment.pickup ? "PICKUP" : "CUSTOMER_ARRANGE");
+        if (!json.fulfillment.cookDelivery && json.fulfillment.pickup) {
+          setMode("PICKUP");
         }
         const first = json.combos[0];
         if (first) {

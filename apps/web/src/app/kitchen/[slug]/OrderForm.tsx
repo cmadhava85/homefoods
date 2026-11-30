@@ -30,11 +30,14 @@ export function OrderForm({
   orderingOpen = true,
   lateOrdersEnabled = true,
   onAddToCart,
+  onOrderNow,
   confirmBeforeOrder,
   addressId,
   needsAddress = true,
   fulfillmentMode = "DELIVERY",
   payerMobile = null,
+  nextOpenLabel = null,
+  onGoNextOpen = null,
 }: {
   cookSlug: string;
   menuItemId: number;
@@ -47,6 +50,8 @@ export function OrderForm({
   lateOrdersEnabled?: boolean;
   /** When set and ordering is open, primary action adds to week cart instead of paying now. */
   onAddToCart?: (line: CartAddPayload) => void;
+  /** When set and ordering is open, "Order this day only" hands off to the page's confirm-before-pay. */
+  onOrderNow?: (line: CartAddPayload) => void;
   /** Soft gate when customer already has an order that day. */
   confirmBeforeOrder?: () => boolean;
   /** Selected saved address — required for delivery / late. */
@@ -54,6 +59,9 @@ export function OrderForm({
   needsAddress?: boolean;
   fulfillmentMode?: FulfillmentMode;
   payerMobile?: string | null;
+  /** Human label for the next open day (e.g. Tomorrow). */
+  nextOpenLabel?: string | null;
+  onGoNextOpen?: (() => void) | null;
 }) {
   const router = useRouter();
   const { user, ready } = useAuth();
@@ -94,6 +102,11 @@ export function OrderForm({
       return;
     }
     if (confirmBeforeOrder && !confirmBeforeOrder()) return;
+    if (orderingOpen && onOrderNow && pricePaise != null) {
+      setError(null);
+      onOrderNow({ menuItemId, itemName, itemNameTa, serviceDate, pricePaise, qty, spice });
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -165,6 +178,23 @@ export function OrderForm({
     );
   }
 
+  if (lateClosed) {
+    return (
+      <div className="order-actions order-actions-closed">
+        <p className="muted order-note">{t("order.lateClosed")}</p>
+        {nextOpenLabel && onGoNextOpen ? (
+          <button type="button" className="btn mustard" onClick={onGoNextOpen}>
+            {t("kitchen.orderNextCta", { date: nextOpenLabel })}
+          </button>
+        ) : (
+          <Link className="btn secondary" href="/discover">
+            {t("kitchen.browseOther")}
+          </Link>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className={`order-actions${open ? " is-open" : ""}`}>
       {canOrder ? (
@@ -218,6 +248,7 @@ export function OrderForm({
             </select>
           </label>
         </div>
+        <p className="muted order-spice-help">{t("order.spiceHelp")}</p>
         <div className="order-ctas">
           {useCart ? (
             <button className="btn mustard order-cta-primary" type="button" disabled={!ready} onClick={addToCart}>
@@ -244,11 +275,7 @@ export function OrderForm({
           ) : null}
         </div>
       </div>
-      {lateClosed ? (
-        <p className="muted order-note">{t("order.lateClosed")}</p>
-      ) : !orderingOpen ? (
-        <p className="muted order-note">{t("order.lateNote")}</p>
-      ) : null}
+      {!orderingOpen ? <p className="muted order-note">{t("order.lateNote")}</p> : null}
       {error ? <p className="err">{error}</p> : null}
     </div>
   );

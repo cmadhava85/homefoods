@@ -24,8 +24,7 @@ import {
   loginAdmin,
   loginCook,
   loginCustomer,
-  testMobile,
-} from "./testHelpers.js";
+  testMobile, OPEN_LUNCH_MEAL_SETTINGS } from "./testHelpers.js";
 
 process.env.LUNCH_CUTOFF_HOUR = "23";
 process.env.LUNCH_CUTOFF_MINUTE = "59";
@@ -72,7 +71,7 @@ describe("ops flows e2e (gaps)", () => {
       method: "PATCH",
       url: `/cooks/${SLUG}/meal-settings/LUNCH`,
       headers: cookHeaders,
-      payload: { cutoffHour: 23, cutoffMinute: 59 },
+      payload: OPEN_LUNCH_MEAL_SETTINGS,
     });
     assert.equal(cutoff.statusCode, 200, cutoff.body);
 
@@ -135,7 +134,7 @@ describe("ops flows e2e (gaps)", () => {
       method: "PATCH",
       url: `/cooks/${SLUG}/meal-settings/LUNCH`,
       headers: cookHeaders,
-      payload: { cutoffHour: 23, cutoffMinute: 59 },
+      payload: OPEN_LUNCH_MEAL_SETTINGS,
     });
     const menu = await app.inject({ method: "GET", url: `/kitchens/${SLUG}/menu` });
     assert.ok(menu.json().menus?.[0], "No menu — run npm run db:seed");
@@ -262,7 +261,7 @@ describe("ops flows e2e (gaps)", () => {
       method: "PATCH",
       url: `/cooks/${SLUG}/meal-settings/LUNCH`,
       headers: cookHeaders,
-      payload: { cutoffHour: 23, cutoffMinute: 59 },
+      payload: OPEN_LUNCH_MEAL_SETTINGS,
     });
 
     const cancelled = await app.inject({
@@ -292,7 +291,7 @@ describe("ops flows e2e (gaps)", () => {
       method: "PATCH",
       url: `/cooks/${SLUG}/meal-settings/LUNCH`,
       headers: cookHeaders,
-      payload: { cutoffHour: 23, cutoffMinute: 59 },
+      payload: OPEN_LUNCH_MEAL_SETTINGS,
     });
 
     const { mobile, addressId, headers } = await customerWithAddress(app, testMobile("73"));
@@ -337,7 +336,7 @@ describe("ops flows e2e (gaps)", () => {
         method: "PATCH",
         url: `/cooks/${SLUG}/meal-settings/LUNCH`,
         headers: cookHeaders,
-        payload: { cutoffHour: 23, cutoffMinute: 59 },
+        payload: OPEN_LUNCH_MEAL_SETTINGS,
       });
       assert.ok(true, `skip cancel-request path when status=${statusNow}`);
       return;
@@ -364,7 +363,7 @@ describe("ops flows e2e (gaps)", () => {
       method: "PATCH",
       url: `/cooks/${SLUG}/meal-settings/LUNCH`,
       headers: cookHeaders,
-      payload: { cutoffHour: 23, cutoffMinute: 59 },
+      payload: OPEN_LUNCH_MEAL_SETTINGS,
     });
   });
 
@@ -373,7 +372,7 @@ describe("ops flows e2e (gaps)", () => {
       method: "PATCH",
       url: `/cooks/${SLUG}/meal-settings/LUNCH`,
       headers: cookHeaders,
-      payload: { cutoffHour: 23, cutoffMinute: 59 },
+      payload: OPEN_LUNCH_MEAL_SETTINGS,
     });
     const flagOn = await app.inject({
       method: "PATCH",

@@ -27,6 +27,10 @@ export function needsCheckoutAddress(mode: string | null | undefined): boolean {
   return m === "DELIVERY" || m === "CUSTOMER_ARRANGE";
 }
 
+/**
+ * Customer cart never offers “I’ll arrange auto / porter” (MVP lunch pin).
+ * Cook desk may still store the flag for a later re-enable; ignore it here.
+ */
 export function resolveEffectiveFulfillment(
   selected: FulfillmentMode | string,
   offers: FulfillmentOffersView | null | undefined,
@@ -34,15 +38,12 @@ export function resolveEffectiveFulfillment(
 ): FulfillmentMode {
   const cookDeliveryOk = offers?.cookDelivery !== false;
   const pickupOk = Boolean(pickupAvailable || offers?.pickup);
-  const arrangeOk = Boolean(offers?.customerArrange);
   const want = normalizeFulfillmentMode(selected);
 
   if (want === "PICKUP" && pickupOk) return "PICKUP";
-  if (want === "CUSTOMER_ARRANGE" && arrangeOk) return "CUSTOMER_ARRANGE";
   if (want === "DELIVERY" && cookDeliveryOk) return "DELIVERY";
   if (cookDeliveryOk) return "DELIVERY";
   if (pickupOk) return "PICKUP";
-  if (arrangeOk) return "CUSTOMER_ARRANGE";
   return "DELIVERY";
 }
 
@@ -52,6 +53,5 @@ export function showFulfillmentChooser(
 ) {
   const cookDeliveryOk = offers?.cookDelivery !== false;
   const pickupOk = Boolean(pickupAvailable || offers?.pickup);
-  const arrangeOk = Boolean(offers?.customerArrange);
-  return [cookDeliveryOk, pickupOk, arrangeOk].filter(Boolean).length > 1;
+  return [cookDeliveryOk, pickupOk].filter(Boolean).length > 1;
 }

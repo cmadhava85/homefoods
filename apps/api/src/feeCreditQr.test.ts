@@ -9,7 +9,7 @@ import { and, eq } from "drizzle-orm";
 import { cookProfiles, createDb, closeDb, customerCredits, cutoffLocks, dailyMenus, outbox, payments, orders } from "@localmeals/db";
 import { convenienceFeePaise, GATEWAY_FEE_BPS, lineTotalPaise, serviceDateISO } from "@localmeals/domain";
 import { buildApp } from "./app.js";
-import { customerWithAddress, loginCook, testMobile } from "./testHelpers.js";
+import { customerWithAddress, loginCook, testMobile, OPEN_LUNCH_MEAL_SETTINGS } from "./testHelpers.js";
 import { setFeatureFlag } from "./services/featureFlags.js";
 import { markOrderPaid } from "./services/orders.js";
 import { addCredit, creditBalancePaise, lockCustomerCredit } from "./services/credits.js";
@@ -49,7 +49,7 @@ describe("convenience fee + wallet credit + pickup QR", () => {
       method: "PATCH",
       url: `/cooks/${SLUG}/meal-settings/LUNCH`,
       headers: cookHeaders,
-      payload: { cutoffHour: 23, cutoffMinute: 59 },
+      payload: OPEN_LUNCH_MEAL_SETTINGS,
     });
     cook = (await db.query.cookProfiles.findFirst({ where: eq(cookProfiles.slugHandle, SLUG) }))!;
     // Paid orders must stay PAID (cancellable) — clear any cut-off lock other suites left for today.
@@ -149,7 +149,7 @@ describe("convenience fee + wallet credit + pickup QR", () => {
       method: "PATCH",
       url: "/cooks/amma-priya/meal-settings/LUNCH",
       headers: (await loginCook(app, "amma-priya")).headers,
-      payload: { cutoffHour: 23, cutoffMinute: 59 },
+      payload: OPEN_LUNCH_MEAL_SETTINGS,
     });
     try {
       const [a, b] = await Promise.all([

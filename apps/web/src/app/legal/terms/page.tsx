@@ -10,17 +10,22 @@ export default function TermsPage() {
     <>
       <h1>Terms of service</h1>
       <p>
-        These terms govern your use of LocalMeals (the website and WhatsApp ordering service) operated by{" "}
-        {legal.entityName}, {legal.address} (&quot;LocalMeals&quot;, &quot;we&quot;). By placing an order you agree
-        to them.
+        These terms govern your use of LocalMeals (the website and WhatsApp ordering service) as a{" "}
+        <strong>customer</strong>, operated by {legal.entityName}, {legal.address} (&quot;LocalMeals&quot;,
+        &quot;we&quot;). By placing an order or creating an account you agree to them.
+      </p>
+      <p>
+        Independent kitchens (&quot;cooks&quot;) have a separate agreement:{" "}
+        <Link href="/legal/cook-terms">Cook terms</Link>.
       </p>
 
       <h2>1. What LocalMeals is</h2>
       <p>
-        LocalMeals is a marketplace. Independent home kitchens (&quot;cooks&quot;) list, prepare, pack and — unless a
-        delivery partner is shown — deliver meals. Each cook is the seller of the food and is responsible for its
-        preparation, hygiene, ingredients, allergen information and their FSSAI registration, which is shown on the
-        kitchen page. LocalMeals provides the ordering, payment collection, notifications and support.
+        LocalMeals is a <strong>marketplace</strong>. Each cook lists, prepares, packs and — unless pickup or
+        another fulfilment option is shown — delivers the meal. The cook is the <strong>seller of the food</strong>{" "}
+        and is responsible for preparation, hygiene, ingredients, allergen information and their FSSAI registration
+        (shown on the kitchen page when LIVE). LocalMeals provides ordering, payment collection, notifications and
+        customer support — we are not the kitchen that cooks your meal.
       </p>
 
       <h2>2. Accounts</h2>
@@ -37,17 +42,17 @@ export default function TermsPage() {
       <h2>3. Orders, cut-off and prices</h2>
       <ul>
         <li>
-          Each kitchen sets a cut-off time for each meal (Asia/Kolkata time). Orders close at cut-off; any later
-          request is at the cook&apos;s discretion.
+          Each kitchen sets a cut-off time for each meal (Asia/Kolkata). Orders close at cut-off; any later request is
+          at the cook&apos;s discretion (late-order rules may apply).
         </li>
         <li>
           An order is confirmed only after payment succeeds. Unpaid orders are released automatically after the
           payment window shown at checkout.
         </li>
         <li>
-          Prices are set by the cook and shown inclusive of applicable taxes. A platform fee per checkout may
-          apply; the current amount is shown before you pay. Week-plan discounts (up
-          to {WEEK_DISCOUNT_PERCENT_MAX}%) are set by each cook.
+          Food prices are set by the cook and shown before you pay. A <strong>platform fee once per checkout</strong>{" "}
+          (not once per day on a week cart) may apply — the amount is shown before you pay. Week-plan discounts (up to{" "}
+          {WEEK_DISCOUNT_PERCENT_MAX}%) are set by each cook when enabled.
         </li>
         <li>
           When enabled, a convenience fee covering payment processing (about {GATEWAY_FEE_BPS.LINK / 100}% for
@@ -59,6 +64,9 @@ export default function TermsPage() {
           cash value outside LocalMeals, and can be refunded to your bank on request via support.
         </li>
         <li>Quantities are limited by each kitchen&apos;s daily capacity.</li>
+        <li>
+          Delivery and pickup rules are in the <Link href="/legal/delivery">Delivery &amp; pickup policy</Link>.
+        </li>
       </ul>
 
       <h2>4. Payments</h2>
@@ -68,24 +76,35 @@ export default function TermsPage() {
         <Link href="/legal/refunds">Cancellation &amp; refund policy</Link>.
       </p>
 
-      <h2>5. Food safety and allergies</h2>
-      <p>
-        Home kitchens may handle common allergens (milk, nuts, gluten, sesame, etc.). If you have an allergy,
-        message the cook before ordering. Report any food-safety concern from My orders or to the grievance
-        officer — we may pause a kitchen while we investigate.
-      </p>
+      <h2>5. Food safety, allergies and complaints</h2>
+      <ul>
+        <li>
+          Home kitchens may handle common allergens (milk, nuts, gluten, sesame, etc.). If you have an allergy, check
+          the plate notes and message support before ordering when unsure.
+        </li>
+        <li>
+          Report wrong, missing, spoiled or unsafe food from <Link href="/orders">My orders</Link> (ideally within 24
+          hours of delivery, with a photo when possible) or via WhatsApp Help. We investigate and may refund fully or
+          partly, hold a kitchen&apos;s payout for that order, or pause the kitchen.
+        </li>
+        <li>
+          Ask LocalMeals for money fixes — do not demand cash refunds from the cook outside the app. Taste preference
+          (&quot;didn&apos;t like it&quot;) is handled case by case; hygiene and food-safety issues are treated more
+          seriously.
+        </li>
+      </ul>
 
       <h2>6. Reviews and conduct</h2>
       <p>
-        Reviews must be honest and about your own order. Do not post abusive, unlawful or personal information. We
-        may remove content or suspend accounts that misuse the service, place fraudulent orders or abuse cooks or
-        riders.
+        When reviews are enabled, they must be honest and about your own completed paid order. Do not post abusive,
+        unlawful or personal information. We may remove content or suspend accounts that misuse the service, place
+        fraudulent orders or abuse cooks or delivery partners.
       </p>
 
       <h2>7. Liability</h2>
       <p>
-        To the extent permitted by law, LocalMeals&apos; liability for any order is limited to the amount you paid
-        for that order. Nothing in these terms limits your rights under the Consumer Protection Act, 2019.
+        To the extent permitted by law, LocalMeals&apos; liability for any order is limited to the amount you paid for
+        that order. Nothing in these terms limits your rights under the Consumer Protection Act, 2019.
       </p>
 
       <h2>8. Disputes and governing law</h2>
@@ -95,7 +114,10 @@ export default function TermsPage() {
       </p>
 
       <h2>9. Changes</h2>
-      <p>We may update these terms; the effective date below changes when we do. Material changes are notified on WhatsApp.</p>
+      <p>
+        We may update these terms; the effective date below changes when we do. Material changes may be notified on
+        WhatsApp or on this page.
+      </p>
     </>
   );
 }

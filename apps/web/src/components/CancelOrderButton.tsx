@@ -1,10 +1,27 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useLocale } from "@/components/LocaleProvider";
 import { authFetch } from "@/lib/auth";
 import { flagOn, useFeatureFlags } from "@/lib/features";
+
+type CancelPreview = {
+  refundPaise: number;
+  discountRemovedPaise: number;
+  feeKeptPaise: number;
+  creditPartPaise: number;
+  remainingDays: number;
+};
+
+/** Refund amounts must be exact — keep paise when present (₹59.50, not ₹60). */
+function inr(paise: number) {
+  const r = paise / 100;
+  return r.toLocaleString("en-IN", {
+    minimumFractionDigits: paise % 100 ? 2 : 0,
+    maximumFractionDigits: 2,
+  });
+}
 
 export function CancelOrderButton({
   publicId,
@@ -15,6 +32,7 @@ export function CancelOrderButton({
   className,
   onDone,
   paid,
+  dayLabel,
 }: {
   publicId?: string;
   checkoutId?: string;
@@ -25,6 +43,8 @@ export function CancelOrderButton({
   onDone?: (result: { mode?: string }) => void;
   /** Already paid → an instant cancel refunds; let the customer pick credit or bank. */
   paid?: boolean;
+  /** One day inside a week plan: skip wording + refund preview (discount adjustment). */
+  dayLabel?: string;
 }) {
   const router = useRouter();
   const { t } = useLocale();
@@ -33,8 +53,26 @@ export function CancelOrderButton({
   const [err, setErr] = useState<string | null>(null);
   const [refundTo, setRefundTo] = useState<"SOURCE" | "CREDIT">("SOURCE");
   const flags = useFeatureFlags();
+  const [preview, setPreview] = useState<CancelPreview | null>(null);
+
+  // Exact refund before confirming — mirrors the server's week-discount / fee rebalance.
+  useEffect(() => {
+    if (!confirmOpen || !paid || !publicId || checkoutId) return;
+    let alive = true;
+    setPreview(null);
+    authFetch(`/orders/${publicId}/cancel-preview`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (alive && json) setPreview(json as CancelPreview);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [confirmOpen, paid, publicId, checkoutId]);
 
   const week = Boolean(checkoutId);
+  const skipDay = Boolean(dayLabel) && !week;
   const asRequest = Boolean(cancelRequestable) && !cancellable;
   if (!cancellable && !asRequest) return null;
   const offerRefundChoice = Boolean(paid) && !asRequest && flagOn(flags, "wallet_credit_enabled");
@@ -45,7 +83,9 @@ export function CancelOrderButton({
       : t("orders.confirmCancelWeek", { id: checkoutId ?? "" })
     : asRequest
       ? t("orders.confirmCancelRequest", { id: publicId ?? "" })
-      : t("orders.confirmCancel", { id: publicId ?? "" });
+      : skipDay
+        ? t("orders.confirmCancelDay", { date: dayLabel ?? "" })
+        : t("orders.confirmCancel", { id: publicId ?? "" });
 
   async function proceedCancel() {
     const target = checkoutId ?? publicId;
@@ -78,7 +118,24 @@ export function CancelOrderButton({
       : t("orders.cancelWeek")
     : asRequest
       ? t("orders.requestCancel")
-      : t("orders.cancelOne");
+      : skipDay
+        ? t("orders.cancelDay")
+        : t("orders.cancelOne");
+
+  const keepLabel = week
+    ? t("orders.keepPlan")
+    : skipDay
+      ? t("orders.keepDay")
+      : t("orders.keepOrder");
+
+  const confirmYesLabel = (() => {
+    if (busy) return skipDay ? t("orders.skipping") : t("orders.cancelling");
+    if (week && !asRequest) return t("orders.confirmCancelPlanYes");
+    if (skipDay && !asRequest) {
+      return paid ? t("orders.confirmSkipYes") : t("orders.confirmSkipUnpaid");
+    }
+    return t("orders.confirmCancelYes");
+  })();
 
   return (
     <span className={`order-action-slot${err ? " has-err" : ""}${confirmOpen ? " confirm-open" : ""}`}>
@@ -99,6 +156,35 @@ export function CancelOrderButton({
           <p id="cancel-confirm-title" className="cancel-confirm-copy">
             {confirmCopy}
           </p>
+          {paid && publicId && !checkoutId ? (
+            <div className="cancel-preview" aria-live="polite">
+              {!preview ? (
+                <p className="muted">{t("cancel.previewLoading")}</p>
+              ) : (
+                <>
+                  <p className="cancel-preview-amount">
+                    {t("cancel.previewRefund", { amount: inr(preview.refundPaise) })}
+                  </p>
+                  {preview.discountRemovedPaise > 0 ? (
+                    <p className="muted">
+                      {t("cancel.previewDiscount", {
+                        amount: inr(preview.discountRemovedPaise),
+                        n: preview.remainingDays,
+                      })}
+                    </p>
+                  ) : null}
+                  {preview.feeKeptPaise > 0 ? (
+                    <p className="muted">{t("cancel.previewFee", { amount: inr(preview.feeKeptPaise) })}</p>
+                  ) : null}
+                  {preview.creditPartPaise > 0 && refundTo === "SOURCE" ? (
+                    <p className="muted">
+                      {t("cancel.previewCreditPart", { amount: inr(preview.creditPartPaise) })}
+                    </p>
+                  ) : null}
+                </>
+              )}
+            </div>
+          ) : null}
           {offerRefundChoice ? (
             <fieldset className="cancel-refund-choice">
               <legend>{t("cancel.refundTitle")}</legend>
@@ -119,7 +205,7 @@ export function CancelOrderButton({
               disabled={busy}
               onClick={() => setConfirmOpen(false)}
             >
-              {t("orders.keepOrder")}
+              {keepLabel}
             </button>
             <button
               className="btn"
@@ -127,7 +213,7 @@ export function CancelOrderButton({
               disabled={busy}
               onClick={() => void proceedCancel()}
             >
-              {busy ? t("orders.cancelling") : t("orders.confirmCancelYes")}
+              {confirmYesLabel}
             </button>
           </div>
         </div>
