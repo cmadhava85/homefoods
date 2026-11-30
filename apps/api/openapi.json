@@ -6544,6 +6544,181 @@
         }
       }
     },
+    "/admin/orders/{publicId}/reconcile-payment": {
+      "post": {
+        "operationId": "adminReconcilePayment",
+        "summary": "Pull Payment Link / UPI QR status from Razorpay and mark paid if captured (missed webhook recovery)",
+        "tags": [
+          "Admin"
+        ],
+        "x-access": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "publicId",
+            "in": "path",
+            "required": true,
+            "description": "Order publicId (LM-…), checkoutId (CHK-…), traceId (trc_…) or gateway txn id",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false,
+                "description": "No body fields"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "pending": {
+                      "type": "boolean"
+                    },
+                    "status": {
+                      "type": "string",
+                      "maxLength": 40
+                    },
+                    "linkStatus": {
+                      "type": "string",
+                      "maxLength": 40,
+                      "nullable": true
+                    },
+                    "checkoutId": {
+                      "type": "string",
+                      "maxLength": 20,
+                      "nullable": true
+                    },
+                    "publicId": {
+                      "type": "string",
+                      "maxLength": 40
+                    },
+                    "error": {
+                      "type": "string",
+                      "maxLength": 200
+                    },
+                    "message": {
+                      "type": "string",
+                      "maxLength": 500
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Gateway confirm result"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (validation or business rule)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in / invalid credentials or signature",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Signed in but not allowed for this resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Order not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Amount mismatch / missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Verification unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/outbox/{id}/retry": {
       "post": {
         "operationId": "adminRetryOutbox",
@@ -20894,6 +21069,12 @@
                       "maximum": 1000000,
                       "description": "Count"
                     },
+                    "skipped": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 1000000,
+                      "description": "Count"
+                    },
                     "items": {
                       "type": "array",
                       "items": {
@@ -32289,6 +32470,12 @@
                         "PARTNER"
                       ]
                     },
+                    "cookContactMobile": {
+                      "type": "string",
+                      "maxLength": 20,
+                      "description": "Owner/staff: kitchen WhatsApp number",
+                      "nullable": true
+                    },
                     "pickup": {
                       "type": "object",
                       "properties": {
@@ -32463,6 +32650,164 @@
                   ],
                   "additionalProperties": false,
                   "description": "Order view — redacted (no mobiles / address) unless the caller owns or runs the order"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (validation or business rule)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in / invalid credentials or signature",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Signed in but not allowed for this resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/orders/{publicId}/address": {
+      "patch": {
+        "operationId": "changeOrderAddress",
+        "summary": "Change delivery address before cut-off (saved address only; rejects out-of-range / higher fee)",
+        "tags": [
+          "Orders"
+        ],
+        "x-access": "customer",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "publicId",
+            "in": "path",
+            "required": true,
+            "description": "Order public id, e.g. LM-72A1417C34",
+            "schema": {
+              "type": "string",
+              "minLength": 4,
+              "maxLength": 20,
+              "pattern": "^LM-[A-Za-z0-9]{1,17}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "addressId": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Saved address id from /me/addresses"
+                  }
+                },
+                "required": [
+                  "addressId"
+                ],
+                "additionalProperties": false,
+                "description": "Change delivery drop before cut-off"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "publicId": {
+                      "type": "string",
+                      "minLength": 4,
+                      "maxLength": 20,
+                      "pattern": "^LM-[A-Za-z0-9]{1,17}$",
+                      "description": "Order public id, e.g. LM-72A1417C34"
+                    },
+                    "deliveryTargetAddress": {
+                      "type": "string",
+                      "maxLength": 1000
+                    },
+                    "addressId": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483647,
+                      "description": "Numeric id",
+                      "nullable": true
+                    },
+                    "status": {
+                      "type": "string",
+                      "maxLength": 32
+                    }
+                  },
+                  "required": [
+                    "publicId",
+                    "deliveryTargetAddress",
+                    "addressId",
+                    "status"
+                  ],
+                  "additionalProperties": false
                 }
               }
             }

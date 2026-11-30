@@ -471,12 +471,12 @@ export const adminOperations = defineOperations([
       .object({
         ok: z.boolean(),
         pending: z.boolean().optional(),
-        status: z.string().optional(),
-        linkStatus: z.string().nullable().optional(),
-        checkoutId: z.string().nullable().optional(),
-        publicId: z.string().optional(),
-        error: z.string().optional(),
-        message: z.string().optional(),
+        status: Text(40).optional(),
+        linkStatus: Text(40).nullable().optional(),
+        checkoutId: Text(20).nullable().optional(),
+        publicId: Text(40).optional(),
+        error: Text(200).optional(),
+        message: Text(500).optional(),
       })
       .describe("Gateway confirm result"),
     errors: {

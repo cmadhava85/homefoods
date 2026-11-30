@@ -130,7 +130,7 @@ app.post("/admin/orders/:publicId/reconcile-payment", async (req, reply) => {
             : result.error === "amount_missing" || result.error === "amount_mismatch"
               ? 409
               : 400;
-      return reply.code(code).send({ error: result.message, ...result });
+      return reply.code(code).send({ ...result, error: result.message });
     }
     return result;
   } catch (e) {
