@@ -30,6 +30,10 @@ export const OpsRefundBody = z
     mode: z.enum(["FULL", "FOOD_ONLY"]),
     reason: Text(500),
     ticketId: Id.optional(),
+    liability: z
+      .enum(["COOK", "PLATFORM"])
+      .default("COOK")
+      .describe("PLATFORM only for DELIVERED orders (else 409); COOK otherwise"),
   })
   .describe("Refund an order line");
 export const PauseCookParams = z.object({ id: Uuid.describe("Cook id") });

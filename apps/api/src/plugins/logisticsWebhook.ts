@@ -4,9 +4,10 @@ import {
   normalizeLogisticsWebhookPayload,
   verifyLogisticsWebhookAuth,
 } from "@localmeals/adapters";
-import { bindTrace } from "@localmeals/observability";
+import { bindTrace, LogEvent } from "@localmeals/observability";
 import { sendCaughtError } from "../httpErrors.js";
 import { applyPartnerShipmentUpdate } from "../services/partnerLogistics.js";
+import { LogisticsWebhookBody } from "./logisticsWebhook.contract.js";
 
 /**
  * Partner logistics webhook (Shadowfax / Porter / HTTP gateway).
@@ -26,6 +27,19 @@ export async function logisticsWebhook(app: FastifyInstance, opts: { db: Db }) {
     });
     if (!auth.ok) {
       return reply.code(auth.status).send({ error: auth.error });
+    }
+
+    const shape = LogisticsWebhookBody.safeParse(req.body);
+    if (!shape.success) {
+      req.log.warn(
+        {
+          event: LogEvent.WEBHOOK_HANDLER_FAILED,
+          provider: "logistics",
+          reason: "body_shape",
+          issues: shape.error.issues.slice(0, 5),
+        },
+        "logistics webhook body shape unexpected — continuing after auth OK",
+      );
     }
 
     try {

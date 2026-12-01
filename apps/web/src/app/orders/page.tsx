@@ -8,11 +8,13 @@ import { RequireAuth } from "@/components/RequireAuth";
 import { ReviewForm } from "@/components/ReviewForm";
 import { useLocale } from "@/components/LocaleProvider";
 import { authFetch } from "@/lib/auth";
-import { loadFeatureFlags } from "@/lib/features";
+import { flagOn, loadFeatureFlags, useFeatureFlags } from "@/lib/features";
+import { planReviewHref, type RepeatPlan } from "@/components/GrowthPanels";
 import { isExternalPaymentUrl, payPageHref } from "@/lib/payments";
 import { customerStatusLabel, statusTone } from "@/lib/orderStatus";
 import { localizedDishName, type MsgKey } from "@localmeals/i18n";
 import { kitchenOrderHref } from "@/lib/kitchenHref";
+import { formatInrAmount } from "@/lib/money";
 import { kitchensBrowseHref } from "@/lib/soloKitchen";
 import { PartyOrdersList } from "@/components/PartyOrdersList";
 
@@ -32,7 +34,7 @@ type HistoryOrder = {
   totalPaise: number;
   serviceDate: string;
   mealType?: string;
-  deliveryTargetAddress: string;
+  deliveryTargetAddress: string | null;
   deliveryWindow?: string | null;
   kitchenName: string | null;
   cookSlug: string | null;
@@ -90,6 +92,14 @@ const CONCERN_STATUSES = new Set([
   "RETURNED_TO_KITCHEN",
   "LOGISTICS_EXCEPTION",
   "REFUNDED",
+]);
+
+/** Unpaid or uncertain payments: only a payment problem can be reported. */
+const PAYMENT_CONCERN_STATUSES = new Set([
+  "AWAITING_PAYMENT",
+  "CONFIRMING_PAYMENT",
+  "FAILED",
+  "CANCELLED",
 ]);
 
 const PAST_STATUSES = new Set([
@@ -164,6 +174,18 @@ function OrdersInner() {
     roleOnOrder: o.roleOnOrder,
   });
   const [orders, setOrders] = useState<HistoryOrder[]>([]);
+  const plansOn = flagOn(useFeatureFlags(), "repeat_plans_enabled");
+  const [plans, setPlans] = useState<RepeatPlan[]>([]);
+
+  useEffect(() => {
+    if (!plansOn) {
+      setPlans([]);
+      return;
+    }
+    authFetch("/me/repeat-plans")
+      .then(async (r) => (r.ok ? setPlans(((await r.json()).plans as RepeatPlan[]) ?? []) : undefined))
+      .catch(() => undefined);
+  }, [plansOn]);
   const [err, setErr] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -241,7 +263,7 @@ function OrdersInner() {
         body,
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Photo upload failed");
+      if (!res.ok) throw new Error(json.error ?? t("error.generic"));
       setConcernPhotoUrl(json.url);
       setConcernPhotoName(file.name);
     } catch (e) {
@@ -331,7 +353,7 @@ function OrdersInner() {
             onChange={(e) => setConcernCategory(e.target.value as ConcernCategory)}
             disabled={Boolean(busyId?.startsWith("concern-") || busyId?.startsWith("photo-"))}
           >
-            {CONCERN_CATEGORIES.map((c) => (
+            {(PAYMENT_CONCERN_STATUSES.has(o.status) ? (["PAYMENT"] as const) : CONCERN_CATEGORIES).map((c) => (
               <option key={c} value={c}>
                 {t(`orders.cat.${c}` as MsgKey)}
               </option>
@@ -343,7 +365,11 @@ function OrdersInner() {
           <textarea
             value={concernText}
             onChange={(e) => setConcernText(e.target.value)}
-            placeholder={t("orders.concernPlaceholder")}
+            placeholder={
+              concernCategory === "PAYMENT"
+                ? t("orders.concernPaymentPlaceholder")
+                : t("orders.concernPlaceholder")
+            }
             rows={3}
             disabled={Boolean(busyId?.startsWith("concern-"))}
           />
@@ -401,7 +427,9 @@ function OrdersInner() {
 
   function renderOrderRow(o: HistoryOrder, opts?: { nested?: boolean }) {
     const primaryPay = payButton(o);
-    const showConcern = CONCERN_STATUSES.has(o.status) && o.roleOnOrder !== "PAYER";
+    const paymentConcern = PAYMENT_CONCERN_STATUSES.has(o.status);
+    const showConcern =
+      (CONCERN_STATUSES.has(o.status) || paymentConcern) && o.roleOnOrder !== "PAYER";
     const showReorder = o.canReorder && o.cookSlug && !primaryPay;
     return (
       <article
@@ -452,7 +480,7 @@ function OrdersInner() {
             ) : null}
           </div>
           <div className="order-row-aside">
-            <div className="order-row-price">₹{(o.totalPaise / 100).toFixed(0)}</div>
+            <div className="order-row-price">₹{formatInrAmount(o.totalPaise)}</div>
             <span className={`chip tone-${statusTone(o.status)}`}>
               {customerStatusLabel(t, o.status, statusOpts(o))}
             </span>
@@ -550,14 +578,14 @@ function OrdersInner() {
                 type="button"
                 onClick={() => {
                   setConcernFor(concernFor === o.publicId ? null : o.publicId);
-                  setConcernCategory("QUALITY");
+                  setConcernCategory(paymentConcern ? "PAYMENT" : "QUALITY");
                   setConcernText("");
                   setConcernPhotoUrl(null);
                   setConcernPhotoName(null);
                   setErr(null);
                 }}
               >
-                {t("orders.concern")}
+                {paymentConcern ? t("orders.paymentConcern") : t("orders.concern")}
               </button>
             ) : null}
           </div>
@@ -580,6 +608,28 @@ function OrdersInner() {
       <header className="orders-hero">
         <h1>{t("orders.title")}</h1>
         <p className="muted">{t("orders.blurbShort")}</p>
+        {plans
+          .filter((p) => {
+            if (!p.cookSlug || p.nextDates.length === 0) return false;
+            // Weekly reminder: show until every planned day next week has an active order.
+            const ordered = new Set(
+              orders
+                .filter(
+                  (o) =>
+                    o.cookSlug === p.cookSlug &&
+                    o.mealType === p.mealType &&
+                    !["CANCELLED", "REFUNDED", "FAILED"].includes(o.status),
+                )
+                .map((o) => o.serviceDate),
+            );
+            return p.nextDates.some((d) => !ordered.has(d));
+          })
+          .map((p) => (
+            <p key={p.id} className="ok growth-plan-reminder">
+              {t("growth.planReminder", { kitchen: p.kitchenName ?? p.cookSlug ?? "" })}{" "}
+              <Link href={planReviewHref(p)}>{t("growth.planReview")}</Link>
+            </p>
+          ))}
         {leanWaPlatformOn ? (
           <div className="order-lean-wa">
             <p className="muted" style={{ marginBottom: "0.35rem" }}>
@@ -675,7 +725,7 @@ function OrdersInner() {
                   </p>
                   <p className="order-week-help muted">{t("orders.weekPlanHelp")}</p>
                 </div>
-                <div className="order-row-price">₹{(weekTotal / 100).toFixed(0)}</div>
+                <div className="order-row-price">₹{formatInrAmount(weekTotal)}</div>
               </div>
               <div className="order-row-actions order-week-actions">
                 {anyPay ? <div className="order-row-primary">{payButton(anyPay)}</div> : null}

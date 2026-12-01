@@ -1,3 +1,4 @@
+import { DomainError } from "@localmeals/domain";
 import { and, desc, eq, gte, isNull, lte, or } from "drizzle-orm";
 import { adCampaigns, type Db } from "@localmeals/db";
 import { isFeatureEnabled } from "@localmeals/domain";
@@ -134,12 +135,23 @@ export async function adminUpsertAdCampaign(
     actor?: string;
   },
 ) {
-  if (!/^\d{6}$/.test(input.pinCode)) throw new Error("pinCode must be 6 digits");
+  if (!/^\d{6}$/.test(input.pinCode)) throw DomainError.badRequest("pinCode must be 6 digits");
+  const title = input.title.trim();
+  if (title.length < 2 || title.length > 120) {
+    throw DomainError.badRequest("Campaign title must be 2–120 characters");
+  }
+  if (
+    (input.startsAt && !Number.isFinite(input.startsAt.getTime())) ||
+    (input.endsAt && !Number.isFinite(input.endsAt.getTime())) ||
+    (input.startsAt && input.endsAt && input.endsAt <= input.startsAt)
+  ) {
+    throw DomainError.badRequest("Campaign end time must be after its start time");
+  }
   if (input.type === "KITCHEN_BOOST" && !input.cookId) {
-    throw new Error("Kitchen boost needs a cookId");
+    throw DomainError.badRequest("Kitchen boost needs a cookId");
   }
   if (input.type === "EXTERNAL" && input.cookId) {
-    throw new Error("External ads cannot bind a cookId");
+    throw DomainError.badRequest("External ads cannot bind a cookId");
   }
 
   const patch = {
@@ -147,7 +159,7 @@ export async function adminUpsertAdCampaign(
     status: input.status,
     pinCode: input.pinCode,
     cookId: input.cookId ?? null,
-    title: input.title.trim().slice(0, 120),
+    title,
     body: input.body?.trim() || null,
     ctaUrl: input.ctaUrl?.trim() || null,
     imageUrl: input.imageUrl?.trim() || null,
@@ -211,7 +223,7 @@ export async function requestCookKitchenBoost(
   });
   if (!cook) throw new Error("Cook not found");
   if (cook.onboardingStatus !== "LIVE" || !cook.isActive) {
-    throw new Error("Only LIVE kitchens can request a boost");
+    throw DomainError.badRequest("Only LIVE kitchens can request a boost");
   }
 
   const days = Math.min(Math.max(input.days ?? 7, 1), 30);

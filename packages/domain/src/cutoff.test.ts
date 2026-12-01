@@ -2,6 +2,8 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   assertLateOrderTiming,
+  assertMealCutoff,
+  assertMealDeliveryWindow,
   assertValidCutoff,
   assertValidDeliveryWindow,
   cutoffConfigForCook,
@@ -15,14 +17,27 @@ import {
   appZoneDateTime,
   isBeforeCutoff,
   isLateOrderWindowOpen,
+  mealDeliveryBand,
   mealLabel,
   MEAL_PERIODS,
   resolveMealSchedule,
   serviceDateISO,
   dayOfWeekForServiceDate,
+  isValidServiceDate,
+  parseServiceDate,
 } from "./cutoff.js";
 
 describe("cutoff", () => {
+  it("rejects impossible calendar dates instead of normalizing them", () => {
+    assert.equal(isValidServiceDate("2028-02-29"), true);
+    for (const date of ["2027-02-29", "2027-02-30", "2026-04-31", "2026-13-01", "0000-01-01"]) {
+      assert.equal(isValidServiceDate(date), false, date);
+      assert.throws(() => parseServiceDate(date), /Invalid service date/);
+      assert.throws(() => dayOfWeekForServiceDate(date), /Invalid service date/);
+    }
+    assert.equal(parseServiceDate("0099-01-01").toISOString(), "0098-12-31T18:30:00.000Z");
+  });
+
   it("exposes all meal periods", () => {
     assert.deepEqual(MEAL_PERIODS, ["BREAKFAST", "LUNCH", "DINNER"]);
   });
@@ -372,5 +387,89 @@ describe("cutoff", () => {
     // 2024-01-01 was a Monday (1) in the civil calendar.
     assert.equal(dayOfWeekForServiceDate("2024-01-01"), 1);
     assert.equal(dayOfWeekForServiceDate("2024-01-07"), 0);
+  });
+});
+
+describe("meal delivery bands", () => {
+  it("exposes morning / midday / evening bands", () => {
+    assert.deepEqual(mealDeliveryBand("BREAKFAST"), {
+      startHour: 5,
+      startMinute: 0,
+      endHour: 10,
+      endMinute: 30,
+    });
+    assert.deepEqual(mealDeliveryBand("LUNCH"), {
+      startHour: 11,
+      startMinute: 0,
+      endHour: 15,
+      endMinute: 30,
+    });
+    assert.deepEqual(mealDeliveryBand("DINNER"), {
+      startHour: 17,
+      startMinute: 0,
+      endHour: 22,
+      endMinute: 30,
+    });
+  });
+
+  it("accepts default windows and rejects out-of-band breakfast afternoon", () => {
+    for (const meal of MEAL_PERIODS) {
+      assertMealDeliveryWindow(meal, defaultMealSchedule(meal).deliveryWindow);
+    }
+    assert.throws(
+      () =>
+        assertMealDeliveryWindow("BREAKFAST", {
+          startHour: 14,
+          startMinute: 0,
+          endHour: 15,
+          endMinute: 0,
+        }),
+      /BREAKFAST delivery must be within/,
+    );
+    assert.throws(
+      () =>
+        assertMealDeliveryWindow("LUNCH", {
+          startHour: 8,
+          startMinute: 0,
+          endHour: 9,
+          endMinute: 0,
+        }),
+      /LUNCH delivery must be within/,
+    );
+    assertMealDeliveryWindow("DINNER", {
+      startHour: 19,
+      startMinute: 0,
+      endHour: 20,
+      endMinute: 30,
+    });
+  });
+
+  it("rejects windows longer than 3 hours", () => {
+    assert.throws(
+      () =>
+        assertMealDeliveryWindow("LUNCH", {
+          startHour: 11,
+          startMinute: 0,
+          endHour: 15,
+          endMinute: 0,
+        }),
+      /3 hours or less/,
+    );
+  });
+
+  it("requires cut-off ≥ 30 minutes before delivery start", () => {
+    const lunchWindow = defaultMealSchedule("LUNCH").deliveryWindow;
+    assertMealCutoff("LUNCH", { hour: 8, minute: 0 }, lunchWindow);
+    assert.throws(
+      () => assertMealCutoff("LUNCH", { hour: 11, minute: 45 }, lunchWindow),
+      /30 minutes before delivery/,
+    );
+    // Same wall clock as delivery start → previous-day cutoff, still ≥ 30m lead.
+    assertMealCutoff("BREAKFAST", { hour: 7, minute: 0 }, {
+      startHour: 7,
+      startMinute: 30,
+      endHour: 8,
+      endMinute: 30,
+    });
   });
 });

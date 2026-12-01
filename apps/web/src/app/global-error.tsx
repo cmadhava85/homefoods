@@ -18,21 +18,21 @@ export default function GlobalError({
           minHeight: "100vh",
           margin: 0,
           padding: "1rem",
-          background: "#e4ece7",
-          color: "#0c1a14",
+          background: "#e8efe9",
+          color: "#102018",
         }}
       >
         <main style={{ maxWidth: 420, textAlign: "center" }}>
-          <h1 style={{ fontSize: "1.4rem" }}>LocalMeals is having trouble</h1>
+          <h1 style={{ fontSize: "1.4rem" }}>HomeSamayal is having trouble</h1>
           <p>Your order and payment are safe. Please try again in a minute.</p>
           <button
             type="button"
             onClick={reset}
             style={{
               padding: "0.6rem 1.2rem",
-              borderRadius: 999,
+              borderRadius: 12,
               border: "none",
-              background: "#0d5840",
+              background: "#0f5c42",
               color: "#fff",
               fontSize: "1rem",
               cursor: "pointer",

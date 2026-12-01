@@ -1,3 +1,17 @@
+import {
+  COOK_REPLY_MAX,
+  ITEM_NAME_MAX,
+  MAX_DELIVERY_WINDOW_MINUTES,
+  MENU_STOCK_MAX,
+  MENU_STOCK_UNLIMITED,
+  PLATE_PRICE_PAISE_MAX,
+  PLATE_PRICE_PAISE_MIN,
+  PLATE_PRICE_RUPEES_MAX,
+  PLATE_PRICE_RUPEES_MIN,
+  PORTION_NOTE_MAX,
+  REVIEW_COMMENT_MAX,
+  WEEK_DISCOUNT_PERCENT_MAX,
+} from "@localmeals/domain";
 import { z } from "zod";
 import { defineOperations } from "../openapi/registry.js";
 import {
@@ -27,21 +41,40 @@ const TAGS = ["Cook desk"];
 const Hour = z.number().int().min(0).max(23);
 const Minute = z.number().int().min(0).max(59);
 const DayOfWeek = z.number().int().min(0).max(6).describe("0=Sun … 6=Sat");
-const PriceRupees = z.number().positive().max(1_000_000).describe("Price in rupees (converted to paise)");
-const PricePaiseIn = z.number().int().positive().max(100_000_000).describe("Price in paise");
-const ItemName = z.string().min(1).max(100);
-const ItemNameTa = z.string().max(100).nullable().optional().describe("Tamil plate name");
+const PriceRupees = z
+  .number()
+  .min(PLATE_PRICE_RUPEES_MIN)
+  .max(PLATE_PRICE_RUPEES_MAX)
+  .describe("Price in rupees (converted to paise)");
+const PricePaiseIn = z
+  .number()
+  .int()
+  .min(PLATE_PRICE_PAISE_MIN)
+  .max(PLATE_PRICE_PAISE_MAX)
+  .describe("Price in paise");
+const ItemName = z.string().min(1).max(ITEM_NAME_MAX);
+const ItemNameTa = z.string().max(ITEM_NAME_MAX).nullable().optional().describe("Tamil plate name");
 const PortionNoteIn = z
   .string()
-  .max(120)
+  .max(PORTION_NOTE_MAX)
   .nullable()
   .optional()
   .describe("Plate contents / portion size, e.g. 500ml rice + poriyal");
 const ImageUrlIn = Url.nullable().optional().describe("Uploaded photo URL (/uploads/…)");
-/** Loose service date: YYYY-MM-DD, "" or null (weekly) — the service interprets it. */
-const ServiceDateIn = z.string().max(10).nullable().optional().describe("YYYY-MM-DD; null with dayOfWeek = weekly");
+/** YYYY-MM-DD, or null/"" for weekly templates (dayOfWeek). */
+const ServiceDateIn = z
+  .preprocess(
+    (v) => (v === "" ? null : v),
+    IsoDate.nullable().optional(),
+  )
+  .describe("YYYY-MM-DD; null with dayOfWeek = weekly");
 const Allergens = z.array(z.string().max(100)).max(50);
-const StockIn = z.number().int().min(-1).max(100_000).describe("Plates available (-1 = unlimited)");
+const StockIn = z
+  .number()
+  .int()
+  .min(MENU_STOCK_UNLIMITED)
+  .max(MENU_STOCK_MAX)
+  .describe("Plates available (-1 = unlimited)");
 const Landmark = z.string().max(300).nullable().optional().describe("Pickup area landmark (not a full address)");
 
 /** Meal period query/path value — case-insensitive; invalid values fall back to LUNCH in queries. */
@@ -71,13 +104,15 @@ export const UpcomingOrdersQuery = z.object({
 });
 export const MenuQuery = z.object({
   date: IsoDate.optional(),
-  view: z.string().max(10).optional().describe("day | week (default day)"),
+  view: z.enum(["day", "week"]).optional().describe("day | week (default day)"),
   meal: MealQuery,
 });
 export const MealQueryOnly = z.object({ meal: MealQuery });
 export const DateQuery = z.object({ date: IsoDate.optional() });
 
-export const ReviewReplyBody = z.object({ reply: z.string().min(1).max(500) });
+export const ReviewReplyBody = z.object({
+  reply: z.string().min(1).max(COOK_REPLY_MAX),
+});
 export const CookTicketBody = z
   .object({
     summary: z.string().min(10).max(2000),
@@ -100,12 +135,28 @@ export const MealSettingsPatchBody = z.object({
       endHour: Hour,
       endMinute: Minute.default(0),
     })
+    .refine((w) => {
+      const start = w.startHour * 60 + w.startMinute;
+      const end = w.endHour * 60 + w.endMinute;
+      return end > start && end - start <= MAX_DELIVERY_WINDOW_MINUTES;
+    }, {
+      message: `Delivery window must end after start and be ≤ ${MAX_DELIVERY_WINDOW_MINUTES / 60} hours`,
+    })
     .optional(),
 });
 export const WeekDiscountBody = z.object({
-  percent: z.number().int().min(0).max(15),
+  percent: z.number().int().min(0).max(WEEK_DISCOUNT_PERCENT_MAX),
   minDays: z.number().int().min(2).max(14).default(3),
 });
+export const CookIdentityBody = z
+  .object({
+    bio: Text(400).nullable().optional(),
+    cuisineTags: z.array(Text(40)).max(5).optional(),
+    photoUrl: Url.nullable().optional(),
+  })
+  .refine((b) => b.bio !== undefined || b.cuisineTags !== undefined || b.photoUrl !== undefined, {
+    message: "bio, cuisineTags, or photoUrl required",
+  });
 export const PickupBody = z
   .object({
     pickupEnabled: z.boolean().optional(),
@@ -153,17 +204,24 @@ export const MenuItemCreateBody = z
   .refine((b) => b.pricePaise != null || b.priceRupees != null, {
     message: "priceRupees or pricePaise required",
   });
-export const SavedPlateCreateBody = z.object({
-  itemName: ItemName.optional(),
-  itemNameTa: ItemNameTa,
-  priceRupees: PriceRupees.optional(),
-  pricePaise: PricePaiseIn.optional(),
-  isVeg: z.boolean().optional(),
-  portionNote: PortionNoteIn,
-  imageUrl: ImageUrlIn,
-  mealType: MealType.optional(),
-  fromMenuId: Id.optional().describe("Copy fields from this live menu row"),
-});
+export const SavedPlateCreateBody = z
+  .object({
+    itemName: ItemName.optional(),
+    itemNameTa: ItemNameTa,
+    priceRupees: PriceRupees.optional(),
+    pricePaise: PricePaiseIn.optional(),
+    isVeg: z.boolean().optional(),
+    portionNote: PortionNoteIn,
+    imageUrl: ImageUrlIn,
+    mealType: MealType.optional(),
+    fromMenuId: Id.optional().describe("Copy fields from this live menu row"),
+  })
+  .refine(
+    (b) =>
+      b.fromMenuId != null ||
+      (Boolean(b.itemName?.trim()) && (b.pricePaise != null || b.priceRupees != null)),
+    { message: "fromMenuId, or itemName with priceRupees/pricePaise, is required" },
+  );
 export const PostPlatesBody = z.object({
   serviceDate: ServiceDateIn,
   weekly: z.boolean().optional(),
@@ -183,24 +241,41 @@ export const MenuTemplateCreateBody = z.object({
         imageUrl: ImageUrlIn,
       }),
     )
-    .max(50)
+    .max(12)
     .optional()
-    .describe("Plates (the service allows at most 12)"),
+    .describe("Plates (max 12)"),
 });
-export const MenuItemPatchBody = z.object({
-  itemName: ItemName.optional(),
-  itemNameTa: ItemNameTa,
-  priceRupees: PriceRupees.optional(),
-  pricePaise: PricePaiseIn.optional(),
-  isVeg: z.boolean().optional(),
-  portionNote: PortionNoteIn,
-  allergens: Allergens.optional(),
-  totalStockAvailable: StockIn.optional(),
-  isAvailable: z.boolean().optional(),
-  imageUrl: ImageUrlIn,
-  dayOfWeek: DayOfWeek.nullable().optional(),
-  serviceDate: ServiceDateIn,
-});
+export const MenuItemPatchBody = z
+  .object({
+    itemName: ItemName.optional(),
+    itemNameTa: ItemNameTa,
+    priceRupees: PriceRupees.optional(),
+    pricePaise: PricePaiseIn.optional(),
+    isVeg: z.boolean().optional(),
+    portionNote: PortionNoteIn,
+    allergens: Allergens.optional(),
+    totalStockAvailable: StockIn.optional(),
+    isAvailable: z.boolean().optional(),
+    imageUrl: ImageUrlIn,
+    dayOfWeek: DayOfWeek.nullable().optional(),
+    serviceDate: ServiceDateIn,
+  })
+  .refine(
+    (b) =>
+      b.itemName !== undefined ||
+      b.itemNameTa !== undefined ||
+      b.priceRupees !== undefined ||
+      b.pricePaise !== undefined ||
+      b.isVeg !== undefined ||
+      b.portionNote !== undefined ||
+      b.allergens !== undefined ||
+      b.totalStockAvailable !== undefined ||
+      b.isAvailable !== undefined ||
+      b.imageUrl !== undefined ||
+      b.dayOfWeek !== undefined ||
+      b.serviceDate !== undefined,
+    { message: "At least one menu field required" },
+  );
 export const KitchenBatchBody = z.object({
   mealType: MealType.optional(),
   serviceDate: IsoDate.optional().describe("Default: today"),
@@ -236,7 +311,7 @@ const OrderRow = z
     spice: Spice,
     foodPaise: Paise,
     foodDiscountPaise: Paise,
-    weekDiscountPercent: z.number().int().min(0).max(100).nullable(),
+    weekDiscountPercent: z.number().int().min(0).max(WEEK_DISCOUNT_PERCENT_MAX).nullable(),
     deliveryPaise: Paise,
     platformFeePaise: Paise,
     commissionBps: z.number().int().min(0).max(10_000).describe("Commission snapshot (basis points of food)"),
@@ -343,8 +418,8 @@ const AdCampaign = z.object({
 const Review = z.object({
   id: Id,
   rating: z.number().int().min(1).max(5),
-  comment: Text(2000).nullable(),
-  cookReply: Text(2000).nullable(),
+  comment: Text(REVIEW_COMMENT_MAX).nullable(),
+  cookReply: Text(COOK_REPLY_MAX).nullable(),
   cookRepliedAt: Ts.nullable(),
   createdAt: Ts,
   customerLabel: Text(20).describe("Masked mobile (last 4 digits)"),
@@ -439,6 +514,7 @@ const ManifestResponse = z.object({
       foodPaise: Paise,
       deliveredPlates: Count,
       deliveredFoodPaise: Paise,
+      deliveredDeliveryPaise: Paise.describe("Self-delivery fees earned on delivered plates (paid in full, no commission)"),
       heldPlates: Count,
       commissionPaise: Paise.describe("Commission on today's plates (snapshot rates)"),
       pendingClawbackPaise: Paise,
@@ -635,8 +711,8 @@ export const cookOperations = defineOperations([
     params: SlugParams,
     body: WeekDiscountBody,
     response: z.object({
-      weekDiscountPercent: z.number().int().min(0).max(100),
-      weekDiscountMinDays: z.number().int().min(0).max(31),
+      weekDiscountPercent: z.number().int().min(0).max(WEEK_DISCOUNT_PERCENT_MAX),
+      weekDiscountMinDays: z.number().int().min(0).max(14),
       label: Label.nullable(),
     }),
   },
@@ -908,6 +984,60 @@ export const cookOperations = defineOperations([
     path: "/cooks/:slug/menu/photo",
     operationId: "uploadCookMenuPhoto",
     summary: "Upload a plate photo; returns its public URL",
+    tags: TAGS,
+    access: "cook",
+    params: SlugParams,
+    body: PhotoUploadBody,
+    bodyContentType: "multipart/form-data",
+    response: z.object({ url: Url }),
+  },
+  {
+    method: "get",
+    path: "/cooks/:slug/identity",
+    operationId: "getCookIdentity",
+    summary: "Cook portrait, bio and cuisine tags",
+    tags: TAGS,
+    access: "cook",
+    params: SlugParams,
+    response: z.object({
+      cook: z.object({
+        id: Uuid,
+        kitchenName: Text(100),
+        slugHandle: Slug,
+        photoUrl: Url.nullable(),
+        bio: Text(400).nullable(),
+        cuisineTags: z.array(Text(40)).max(5),
+      }),
+      photoUrl: Url.nullable(),
+      bio: Text(400).nullable(),
+      cuisineTags: z.array(Text(40)).max(5),
+    }),
+  },
+  {
+    method: "patch",
+    path: "/cooks/:slug/identity",
+    operationId: "updateCookIdentity",
+    summary: "Update kitchen story, cuisine tags and portrait URL",
+    tags: TAGS,
+    access: "cook",
+    params: SlugParams,
+    body: CookIdentityBody,
+    response: z.object({
+      cook: z.object({
+        id: Uuid,
+        kitchenName: Text(100),
+        slugHandle: Slug,
+        photoUrl: Url.nullable(),
+        bio: Text(400).nullable(),
+        cuisineTags: z.array(Text(40)).max(5),
+      }),
+    }),
+  },
+  {
+    method: "post",
+    path: "/cooks/:slug/identity/photo",
+    operationId: "uploadCookPortrait",
+    summary: "Upload a kitchen / cook portrait; returns its public URL",
     tags: TAGS,
     access: "cook",
     params: SlugParams,

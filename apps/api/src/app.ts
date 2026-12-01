@@ -16,6 +16,7 @@ import { customerRoutes } from "./plugins/customerRoutes.js";
 import { cookRoutes } from "./plugins/cookRoutes.js";
 import { adminRoutes } from "./plugins/adminRoutes.js";
 import { cateringRoutes } from "./plugins/cateringRoutes.js";
+import { growthRoutes } from "./plugins/growthRoutes.js";
 import { paymentRoutes } from "./plugins/paymentRoutes.js";
 import { internalRoutes } from "./plugins/internalRoutes.js";
 import { metaRoutes } from "./plugins/metaRoutes.js";
@@ -174,6 +175,7 @@ export function buildApp(db: Db = createDb(), opts: BuildAppOptions = {}): Fasti
   void app.register(internalRoutes, deps);
   void app.register(adminRoutes, deps);
   void app.register(cateringRoutes, deps);
+  void app.register(growthRoutes, deps);
   void app.register(whatsappWebhook, { db });
   void app.register(logisticsWebhook, { db });
 

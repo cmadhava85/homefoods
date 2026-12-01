@@ -37,6 +37,17 @@ describe("catering", () => {
     assert.equal(defaultFeatureFlags().catering_enabled, false);
   });
 
+  it("keeps MVP-1 essentials on and trend features off", () => {
+    const flags = defaultFeatureFlags();
+    assert.equal(flags.ordering_enabled, true);
+    assert.equal(flags.whatsapp_outbound_enabled, true);
+    assert.equal(flags.eod_settlement_enabled, true);
+    assert.equal(flags.wallet_credit_enabled, true);
+    assert.equal(flags.reviews_enabled, false);
+    assert.equal(flags.week_discount_enabled, false);
+    assert.equal(flags.partner_delivery_enabled, false);
+  });
+
   it("splits food 50/50 (advance rounds up) and charges the platform fee once on the advance", () => {
     const a = cateringAmounts({ pricePerPlatePaise: 18_050, plates: 21 });
     assert.equal(a.foodPaise, 379_050);

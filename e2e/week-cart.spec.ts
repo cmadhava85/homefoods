@@ -54,8 +54,8 @@ test.describe("week cart checkout", () => {
     await completeMockPay(page);
 
     await expect(page).toHaveURL(/\/order\/confirmed\//, { timeout: 25_000 });
-    await expect(
-      page.getByText(/Week order|Order confirmed|Checkout/i).first(),
-    ).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole("heading", { name: "Week plan" })).toBeVisible({
+      timeout: 15_000,
+    });
   });
 });

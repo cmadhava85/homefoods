@@ -1,3 +1,4 @@
+import { DomainError } from "@localmeals/domain";
 import fs from "node:fs";
 import path from "node:path";
 import type { Readable } from "node:stream";
@@ -15,7 +16,7 @@ const KIND_MIME: Record<ImageKind, string> = {
 function sanitizeUploadName(name: string): string {
   const base = path.basename(name);
   if (!/^(menu|concern|img)-[a-zA-Z0-9._-]+$/.test(base)) {
-    throw new Error("Invalid upload name");
+    throw DomainError.badRequest("Invalid upload name");
   }
   return base;
 }

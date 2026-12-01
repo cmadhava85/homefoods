@@ -8,6 +8,7 @@ import { LocaleProvider } from "@/components/LocaleProvider";
 import { SiteFooter } from "@/components/SiteFooter";
 import { SiteHeader } from "@/components/SiteHeader";
 import { LOCALE_COOKIE } from "@/lib/locale";
+import { BRAND_NAME } from "@/lib/brand";
 import { siteUrl } from "@/lib/site";
 
 /** Self-hosted (OFL) — avoids next/font/google CDN flakes in Docker/CI builds. */
@@ -43,21 +44,21 @@ const notoTamil = localFont({
   preload: false,
 });
 
-const description = "Home-cooked lunch from kitchens near you";
+const description = "Home-cooked lunch from neighbourhood kitchens near you";
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl()),
-  title: { default: "LocalMeals", template: "%s · LocalMeals" },
+  title: { default: BRAND_NAME, template: `%s · ${BRAND_NAME}` },
   description,
-  applicationName: "LocalMeals",
+  applicationName: BRAND_NAME,
   openGraph: {
     type: "website",
-    siteName: "LocalMeals",
-    title: "LocalMeals",
+    siteName: BRAND_NAME,
+    title: BRAND_NAME,
     description,
     locale: "en_IN",
   },
-  twitter: { card: "summary", title: "LocalMeals", description },
+  twitter: { card: "summary", title: BRAND_NAME, description },
 };
 
 export const viewport: Viewport = {
@@ -65,7 +66,7 @@ export const viewport: Viewport = {
   initialScale: 1,
   maximumScale: 5,
   viewportFit: "cover",
-  themeColor: "#0d5840",
+  themeColor: "#0f5c42",
 };
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {

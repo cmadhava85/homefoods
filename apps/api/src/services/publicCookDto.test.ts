@@ -38,6 +38,24 @@ describe("publicCookDto", () => {
     assert.equal(dto.kitchenName, "Amma Kitchen");
     assert.equal(dto.slugHandle, "amma");
     assert.equal(dto.pinCode, "600119");
+    assert.equal(dto.photoUrl, null);
+    assert.equal(dto.bio, null);
+    assert.deepEqual(dto.cuisineTags, []);
+  });
+
+  it("exposes trimmed identity fields and caps cuisine tags at 5", () => {
+    const dto = publicCookDto({
+      id: "cook-2",
+      kitchenName: "CSK",
+      slugHandle: "csk",
+      pinCode: "600119",
+      photoUrl: "  /uploads/cook-a.jpg  ",
+      bio: "  Home-style lunch  ",
+      cuisineTags: [" South Indian ", "", "Homestyle", "Millet", "Veg", "Tiffin", "Extra"],
+    });
+    assert.equal(dto.photoUrl, "/uploads/cook-a.jpg");
+    assert.equal(dto.bio, "Home-style lunch");
+    assert.deepEqual(dto.cuisineTags, ["South Indian", "Homestyle", "Millet", "Veg", "Tiffin"]);
   });
 });
 

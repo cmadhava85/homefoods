@@ -1,45 +1,108 @@
 "use client";
 
 import Link from "next/link";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { useLocale } from "@/components/LocaleProvider";
+import { BRAND_NAME } from "@/lib/brand";
 import { hideCookOnboard, kitchensBrowseHref } from "@/lib/soloKitchen";
 
-const HERO_IMG =
-  "https://images.unsplash.com/photo-1546833999-b9f581a1996d?auto=format&fit=crop&w=2000&q=80";
+const PIN_KEY = "lm_pin";
 
 export default function HomePage() {
   const { t } = useLocale();
+  const router = useRouter();
   const browse = kitchensBrowseHref();
   const showCookCta = !hideCookOnboard();
+  const [pinDraft, setPinDraft] = useState("");
+  const [pinErr, setPinErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(PIN_KEY);
+      if (saved && /^\d{6}$/.test(saved)) setPinDraft(saved);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  function findCooks() {
+    const pin = pinDraft.trim();
+    if (!/^\d{6}$/.test(pin)) {
+      setPinErr(t("home.pinInvalid"));
+      return;
+    }
+    setPinErr(null);
+    try {
+      localStorage.setItem(PIN_KEY, pin);
+    } catch {
+      /* ignore */
+    }
+    router.push(browse);
+  }
 
   return (
     <main className="home">
-      <section className="bleed hero" aria-label="LocalMeals">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          className="hero-media"
-          src={HERO_IMG}
-          alt="Home-cooked lunch of chapati, sabzi and dal on a steel thali"
-        />
-        <div className="hero-shade" />
-        <div className="hero-grain" aria-hidden />
+      <section className="bleed hero landing-hero" aria-label={BRAND_NAME}>
         <div className="hero-copy">
           <p className="hero-kicker">{t("home.kicker")}</p>
-          <h1 className="hero-brand">LocalMeals</h1>
-          <p className="hero-line">{t("home.tagline")}</p>
+          <h1 className="hero-brand">{t("home.tagline")}</h1>
           <p className="hero-sub">{t("home.sub")}</p>
-          <div className="hero-actions">
-            <Link className="btn mustard" href={`/login?role=customer&next=${encodeURIComponent(browse)}`}>
-              {t("home.orderLunch")}
-            </Link>
-            <Link className="btn ghost" href={browse}>
-              {t("home.browse")}
-            </Link>
+          <form
+            className="hero-pin"
+            onSubmit={(e) => {
+              e.preventDefault();
+              findCooks();
+            }}
+          >
+            <label className="hero-pin-field">
+              <span className="hero-pin-label">{t("home.pinLabel")}</span>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={20}
+                autoComplete="postal-code"
+                placeholder={t("home.pinPlaceholder")}
+                value={pinDraft}
+                onChange={(e) => {
+                  setPinDraft(e.target.value);
+                  if (pinErr) setPinErr(null);
+                }}
+                aria-invalid={pinErr ? true : undefined}
+                aria-describedby={pinErr ? "home-pin-err" : "home-pin-hint"}
+              />
+            </label>
+            <p id="home-pin-hint" className="hero-pin-hint">
+              {t("home.pinHint")}
+            </p>
+            {pinErr ? (
+              <p id="home-pin-err" className="hero-pin-err" role="alert">
+                {pinErr}
+              </p>
+            ) : null}
+            <div className="hero-actions">
+              <button className="btn mustard" type="submit">
+                {t("home.findCooks")}
+              </button>
+              <Link className="btn ghost" href={browse}>
+                {t("home.browse")}
+              </Link>
+            </div>
+          </form>
+        </div>
+        <div className="landing-hero-art" aria-hidden="true">
+          <div className="landing-art-kicker">{t("home.artKicker")}</div>
+          <div className="landing-plate">
+            <span className="landing-plate-rice" />
+            <span className="landing-plate-curry" />
+            <span className="landing-plate-side" />
+            <span className="landing-plate-leaf" />
           </div>
+          <p className="landing-art-caption">{t("home.artCaption")}</p>
         </div>
       </section>
 
-      <section className="home-promise" aria-label="How LocalMeals works">
+      <section className="home-promise" aria-label={`How ${BRAND_NAME} works`}>
         <h2 className="home-promise-title">{t("home.promiseTitle")}</h2>
         <p className="muted home-promise-lead">{t("home.promiseLead")}</p>
         <ol className="home-steps">

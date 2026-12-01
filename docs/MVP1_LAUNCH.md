@@ -44,6 +44,7 @@ Scheduler: meal cut-offs every 15m (`BREAKFAST`/`LUNCH`/`DINNER`) · `localmeals
    - Subscribe (recommended):
      - Pay: `payment_link.paid`, `payment_link.expired`, `payment_link.cancelled`, `payment.authorized`, `payment.captured`, `payment.failed`
      - Refunds: `refund.created`, `refund.processed`, `refund.failed`
+     - Chargebacks: `payment.dispute.created`, `payment.dispute.won`, `payment.dispute.lost`, `payment.dispute.closed` (holds cook payout; WhatsApps `ADMIN_MOBILES`)
      - Cook Route: `transfer.processed`, `transfer.failed`, `product.route.activated`, `product.route.under_review`, `product.route.needs_clarification`
      - Payouts / settle: `payout.processed`, `payout.updated`, `payout.failed`, `payout.reversed`, `settlement.processed`
 4. **Meta WABA** (see WhatsApp section below)

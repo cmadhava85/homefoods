@@ -1,3 +1,4 @@
+import { DomainError } from "@localmeals/domain";
 import { addDaysISO, lineFoodNetPaise, serviceDateISO } from "@localmeals/domain";
 
 /** Order statuses that count toward marketplace GMV (paid pipeline). */
@@ -24,7 +25,7 @@ export function resolveTurnoverRange(input: {
   if (input.period === "custom") {
     const from = input.from ?? addDaysISO(asOf, -29);
     const to = input.to ?? asOf;
-    if (from > to) throw new Error("from must be on or before to");
+    if (from > to) throw DomainError.badRequest("from must be on or before to");
     return { from, to, period: "custom", label: `${from} → ${to}` };
   }
   if (input.period === "week") {

@@ -3,6 +3,7 @@
  * Every string has a maxLength (+ pattern/enum where the shape is known), every number has
  * min/max, every array has maxItems — the 42Crunch data-validation rules (see openapi.test.ts).
  */
+import { isValidServiceDate, ORDER_QTY_MAX, ORDER_QTY_MIN } from "@localmeals/domain";
 import { z } from "zod";
 
 export const Slug = z
@@ -42,9 +43,10 @@ export const IsoDate = z
   .string()
   .length(10)
   .regex(/^\d{4}-\d{2}-\d{2}$/)
-  .describe("Calendar date YYYY-MM-DD (Asia/Kolkata service day)");
+  .refine(isValidServiceDate, "Enter a valid calendar date")
+  .describe("Valid calendar date YYYY-MM-DD (Asia/Kolkata service day)");
 export const IsoDateTime = z.string().max(40).describe("ISO-8601 timestamp");
-export const PinCode = z.string().length(6).regex(/^\d{6}$/).describe("Indian PIN code");
+export const PinCode = z.string().length(6).regex(/^\d{6}$/).describe("Indian area / postal code");
 export const MealType = z.enum(["BREAKFAST", "LUNCH", "DINNER"]).describe("Meal period");
 export const Spice = z.enum(["NORMAL", "LESS"]).describe("Spice preference");
 export const FulfillmentMode = z
@@ -74,7 +76,12 @@ export const OrderStatus = z
   .describe("Order lifecycle state");
 
 export const Paise = z.number().int().min(0).max(100_000_000).describe("Amount in paise (₹1 = 100)");
-export const Qty = z.number().int().min(1).max(50).describe("Plates");
+export const Qty = z
+  .number()
+  .int()
+  .min(ORDER_QTY_MIN)
+  .max(ORDER_QTY_MAX)
+  .describe(`Plates (${ORDER_QTY_MIN}–${ORDER_QTY_MAX})`);
 export const Id = z.number().int().min(1).max(2_147_483_647).describe("Numeric id");
 export const Count = z.number().int().min(0).max(1_000_000).describe("Count");
 export const Uuid = z.string().uuid().max(36).describe("UUID");
@@ -82,7 +89,9 @@ export const Text = (max = 200) => z.string().max(max);
 export const Url = z.string().max(2048).describe("URL");
 
 /** Path param helpers — path params arrive as strings. */
-export const IdParam = z.string().min(1).max(10).regex(/^\d+$/).describe("Numeric id");
+export const IdParam = z.string().min(1).max(10).regex(/^\d+$/)
+  .refine((value) => Number(value) >= 1 && Number(value) <= 2_147_483_647, "Invalid numeric id")
+  .describe("Numeric id (1–2147483647)");
 
 export const Ok = z.object({ ok: z.literal(true) }).describe("Operation succeeded");
 export const ErrorResponse = z

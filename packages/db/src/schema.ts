@@ -177,6 +177,12 @@ export const cookProfiles = pgTable("cook_profiles", {
   offerCustomerArrange: boolean("offer_customer_arrange").default(false).notNull(),
   /** Per-cook commission override in basis points (null = platform default). */
   commissionBps: integer("commission_bps"),
+  /** Public kitchen portrait (/uploads/cook-…). */
+  photoUrl: text("photo_url"),
+  /** Short cook / kitchen story shown on the kitchen page (max 400). */
+  bio: varchar("bio", { length: 400 }),
+  /** Cuisine tags e.g. South Indian, Millet — customer-facing. */
+  cuisineTags: text("cuisine_tags").array().notNull().default([]),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
@@ -287,7 +293,7 @@ export const settlements = pgTable(
     manualPaidAt: timestamp("manual_paid_at", { withTimezone: true }),
     manualUtr: varchar("manual_utr", { length: 80 }),
     manualNote: text("manual_note"),
-    /** Paid outside Route so far (UPI / bank). Open amount = netPaise − paidPaise. */
+    /** Paid so far (Route transfers + manual UPI / bank). Open amount = netPaise − paidPaise. */
     paidPaise: integer("paid_paise").default(0).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
@@ -334,6 +340,12 @@ export const orders = pgTable(
     status: orderStateEnum("status").default("DRAFT").notNull(),
     settlementHold: boolean("settlement_hold").default(false).notNull(),
     settlementId: integer("settlement_id").references(() => settlements.id),
+    /** Set on refund: COOK (payout lost / clawed back) or PLATFORM (cook keeps earned payout). */
+    refundLiability: varchar("refund_liability", { length: 16 }),
+    /** Cook payout (net of commission) still owed on a REFUNDED line; EOD settles it when > 0. */
+    cookPayoutPaise: integer("cook_payout_paise"),
+    /** Exact amount this line added to its settlement — ceiling for a later clawback. */
+    settledPayoutPaise: integer("settled_payout_paise"),
     /** DELIVERY (default) or PICKUP — landmark stored in deliveryTargetAddress for pickup. */
     fulfillmentMode: varchar("fulfillment_mode", { length: 16 }).default("DELIVERY").notNull(),
     /** Snapshot at dispatch: SELF (cook) or PARTNER (Shadowfax/etc.). */
@@ -383,6 +395,26 @@ export const payments = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [index("payments_order_idx").on(t.orderId)],
+);
+
+/** Razorpay chargebacks: holds unsettled cook payouts while a dispute is open. */
+export const paymentDisputes = pgTable(
+  "payment_disputes",
+  {
+    id: serial("id").primaryKey(),
+    gatewayDisputeId: varchar("gateway_dispute_id", { length: 100 }).notNull(),
+    paymentId: varchar("payment_id", { length: 100 }),
+    amountPaise: integer("amount_paise").default(0).notNull(),
+    status: varchar("status", { length: 32 }).notNull(),
+    reason: text("reason"),
+    orderIds: integer("order_ids").array().default([]).notNull(),
+    /** Lines this dispute put on settlement hold (released only these when the dispute is won). */
+    heldOrderIds: integer("held_order_ids").array().default([]).notNull(),
+    rawPayload: jsonb("raw_payload"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [uniqueIndex("payment_disputes_gateway_uidx").on(t.gatewayDisputeId)],
 );
 
 export const cookLedger = pgTable(
@@ -457,6 +489,126 @@ export const kitchenFollowers = pgTable(
   (t) => [
     uniqueIndex("kitchen_followers_cook_mobile_uidx").on(t.cookId, t.customerMobile),
     index("kitchen_followers_cook_idx").on(t.cookId),
+  ],
+);
+
+/** Saved kitchens for quick return (no WhatsApp consent — separate from Follow). */
+export const customerFavoriteKitchens = pgTable(
+  "customer_favorite_kitchens",
+  {
+    id: serial("id").primaryKey(),
+    cookId: uuid("cook_id")
+      .notNull()
+      .references(() => cookProfiles.id, { onDelete: "cascade" }),
+    customerMobile: varchar("customer_mobile", { length: 15 })
+      .notNull()
+      .references(() => users.mobileNumber, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex("customer_favorite_kitchens_cook_mobile_uidx").on(t.cookId, t.customerMobile),
+    index("customer_favorite_kitchens_mobile_idx").on(t.customerMobile),
+  ],
+);
+
+/** Saved dishes by kitchen + item name (menus rotate by day). */
+export const customerFavoriteDishes = pgTable(
+  "customer_favorite_dishes",
+  {
+    id: serial("id").primaryKey(),
+    cookId: uuid("cook_id")
+      .notNull()
+      .references(() => cookProfiles.id, { onDelete: "cascade" }),
+    customerMobile: varchar("customer_mobile", { length: 15 })
+      .notNull()
+      .references(() => users.mobileNumber, { onDelete: "cascade" }),
+    itemName: varchar("item_name", { length: 100 }).notNull(),
+    itemNameTa: varchar("item_name_ta", { length: 100 }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex("customer_favorite_dishes_cook_mobile_item_uidx").on(
+      t.cookId,
+      t.customerMobile,
+      t.itemName,
+    ),
+    index("customer_favorite_dishes_mobile_idx").on(t.customerMobile),
+  ],
+);
+
+/**
+ * Repeat plan (flag `repeat_plans_enabled`): weekdays the customer usually orders from a kitchen.
+ * Never charged automatically — each week the customer reviews the pre-filled cart and pays.
+ */
+export const repeatPlans = pgTable(
+  "repeat_plans",
+  {
+    id: serial("id").primaryKey(),
+    cookId: uuid("cook_id")
+      .notNull()
+      .references(() => cookProfiles.id, { onDelete: "cascade" }),
+    customerMobile: varchar("customer_mobile", { length: 15 })
+      .notNull()
+      .references(() => users.mobileNumber, { onDelete: "cascade" }),
+    mealType: mealPeriodEnum("meal_type").default("LUNCH").notNull(),
+    /** 0=Sun … 6=Sat. */
+    daysOfWeek: integer("days_of_week").array().notNull(),
+    qty: integer("qty").default(1).notNull(),
+    spice: spiceLevelEnum("spice").default("NORMAL").notNull(),
+    /** Reminders skip weeks before this date. */
+    pausedUntil: date("paused_until"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex("repeat_plans_cook_mobile_meal_uidx").on(t.cookId, t.customerMobile, t.mealType),
+    index("repeat_plans_mobile_idx").on(t.customerMobile),
+  ],
+);
+
+/** "Tell me when you deliver here" (flag `area_waitlist_enabled`). */
+export const areaWaitlist = pgTable(
+  "area_waitlist",
+  {
+    id: serial("id").primaryKey(),
+    pinCode: varchar("pin_code", { length: 6 }).notNull(),
+    customerMobile: varchar("customer_mobile", { length: 15 })
+      .notNull()
+      .references(() => users.mobileNumber, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex("area_waitlist_pin_mobile_uidx").on(t.pinCode, t.customerMobile),
+    index("area_waitlist_pin_idx").on(t.pinCode),
+  ],
+);
+
+/** One shareable referral code per customer (flag `referrals_enabled`). */
+export const referralCodes = pgTable("referral_codes", {
+  customerMobile: varchar("customer_mobile", { length: 15 })
+    .primaryKey()
+    .references(() => users.mobileNumber, { onDelete: "cascade" }),
+  code: varchar("code", { length: 16 }).notNull().unique(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+/** A new customer joined with a code; both get credit after the new customer's first delivery. */
+export const referrals = pgTable(
+  "referrals",
+  {
+    id: serial("id").primaryKey(),
+    referrerMobile: varchar("referrer_mobile", { length: 15 })
+      .notNull()
+      .references(() => users.mobileNumber, { onDelete: "cascade" }),
+    refereeMobile: varchar("referee_mobile", { length: 15 })
+      .notNull()
+      .references(() => users.mobileNumber, { onDelete: "cascade" }),
+    rewardedAt: timestamp("rewarded_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex("referrals_referee_uidx").on(t.refereeMobile),
+    index("referrals_referrer_idx").on(t.referrerMobile),
   ],
 );
 

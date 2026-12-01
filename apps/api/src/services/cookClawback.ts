@@ -36,8 +36,26 @@ export async function listPendingClawbacks(db: Db, cookId?: string) {
 }
 
 /**
+ * What to recover from the cook after a refund on an already-settled line:
+ * what that line paid them, minus what the refund still lets them keep (PLATFORM fault / delivery fee).
+ * Lines settled before per-line stamping fall back to the old food-only payout.
+ */
+export function clawbackAmountPaise(order: {
+  foodPaise: number;
+  qty: number;
+  foodDiscountPaise?: number | null;
+  commissionBps?: number | null;
+  settledPayoutPaise?: number | null;
+  cookPayoutPaise?: number | null;
+}): number {
+  const foodNet = foodNetPaise(order);
+  const settled = order.settledPayoutPaise ?? foodNet - commissionPaise(foodNet, order.commissionBps ?? 0);
+  return Math.max(0, settled - Math.max(0, order.cookPayoutPaise ?? 0));
+}
+
+/**
  * After customer refund on a plate already included in a cook settlement,
- * queue what the cook was paid for it (food net − commission) for deduction on the cook's next EOD with volume.
+ * queue the cook's share to recover for deduction on the cook's next EOD with volume.
  * Idempotent per order (one pending/applied clawback).
  */
 export async function enqueueCookClawback(
@@ -52,6 +70,8 @@ export async function enqueueCookClawback(
       qty: number;
       foodDiscountPaise?: number | null;
       commissionBps?: number | null;
+      settledPayoutPaise?: number | null;
+      cookPayoutPaise?: number | null;
     };
     reason: string;
     ticketId?: number;
@@ -62,8 +82,7 @@ export async function enqueueCookClawback(
     return { created: false, amountPaise: 0 };
   }
 
-  const foodNet = foodNetPaise(order);
-  const amountPaise = foodNet - commissionPaise(foodNet, order.commissionBps ?? 0);
+  const amountPaise = clawbackAmountPaise(order);
   if (amountPaise <= 0) {
     return { created: false, amountPaise: 0 };
   }
@@ -88,7 +107,7 @@ export async function enqueueCookClawback(
       entryType: CLAWBACK_PENDING,
       amountPaise,
       note: [
-        `Recover food after refund · ${order.publicId}`,
+        `Recover payout after refund · ${order.publicId}`,
         `prior settlement #${order.settlementId}`,
         input.ticketId ? `ticket #${input.ticketId}` : null,
         input.reason.slice(0, 120),

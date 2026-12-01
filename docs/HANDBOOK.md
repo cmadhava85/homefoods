@@ -130,7 +130,8 @@ Deep dive: [TECHNICAL_DESIGN.md](./TECHNICAL_DESIGN.md) · stack guide: [TECH_ST
 |------|--------|
 | Customer platform fee | Admin → Features → Pricing (seed ₹7 / ₹0 solo); once per checkout, not per day |
 | Cook commission | Admin → Features → Pricing (seed 5%, max 10%); per-cook override in Admin → Cooks; snapshotted per order, deducted at EOD |
-| Delivery fee | Platform keeps (with fee); food → cook at EOD |
+| Delivery fee | Self-delivered → cook (no commission); partner / pickup → platform. Food − commission → cook at EOD, only once DELIVERED |
+| Refunds | On DELIVERED orders admin picks fault (COOK default / PLATFORM); PLATFORM fault still pays the cook. Refunds before delivery pay the cook nothing (no fault choice). Customer cancel keeps the convenience fee |
 | LIVE kitchen | FSSAI + active + payout UPI/bank note (Route optional while RBI-blocked) |
 | Reviews | Platform-standard for LIVE; no cook opt-out |
 | PCI | No card PAN on LocalMeals — Razorpay Payment Links only ([SECURITY.md](./SECURITY.md)) |
@@ -218,22 +219,26 @@ Deploy checklist: [DEPLOY.md](./DEPLOY.md) · Terraform: [infra/terraform/README
 
 ## 8. Feature flags (Admin → Features)
 
+Defaults = **customer + cook essentials**. Admin turns the rest on by demand (see [PRODUCT_DECISIONS.md](./PRODUCT_DECISIONS.md)). Launch logistics = **cook self-delivery** (`partner_delivery_enabled` **off**).
+
 | Key | Meaning (default) |
 |-----|-------------------|
 | `ordering_enabled` | Master switch for new orders (**on**) |
 | `late_orders_enabled` | Late requests (**on**) |
-| `child_pays_enabled` | Family pay (**off** for solo launch) |
-| `week_discount_enabled` | Week % (**on**) |
-| `reviews_enabled` | Reviews (**on**) |
+| `child_pays_enabled` | Family pay (**off**) |
+| `week_discount_enabled` | Week % (**off** — MVP-2) |
+| `reviews_enabled` | Reviews (**off** — MVP-2) |
 | `whatsapp_outbound_enabled` | Worker WA send (**on**) |
 | `kitchen_follow_enabled` | Follow alerts (**on**) |
 | `eod_settlement_enabled` | EOD job (**on**) |
-| `pickup_enabled` | Kitchen pickup (**off** until ready) |
-| `partner_delivery_enabled` | Partner rider logistics (**off**) |
+| `pickup_enabled` | Kitchen pickup (**off**) |
+| `partner_delivery_enabled` | Partner rider logistics (**off** — cooks deliver themselves) |
 | `lean_wa_status_enabled` | Opt-in Cooking/Ready WA pings (**off**) |
 | `delivery_distance_limits_enabled` | 3 / 5 km cook-delivery bands (**off**) |
 | `self_delivery_fee_enabled` | Charge cook flat self-delivery fee (**off**) |
 | `ads_enabled` | Sponsored Discover + cook boosts (**off**) |
+| `wallet_credit_enabled` | Refund credit at checkout (**on**) |
+| `upi_qr_pickup_enabled` | UPI QR for pickup pays (**on**) |
 
 Incident response: flip flags off in Admin before code rollback when possible ([RUNBOOK.md](./RUNBOOK.md)).
 

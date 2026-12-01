@@ -10,6 +10,7 @@ type CancelPreview = {
   refundPaise: number;
   discountRemovedPaise: number;
   feeKeptPaise: number;
+  convenienceFeeKeptPaise?: number;
   creditPartPaise: number;
   remainingDays: number;
 };
@@ -101,7 +102,7 @@ export function CancelOrderButton({
         body: JSON.stringify(offerRefundChoice ? { refundTo } : {}),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Cancel failed");
+      if (!res.ok) throw new Error(json.error ?? t("error.generic"));
       setConfirmOpen(false);
       if (onDone) onDone({ mode: json.mode });
       else router.refresh();
@@ -175,6 +176,11 @@ export function CancelOrderButton({
                   ) : null}
                   {preview.feeKeptPaise > 0 ? (
                     <p className="muted">{t("cancel.previewFee", { amount: inr(preview.feeKeptPaise) })}</p>
+                  ) : null}
+                  {(preview.convenienceFeeKeptPaise ?? 0) > 0 ? (
+                    <p className="muted">
+                      {t("cancel.previewConvenience", { amount: inr(preview.convenienceFeeKeptPaise ?? 0) })}
+                    </p>
                   ) : null}
                   {preview.creditPartPaise > 0 && refundTo === "SOURCE" ? (
                     <p className="muted">

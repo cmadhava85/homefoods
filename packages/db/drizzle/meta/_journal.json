@@ -267,6 +267,27 @@
       "when": 1732539600000,
       "tag": "0037_settlement_paid_paise",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1732543200000,
+      "tag": "0038_cook_identity_favorites",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1732546800000,
+      "tag": "0039_p2_growth",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1732550400000,
+      "tag": "0040_payment_integrity",
+      "breakpoints": true
     }
   ]
 }

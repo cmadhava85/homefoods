@@ -109,15 +109,24 @@ describe("cook enrollment", () => {
       .set({ fssaiNumber: "12345678901234", onboardingStatus: "DOCS_SUBMITTED" })
       .where(eq(cookProfiles.id, cookId));
 
-    const res = await app.inject({
+    const unchecked = await app.inject({
       method: "POST",
       url: `/admin/cooks/${cookId}/approve`,
       headers,
       payload: {},
     });
+    assert.equal(unchecked.statusCode, 400, unchecked.body);
+
+    const res = await app.inject({
+      method: "POST",
+      url: `/admin/cooks/${cookId}/approve`,
+      headers,
+      payload: { fssaiChecked: true },
+    });
     assert.equal(res.statusCode, 200, res.body);
     assert.equal(res.json().onboardingStatus, "LIVE");
     assert.equal(res.json().isActive, true);
+    assert.ok(res.json().fssaiVerifiedAt);
   });
 
   it("duplicate mobile is rejected", async () => {

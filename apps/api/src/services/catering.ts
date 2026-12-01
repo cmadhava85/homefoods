@@ -873,7 +873,7 @@ async function refundCateringPayments(
   let remaining = opts.maxPaise ?? paid.reduce((s, p) => s + p.amountPaise, 0);
   let refunded = 0;
   let manualDue = 0;
-  const pay = getPaymentProvider();
+  let failed = 0;
 
   for (const p of paid) {
     if (remaining <= 0) break;
@@ -900,29 +900,9 @@ async function refundCateringPayments(
       remaining -= amount;
       continue;
     }
-    try {
-      const paymentId =
-        p.paymentId ?? (p.gatewayTxnId ? await pay.resolvePaymentId(p.gatewayTxnId) : null);
-      if (!paymentId) throw new Error("No gateway payment id to refund");
-      const r = await pay.refundPayment({
-        paymentId,
-        amountPaise: amount,
-        receipt: `${booking.publicId}-R${p.id}`.slice(0, 40),
-        notes: { orderPublicId: booking.publicId, kind: "CATERING", reason: opts.reason },
-      });
-      await db
-        .update(cateringPayments)
-        .set({ status: "REFUNDED", gatewayTxnId: r.refundId, paymentId, paidAt: new Date() })
-        .where(eq(cateringPayments.id, claim.id));
-      refunded += amount;
-      remaining -= amount;
-    } catch (err) {
-      log.error({ err, event: "catering.refund_failed", publicId: booking.publicId }, "catering refund failed");
-      await db
-        .update(cateringPayments)
-        .set({ status: "REFUND_FAILED", rawPayload: { reason: opts.reason, error: String(err) } })
-        .where(eq(cateringPayments.id, claim.id));
-    }
+    if (await sendCateringRefund(db, booking, p, claim.id, amount, opts.reason)) refunded += amount;
+    else failed += amount;
+    remaining -= amount;
   }
 
   if (refunded + manualDue > 0) {
@@ -934,7 +914,112 @@ async function refundCateringPayments(
       })
       .where(eq(cateringBookings.id, booking.id));
   }
-  return { refundedPaise: refunded, manualRefundDuePaise: manualDue };
+  if (failed > 0) {
+    await enqueueOutbox(db, "PaymentOpsAlert", {
+      reason: "catering_refund_failed",
+      bookingPublicId: booking.publicId,
+      failedPaise: failed,
+    });
+  }
+  return { refundedPaise: refunded, manualRefundDuePaise: manualDue, refundFailedPaise: failed };
+}
+
+/** Gateway refund for one claimed REFUND row. REFUND_FAILED rows stay retryable via adminRetryCateringRefunds. */
+async function sendCateringRefund(
+  db: Db,
+  booking: Booking,
+  source: Payment,
+  claimId: number,
+  amount: number,
+  reason: string,
+): Promise<boolean> {
+  const pay = getPaymentProvider();
+  try {
+    const paymentId =
+      source.paymentId ?? (source.gatewayTxnId ? await pay.resolvePaymentId(source.gatewayTxnId) : null);
+    if (!paymentId) throw new Error("No gateway payment id to refund");
+    const r = await pay.refundPayment({
+      paymentId,
+      amountPaise: amount,
+      receipt: `${booking.publicId}-R${source.id}`.slice(0, 40),
+      notes: { orderPublicId: booking.publicId, kind: "CATERING", reason },
+    });
+    await db
+      .update(cateringPayments)
+      .set({ status: "REFUNDED", gatewayTxnId: r.refundId, paymentId, paidAt: new Date() })
+      .where(eq(cateringPayments.id, claimId));
+    return true;
+  } catch (err) {
+    const message = String(err instanceof Error ? err.message : err);
+    // Gateway already refunded this receipt (earlier attempt timed out after succeeding).
+    if (/already been fully refunded|already refunded/i.test(message)) {
+      await db
+        .update(cateringPayments)
+        .set({ status: "REFUNDED", paidAt: new Date() })
+        .where(eq(cateringPayments.id, claimId));
+      return true;
+    }
+    log.error({ err, event: "catering.refund_failed", publicId: booking.publicId }, "catering refund failed");
+    await db
+      .update(cateringPayments)
+      .set({ status: "REFUND_FAILED", rawPayload: { reason, error: message, sourcePaymentId: source.id } })
+      .where(eq(cateringPayments.id, claimId));
+    return false;
+  }
+}
+
+/**
+ * Admin: retry gateway refunds that failed for a booking. The refund amount was already decided —
+ * only the gateway call is repeated, so this can never refund more than the original claim.
+ */
+export async function adminRetryCateringRefunds(db: Db, input: { publicId: string; actor?: string }) {
+  const booking = await db.query.cateringBookings.findFirst({
+    where: (t, { eq: e }) => e(t.publicId, input.publicId),
+  });
+  if (!booking) throw DomainError.notFound("Booking not found");
+  const all = await paymentsFor(db, booking.id);
+  const failedClaims = all.filter((p) => p.phase === "REFUND" && p.status === "REFUND_FAILED");
+  if (!failedClaims.length) throw DomainError.conflict("No failed refunds to retry on this booking");
+
+  let refunded = 0;
+  let stillFailed = 0;
+  for (const claim of failedClaims) {
+    const sourceId = Number(String(claim.idempotencyKey).split("|")[1]);
+    const source = all.find((p) => p.id === sourceId);
+    // Re-claim atomically so two admins clicking retry can't both call the gateway.
+    const [reclaimed] = await db
+      .update(cateringPayments)
+      .set({ status: "PENDING" })
+      .where(and(eq(cateringPayments.id, claim.id), eq(cateringPayments.status, "REFUND_FAILED")))
+      .returning();
+    if (!reclaimed || !source) {
+      if (reclaimed) {
+        await db.update(cateringPayments).set({ status: "REFUND_FAILED" }).where(eq(cateringPayments.id, claim.id));
+        stillFailed += claim.amountPaise;
+      }
+      continue;
+    }
+    if (await sendCateringRefund(db, booking, source, claim.id, claim.amountPaise, "admin_retry")) {
+      refunded += claim.amountPaise;
+    } else {
+      stillFailed += claim.amountPaise;
+    }
+  }
+  if (refunded > 0) {
+    await db
+      .update(cateringBookings)
+      .set({ refundedPaise: sql`${cateringBookings.refundedPaise} + ${refunded}`, updatedAt: new Date() })
+      .where(eq(cateringBookings.id, booking.id));
+  }
+  await db.insert(adminActionLog).values({
+    actor: input.actor ?? "admin",
+    action: "CATERING_REFUND_RETRY",
+    entityType: "catering_booking",
+    entityId: booking.publicId,
+    reason: null,
+    payload: { refundedPaise: refunded, refundFailedPaise: stillFailed },
+  });
+  return { refundedPaise: refunded, refundFailedPaise: stillFailed };
 }
 
 /* ───────────────────────────── Cancel ───────────────────────────── */
@@ -1046,6 +1131,10 @@ export async function adminRecordCateringPayment(
   publicId: string,
   input: { reference: string; actor?: string },
 ) {
+  const reference = input.reference.trim();
+  if (reference.length < 3 || reference.length > 120) {
+    throw DomainError.badRequest("Enter a payment reference (3–120 characters)");
+  }
   const b = await db.query.cateringBookings.findFirst({ where: (t, { eq: e }) => e(t.publicId, publicId) });
   if (!b) throw DomainError.notFound("Booking not found");
   const phase = cateringDuePhase(b.status as CateringStatus);
@@ -1066,14 +1155,14 @@ export async function adminRecordCateringPayment(
     .onConflictDoNothing();
   await markCateringPaymentCaptured(db, {
     gatewayTxnId,
-    raw: { source: "admin_manual", reference: input.reference, actor: input.actor ?? "admin" },
+    raw: { source: "admin_manual", reference, actor: input.actor ?? "admin" },
   });
   await db.insert(adminActionLog).values({
     actor: input.actor ?? "admin",
     action: "CATERING_MANUAL_PAYMENT",
     entityType: "catering_booking",
     entityId: publicId,
-    reason: input.reference,
+    reason: reference,
     payload: { phase },
   });
   const fresh = await db.query.cateringBookings.findFirst({ where: (t, { eq: e }) => e(t.id, b.id) });
@@ -1086,9 +1175,13 @@ export async function adminMarkCateringCookPaid(
   publicId: string,
   input: { utr: string; actor?: string },
 ) {
+  const utr = input.utr.trim();
+  if (utr.length < 4 || utr.length > 80) {
+    throw DomainError.badRequest("Enter UTR / UPI reference (4–80 characters)");
+  }
   const [row] = await db
     .update(cateringBookings)
-    .set({ cookPaidAt: new Date(), cookPaidUtr: input.utr.trim().slice(0, 80), updatedAt: new Date() })
+    .set({ cookPaidAt: new Date(), cookPaidUtr: utr, updatedAt: new Date() })
     .where(and(eq(cateringBookings.publicId, publicId), eq(cateringBookings.status, "COMPLETED")))
     .returning();
   if (!row) throw DomainError.conflict("Only completed bookings can be marked as paid to the cook");
@@ -1097,7 +1190,7 @@ export async function adminMarkCateringCookPaid(
     action: "CATERING_COOK_PAID",
     entityType: "catering_booking",
     entityId: publicId,
-    reason: input.utr,
+    reason: utr,
     payload: {
       foodPaise: row.foodPaise,
       commissionBps: row.commissionBps,

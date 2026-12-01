@@ -37,7 +37,8 @@ const TRANSITIONS: Record<OrderState, OrderState[]> = {
   ASSIGNING_RIDER: ["DISPATCHED", "LOGISTICS_EXCEPTION", "REFUNDED"],
   DISPATCHED: ["DELIVERED", "DELAYED", "RETURNED_TO_KITCHEN", "LOGISTICS_EXCEPTION", "REFUNDED"],
   DELAYED: ["DELIVERED", "RETURNED_TO_KITCHEN", "LOGISTICS_EXCEPTION", "REFUNDED"],
-  DELIVERED: [],
+  /** Admin-only post-delivery refund (quality complaint); settled cook payout is clawed back. */
+  DELIVERED: ["REFUNDED"],
   RETURNED_TO_KITCHEN: ["REFUNDED", "DISPATCHED"],
   LOGISTICS_EXCEPTION: ["REFUNDED", "DELIVERED"],
   CANCELLED: [],
@@ -57,5 +58,6 @@ export function assertTransition(from: OrderState, to: OrderState): void {
 }
 
 export function isTerminal(state: OrderState): boolean {
-  return TRANSITIONS[state].length === 0;
+  // DELIVERED is done for the order lifecycle; its REFUNDED edge is an admin money correction.
+  return state === "DELIVERED" || TRANSITIONS[state].length === 0;
 }

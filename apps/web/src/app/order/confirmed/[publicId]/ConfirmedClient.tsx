@@ -16,6 +16,7 @@ import {
   statusTone,
 } from "@/lib/orderStatus";
 import { kitchenOrderHref } from "@/lib/kitchenHref";
+import { formatInrAmount } from "@/lib/money";
 import { isSoloKitchenMode } from "@/lib/soloKitchen";
 import { localizedDishName, type MsgKey } from "@localmeals/i18n";
 
@@ -30,6 +31,7 @@ export type ConfirmedOrderView = {
   weekDiscountPercent?: number | null;
   deliveryPaise: number;
   platformFeePaise: number;
+  convenienceFeePaise?: number | null;
   gatewayTxnId: string | null;
   /** Owner/staff only — omitted on public (capability-link) views. */
   deliveryTargetAddress?: string | null;
@@ -120,13 +122,6 @@ function lineTotal(o: {
   return lineTotalPaise(o);
 }
 
-function inr(paise: number) {
-  return (paise / 100).toLocaleString("en-IN", {
-    minimumFractionDigits: paise % 100 ? 2 : 0,
-    maximumFractionDigits: 2,
-  });
-}
-
 function StarDisplay({ rating, label }: { rating: number; label: string }) {
   return (
     <div className="confirm-stars" role="img" aria-label={`${label}: ${rating} of 5`}>
@@ -179,7 +174,7 @@ function OrderProgress({
             {refund && refund.toCreditPaise > 0 && refund.toSourcePaise === 0 ? (
               <>
                 <strong className="confirm-refund-title">
-                  {t("status.blurb.refundedCreditTitle", { amount: inr(refund.toCreditPaise) })}
+                  {t("status.blurb.refundedCreditTitle", { amount: formatInrAmount(refund.toCreditPaise) })}
                 </strong>
                 <p className="confirm-refund-body">{t("status.blurb.refundedCredit")}</p>
               </>
@@ -188,8 +183,8 @@ function OrderProgress({
                 <strong className="confirm-refund-title">{t("status.blurb.refundedTitle")}</strong>
                 <p className="confirm-refund-body">
                   {t("status.blurb.refundedSplit", {
-                    credit: inr(refund.toCreditPaise),
-                    source: inr(refund.toSourcePaise),
+                    credit: formatInrAmount(refund.toCreditPaise),
+                    source: formatInrAmount(refund.toSourcePaise),
                   })}
                 </p>
               </>
@@ -307,7 +302,7 @@ export function ConfirmedCheckoutClient({ checkout }: { checkout: ConfirmedCheck
                 </div>
                 <div className="confirm-line-side">
                   {o.status === "CANCELLED" || o.status === "REFUNDED" ? null : (
-                    <span className="confirm-line-price">₹{(lineTotal(o) / 100).toFixed(0)}</span>
+                    <span className="confirm-line-price">₹{formatInrAmount(lineTotal(o))}</span>
                   )}
                   {activeDays > 1 ? (
                     <CancelOrderButton
@@ -326,23 +321,31 @@ export function ConfirmedCheckoutClient({ checkout }: { checkout: ConfirmedCheck
 
           <div className="confirm-summary">
             {deliveryPaise > 0 ? (
-              <DetailRow label={t("pay.delivery")}>₹{(deliveryPaise / 100).toFixed(0)}</DetailRow>
+              <DetailRow label={t("pay.delivery")}>₹{formatInrAmount(deliveryPaise)}</DetailRow>
             ) : null}
             {platformPaise > 0 ? (
-              <DetailRow label={t("pay.platform")}>₹{(platformPaise / 100).toFixed(0)}</DetailRow>
+              <DetailRow label={t("pay.platform")}>₹{formatInrAmount(platformPaise)}</DetailRow>
             ) : null}
             {deliveryPaise > 0 || platformPaise > 0 ? (
-              <DetailRow label={t("pay.food")}>₹{(foodPaise / 100).toFixed(0)}</DetailRow>
+              <DetailRow label={t("pay.food")}>₹{formatInrAmount(foodPaise)}</DetailRow>
             ) : null}
             <div className="confirm-total-row">
               <span>{t("confirmed.total")}</span>
-              <strong>₹{(checkout.totalPaise / 100).toFixed(0)}</strong>
+              <strong>₹{formatInrAmount(checkout.totalPaise)}</strong>
             </div>
             {(checkout.creditAppliedPaise ?? 0) > 0 ? (
-              <DetailRow label={t("confirmed.paidWithCredit")}>−₹{inr(checkout.creditAppliedPaise ?? 0)}</DetailRow>
+              <DetailRow label={t("confirmed.paidWithCredit")}>−₹{formatInrAmount(checkout.creditAppliedPaise ?? 0)}</DetailRow>
             ) : null}
           </div>
         </div>
+
+        {checkout.cancellable ? (
+          <p className="confirm-help muted">{t("confirmed.cancelHint")}</p>
+        ) : null}
+        <p className="confirm-help muted">
+          {t("confirmed.needHelp")}{" "}
+          <Link href="/legal/contact">{t("confirmed.contactSupport")}</Link>
+        </p>
 
         <div className="actions confirm-actions">
           <Link className="btn" href="/orders">
@@ -547,26 +550,26 @@ export function ConfirmedOrderClient({ order }: { order: ConfirmedOrderView }) {
           <div className="confirm-summary">
             {order.deliveryPaise > 0 ? (
               <DetailRow label={t("pay.delivery")}>
-                ₹{(order.deliveryPaise / 100).toFixed(0)}
+                ₹{formatInrAmount(order.deliveryPaise)}
               </DetailRow>
             ) : null}
             {order.platformFeePaise > 0 ? (
               <DetailRow label={t("pay.platform")}>
-                ₹{(order.platformFeePaise / 100).toFixed(0)}
+                ₹{formatInrAmount(order.platformFeePaise)}
               </DetailRow>
             ) : null}
             {order.deliveryPaise > 0 || order.platformFeePaise > 0 ? (
               <DetailRow label={t("pay.food")}>
-                ₹{(foodNet / 100).toFixed(0)}
+                ₹{formatInrAmount(foodNet)}
                 {order.weekDiscountPercent ? ` (−${order.weekDiscountPercent}%)` : ""}
               </DetailRow>
             ) : null}
             <div className="confirm-total-row">
               <span>{t("confirmed.total")}</span>
-              <strong>₹{(total / 100).toFixed(0)}</strong>
+              <strong>₹{formatInrAmount(total)}</strong>
             </div>
             {(order.creditAppliedPaise ?? 0) > 0 ? (
-              <DetailRow label={t("confirmed.paidWithCredit")}>−₹{inr(order.creditAppliedPaise ?? 0)}</DetailRow>
+              <DetailRow label={t("confirmed.paidWithCredit")}>−₹{formatInrAmount(order.creditAppliedPaise ?? 0)}</DetailRow>
             ) : null}
           </div>
         </div>
@@ -584,6 +587,14 @@ export function ConfirmedOrderClient({ order }: { order: ConfirmedOrderView }) {
             />
           </>
         ) : null}
+
+        {order.cancellable ? (
+          <p className="confirm-help muted">{t("confirmed.cancelHint")}</p>
+        ) : null}
+        <p className="confirm-help muted">
+          {t("confirmed.needHelp")}{" "}
+          <Link href="/legal/contact">{t("confirmed.contactSupport")}</Link>
+        </p>
 
         <div className="actions confirm-actions">
           {delivered ? (

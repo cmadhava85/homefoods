@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import { RequireAuth } from "@/components/RequireAuth";
 import { useLocale } from "@/components/LocaleProvider";
 import { authFetch } from "@/lib/auth";
+import { errorText } from "@/lib/http";
 import { adminHref } from "@/lib/adminPath";
 import { type MsgKey } from "@localmeals/i18n";
 
@@ -54,6 +55,7 @@ function TicketDetailInner() {
   const [category, setCategory] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const [liability, setLiability] = useState<"COOK" | "PLATFORM">("COOK");
   const [busy, setBusy] = useState(false);
 
   const refresh = useCallback(() => {
@@ -81,13 +83,21 @@ function TicketDetailInner() {
         orderId: ticket.orderId,
         ticketId: ticket.id,
         mode,
+        // Fault choice only applies to delivered orders; the API rejects PLATFORM otherwise.
+        liability: ticket.order?.status === "DELIVERED" ? liability : "COOK",
         reason: "Admin ticket resolution",
       }),
     });
     const json = await res.json();
-    setMsg(JSON.stringify(json));
     setBusy(false);
+    // Reload first: refresh() clears the error, so the outcome must be set after it.
     refresh();
+    if (res.ok) {
+      setMsg(JSON.stringify(json));
+    } else {
+      setMsg(null);
+      setErr(errorText(json, t("error.generic")));
+    }
   }
 
   async function hold() {
@@ -98,9 +108,15 @@ function TicketDetailInner() {
       body: JSON.stringify({ orderId: ticket.orderId, reason: "Dispute pending" }),
     });
     const json = await res.json();
-    setMsg(JSON.stringify(json));
     setBusy(false);
+    // Reload first: refresh() clears the error, so the outcome must be set after it.
     refresh();
+    if (res.ok) {
+      setMsg(JSON.stringify(json));
+    } else {
+      setMsg(null);
+      setErr(errorText(json, t("error.generic")));
+    }
   }
 
   async function saveCategory() {
@@ -252,6 +268,19 @@ function TicketDetailInner() {
           ) : null}
           {ticket.status === "OPEN" ? (
             <div className="actions">
+              {ticket.order.status === "DELIVERED" ? (
+                <label>
+                  {t("admin.refundFault")}{" "}
+                  <select
+                    value={liability}
+                    disabled={busy}
+                    onChange={(e) => setLiability(e.target.value as "COOK" | "PLATFORM")}
+                  >
+                    <option value="COOK">{t("admin.faultCook")}</option>
+                    <option value="PLATFORM">{t("admin.faultPlatform")}</option>
+                  </select>
+                </label>
+              ) : null}
               <button className="btn" type="button" disabled={busy} onClick={() => refund("FULL")}>
                 {t("admin.fullRefund")}
               </button>

@@ -1,6 +1,11 @@
 import { eq } from "drizzle-orm";
 import { cookProfiles, type Db } from "@localmeals/db";
-import { hasCookPayoutDetails, isLikelyUpiVpa } from "@localmeals/domain";
+import {
+  DomainError,
+  hasCookPayoutDetails,
+  isLikelyUpiVpa,
+  isValidFssaiNumber,
+} from "@localmeals/domain";
 
 function normalizeMobile(mobile: string) {
   const trimmed = mobile.trim().replace(/[\s-]/g, "");
@@ -58,7 +63,7 @@ export type CookApplyInput = {
  */
 export async function applyAsCook(db: Db, input: CookApplyInput) {
   if (!input.acceptedKitchenStandards) {
-    throw new Error("Accept the kitchen standards to apply");
+    throw DomainError.badRequest("Accept the kitchen standards to apply");
   }
 
   const mobile = normalizeMobile(input.mobile);
@@ -68,14 +73,14 @@ export async function applyAsCook(db: Db, input: CookApplyInput) {
 
   const kitchenName = input.kitchenName.trim();
   if (kitchenName.length < 3) throw new Error("Kitchen name is too short");
-  if (kitchenName.length > 100) throw new Error("Kitchen name is too long");
+  if (kitchenName.length > 100) throw DomainError.badRequest("Kitchen name is too long");
 
   const pinCode = input.pinCode.trim();
-  if (!/^\d{6}$/.test(pinCode)) throw new Error("Enter a 6-digit pin code");
+  if (!/^\d{6}$/.test(pinCode)) throw DomainError.badRequest("Enter a 6-digit area code");
 
   const fssaiRaw = input.fssaiNumber?.trim() ? normalizeFssai(input.fssaiNumber) : "";
-  if (fssaiRaw && !/^\d{14}$/.test(fssaiRaw)) {
-    throw new Error("FSSAI must be a 14-digit licence number (or leave blank for now)");
+  if (fssaiRaw && !isValidFssaiNumber(fssaiRaw)) {
+    throw DomainError.badRequest("FSSAI must be a 14-digit licence number (or leave blank for now)");
   }
   const fssaiNumber = fssaiRaw || null;
 
@@ -85,7 +90,7 @@ export async function applyAsCook(db: Db, input: CookApplyInput) {
   const pickupLandmark = input.pickupLandmark?.trim() || null;
 
   if (!payoutUpiId && !payoutAccountNote) {
-    throw new Error("Add a UPI ID or bank payout note so we can pay you");
+    throw DomainError.badRequest("Add a UPI ID or bank payout note so we can pay you");
   }
   if (payoutUpiId && !isLikelyUpiVpa(payoutUpiId)) {
     throw new Error("UPI ID should look like name@upi (or your bank handle)");
@@ -98,7 +103,7 @@ export async function applyAsCook(db: Db, input: CookApplyInput) {
     if (existing.onboardingStatus === "LIVE") {
       throw new Error("This mobile is already a LIVE kitchen — sign in as cook");
     }
-    throw new Error(
+    throw DomainError.conflict(
       `Application already on file (${existing.onboardingStatus}) for /${existing.slugHandle}. Ops will review soon.`,
     );
   }
@@ -136,7 +141,11 @@ export async function applyAsCook(db: Db, input: CookApplyInput) {
 }
 
 /** Admin: promote DOCS_SUBMITTED (or DRAFT with docs) → LIVE when gates pass. */
-export async function adminApproveCookLive(db: Db, cookId: string) {
+export async function adminApproveCookLive(
+  db: Db,
+  cookId: string,
+  opts: { fssaiChecked?: boolean } = {},
+) {
   const cook = await db.query.cookProfiles.findFirst({
     where: (t, { eq: e }) => e(t.id, cookId),
   });
@@ -145,10 +154,10 @@ export async function adminApproveCookLive(db: Db, cookId: string) {
     return cook;
   }
   if (cook.onboardingStatus === "REJECTED") {
-    throw new Error("Rejected kitchens cannot be approved — update status in DB first");
+    throw DomainError.conflict("Rejected kitchens cannot be approved — update status in DB first");
   }
   if (!cook.fssaiNumber?.trim()) {
-    throw new Error("FSSAI number required before LIVE");
+    throw DomainError.badRequest("FSSAI number required before LIVE");
   }
   if (
     !hasCookPayoutDetails({
@@ -160,7 +169,15 @@ export async function adminApproveCookLive(db: Db, cookId: string) {
       payoutBeneficiaryRef: cook.payoutBeneficiaryRef,
     })
   ) {
-    throw new Error("Add UPI, bank note, or Route account before LIVE");
+    throw DomainError.badRequest("Add UPI, bank note, or Route account before LIVE");
+  }
+  // "FSSAI verified" is shown to customers, so it must reflect a check someone actually did.
+  if (!cook.fssaiVerifiedAt && opts.fssaiChecked !== true) {
+    throw new DomainError(
+      "Confirm you checked this FSSAI registration before approving",
+      400,
+      "fssai_check_required",
+    );
   }
 
   const [updated] = await db

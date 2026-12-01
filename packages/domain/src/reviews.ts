@@ -3,6 +3,8 @@ export const REVIEW_PUBLIC_MIN_COUNT = 3;
 
 export const REVIEW_COMMENT_MAX = 500;
 export const COOK_REPLY_MAX = 500;
+export const REVIEW_RATING_MIN = 1;
+export const REVIEW_RATING_MAX = 5;
 
 const REVIEWABLE_STATUSES = new Set(["DELIVERED"]);
 
@@ -11,8 +13,14 @@ export function isOrderReviewable(status: string): boolean {
 }
 
 export function assertValidRating(rating: number): void {
-  if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
-    throw new Error("Rating must be a whole number from 1 to 5");
+  if (
+    !Number.isInteger(rating) ||
+    rating < REVIEW_RATING_MIN ||
+    rating > REVIEW_RATING_MAX
+  ) {
+    throw new Error(
+      `Rating must be a whole number from ${REVIEW_RATING_MIN} to ${REVIEW_RATING_MAX}`,
+    );
   }
 }
 

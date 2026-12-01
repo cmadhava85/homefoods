@@ -4,10 +4,10 @@ import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useLocale } from "@/components/LocaleProvider";
-import { API_BASE } from "@/lib/api";
 import { isExternalPaymentUrl } from "@/lib/payments";
 import { isSoloKitchenMode } from "@/lib/soloKitchen";
 import { formatInrAmount } from "@/lib/money";
+import { errorText, isNetworkError, readJson, apiFetch } from "@/lib/http";
 import { localizedDishName, type MsgKey } from "@localmeals/i18n";
 import { lineGatewayPaise } from "@localmeals/domain";
 
@@ -26,6 +26,9 @@ type PayLine = {
   mealType?: string;
   status: string;
 };
+
+/** Loosely typed API payloads on this page (order, checkout and confirm responses). */
+type PayJson = Record<string, any>;
 
 const PAID_LIKE = new Set([
   "PAID",
@@ -64,6 +67,10 @@ export default function PayPage() {
   const razorpayStatus = search.get("razorpay_payment_link_status");
   const razorpayPaymentId = search.get("razorpay_payment_id");
   const razorpayLinkId = search.get("razorpay_payment_link_id");
+  const razorpayReturnedUnpaid =
+    razorpayStatus === "cancelled" ||
+    razorpayStatus === "expired" ||
+    razorpayStatus === "failed";
   const router = useRouter();
   const { t, locale } = useLocale();
   const [lines, setLines] = useState<PayLine[]>([]);
@@ -93,9 +100,9 @@ export default function PayPage() {
     const path = isCheckout ? `/checkouts/${publicId}` : `/orders/${publicId}`;
 
     async function load() {
-      const r = await fetch(`${API_BASE}${path}`, { credentials: "include" });
-      const json = await r.json();
-      if (!r.ok) throw new Error(json.error ?? "Not found");
+      const r = await apiFetch(`${path}`, { credentials: "include" });
+      const json = (await readJson(r)) as PayJson;
+      if (!r.ok) throw new Error(errorText(json, t("error.generic")));
       if (cancelled) return;
 
       const nextStatus = json.status as string;
@@ -124,7 +131,9 @@ export default function PayPage() {
     }
 
     load().catch((e) => {
-      if (!cancelled) setError(String(e));
+      if (!cancelled) {
+        setError(isNetworkError(e) ? t("pay.network") : e instanceof Error ? e.message : t("error.generic"));
+      }
     });
     return () => {
       cancelled = true;
@@ -137,8 +146,8 @@ export default function PayPage() {
     if (!qrImageUrl || status !== "AWAITING_PAYMENT") return;
     const path = isCheckout ? `/checkouts/${publicId}` : `/orders/${publicId}`;
     const timer = setInterval(() => {
-      fetch(`${API_BASE}${path}`, { credentials: "include" })
-        .then((r) => (r.ok ? r.json() : null))
+      apiFetch(`${path}`, { credentials: "include" })
+        .then((r) => (r.ok ? (readJson(r) as Promise<PayJson>) : null))
         .then((json) => {
           if (json && PAID_LIKE.has(json.status)) goConfirmed(json.checkoutId ?? publicId);
           else if (json?.status) setStatus(json.status);
@@ -167,7 +176,7 @@ export default function PayPage() {
       if (!returnedPaid || confirmStarted.current) return;
       confirmStarted.current = true;
       try {
-        const res = await fetch(`${API_BASE}/payments/confirm-return`, {
+        const res = await apiFetch(`/payments/confirm-return`, {
           method: "POST",
           credentials: "include",
           headers: { "Content-Type": "application/json" },
@@ -177,7 +186,7 @@ export default function PayPage() {
             paymentLinkId: razorpayLinkId ?? txn ?? undefined,
           }),
         });
-        const json = await res.json();
+        const json = (await readJson(res)) as PayJson;
         if (cancelled) return;
         if (res.ok && json.ok && PAID_LIKE.has(json.status)) {
           goConfirmed(json.checkoutId ?? publicId);
@@ -189,9 +198,7 @@ export default function PayPage() {
         }
       } catch {
         if (!cancelled) {
-          setError(
-            "Couldn’t confirm payment with the server. Check your connection — we’ll keep checking.",
-          );
+          setError(t("pay.network"));
         }
       }
     }
@@ -206,22 +213,18 @@ export default function PayPage() {
         window.clearInterval(id);
         if (!cancelled) {
           setWaitingGateway(false);
-          setError(
-            (prev) =>
-              prev ??
-              "We couldn’t confirm payment yet. If UPI was deducted, tap “I already paid” or open My orders.",
-          );
+          setError((prev) => prev ?? t("pay.pollTimeout"));
         }
         return;
       }
       try {
-        const r = await fetch(`${API_BASE}${path}`, { credentials: "include" });
-        const json = await r.json();
+        const r = await apiFetch(`${path}`, { credentials: "include" });
+        const json = (await readJson(r)) as PayJson;
         if (cancelled) return;
         if (!r.ok) {
           pollFailures += 1;
           if (pollFailures >= 3) {
-            setError(json.error ?? "Couldn’t refresh payment status");
+            setError(json.error ?? t("pay.network"));
           }
           return;
         }
@@ -239,7 +242,7 @@ export default function PayPage() {
       } catch {
         pollFailures += 1;
         if (!cancelled && pollFailures >= 3) {
-          setError("Network issue while checking payment — retry in a moment.");
+          setError(t("pay.network"));
         }
       }
     }, 2000);
@@ -262,20 +265,25 @@ export default function PayPage() {
     if (!txn) return;
     setConfirming(true);
     setError(null);
-    const res = await fetch(`${API_BASE}/payments/mock-confirm`, {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ gatewayTxnId: txn }),
-    });
-    const data = await res.json();
-    setConfirming(false);
-    if (!res.ok) {
-      setError(data.error ?? "Payment failed");
-      return;
+    try {
+      const res = await apiFetch(`/payments/mock-confirm`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ gatewayTxnId: txn }),
+      });
+      const data = await readJson(res);
+      if (!res.ok) {
+        setError(errorText(data, t("error.generic")));
+        return;
+      }
+      const dest = checkoutId ?? (typeof data.checkoutId === "string" ? data.checkoutId : null) ?? publicId;
+      router.push(`/order/confirmed/${dest}`);
+    } catch (e) {
+      setError(isNetworkError(e) ? t("pay.network") : t("error.generic"));
+    } finally {
+      setConfirming(false);
     }
-    const dest = checkoutId ?? data.checkoutId ?? publicId;
-    router.push(`/order/confirmed/${dest}`);
   }
 
   if (!lines.length) {
@@ -313,7 +321,7 @@ export default function PayPage() {
     );
   }
 
-  // Amount the gateway charges: line totals (incl. convenience fee) minus LocalMeals credit.
+  // Amount the gateway charges: line totals (incl. convenience fee) minus HomeSamayal credit.
   const total = lines.reduce((s, o) => s + lineGatewayPaise(o), 0);
   const feeSub = lines.reduce((s, o) => s + (o.convenienceFeePaise ?? 0), 0);
   const creditSub = lines.reduce((s, o) => s + (o.creditAppliedPaise ?? 0), 0);
@@ -356,12 +364,25 @@ export default function PayPage() {
         </div>
 
         {error ? <p className="err">{error}</p> : null}
-        {mockMode ? (
+        {mockMode && !unpaidTerminal ? (
           <p className="pay-mock-banner" role="status">
             {t("pay.mockBanner")}
           </p>
         ) : null}
         {status === "FAILED" ? <p className="err">{t("pay.failed")}</p> : null}
+        {razorpayReturnedUnpaid && status !== "FAILED" ? (
+          <p className="err" role="status">
+            {t("pay.returnedUnpaid")}
+          </p>
+        ) : null}
+        {external && paymentUrl && !waitingGateway && !unpaidTerminal && status === "AWAITING_PAYMENT" ? (
+          <p className="muted pay-gateway-hint">{t("pay.gatewayRetryStay")}</p>
+        ) : null}
+        {status === "CANCELLED" || status === "REFUNDED" ? (
+          <p className="err" role="status">
+            {t(status === "CANCELLED" ? "pay.expired" : "pay.refunded")}
+          </p>
+        ) : null}
 
         <div className="pay-receipt">
           <h2 className="pay-receipt-title">{plateHeading}</h2>
@@ -446,7 +467,7 @@ export default function PayPage() {
                 onClick={() => {
                   confirmStarted.current = false;
                   setWaitingGateway(true);
-                  void fetch(`${API_BASE}/payments/confirm-return`, {
+                  void apiFetch(`/payments/confirm-return`, {
                     method: "POST",
                     credentials: "include",
                     headers: { "Content-Type": "application/json" },
@@ -455,7 +476,7 @@ export default function PayPage() {
                       paymentLinkId: razorpayLinkId ?? txn ?? undefined,
                     }),
                   })
-                    .then((r) => r.json())
+                    .then((r) => readJson(r) as Promise<PayJson>)
                     .then((json) => {
                       if (json.ok && PAID_LIKE.has(json.status)) {
                         goConfirmed(json.checkoutId ?? publicId);
@@ -486,7 +507,7 @@ export default function PayPage() {
                 ? t("pay.retry")
                 : t("pay.upiCta", { amount: amountLabel })}
             </a>
-          ) : mockMode ? (
+          ) : mockMode && !unpaidTerminal ? (
             <button
               className="btn mustard pay-cta"
               type="button"
@@ -502,12 +523,22 @@ export default function PayPage() {
               <Link href="/orders">{t("orders.title")}</Link>
             </p>
           )}
-          {!waitingGateway && (mockMode || (external && paymentUrl)) ? (
+          {status === "CANCELLED" && cookSlug ? (
+            <Link className="btn secondary" href={`/kitchen/${cookSlug}`}>
+              {t("pay.orderAgain")}
+            </Link>
+          ) : null}
+          {!waitingGateway && !unpaidTerminal && (mockMode || (external && paymentUrl)) ? (
             <p className="pay-secure-hint">
               {mockMode ? t("pay.secureMock") : t("pay.secureUpi")}
             </p>
           ) : null}
         </div>
+        <p className="muted pay-help">
+          {t("pay.helpLead")} <Link href="/orders">{t("pay.helpOrders")}</Link>
+          {" · "}
+          <Link href="/legal/contact">{t("pay.helpContact")}</Link>
+        </p>
       </section>
     </main>
   );

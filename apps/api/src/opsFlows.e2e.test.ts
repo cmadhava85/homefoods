@@ -383,17 +383,26 @@ describe("ops flows e2e (gaps)", () => {
     assert.equal(flagOn.statusCode, 200, flagOn.body);
 
     const seniorMobile = testMobile("74");
-    const payerMobile = testMobile("75");
+    const payerMobile = `+916${String(Date.now()).slice(-9)}`;
     const senior = await customerWithAddress(app, seniorMobile);
     const payer = await loginCustomer(app, payerMobile);
+
+    const invalidInvite = await app.inject({
+      method: "POST",
+      url: "/family/links",
+      headers: senior.headers,
+      payload: { payerMobile: "12345678" },
+    });
+    assert.equal(invalidInvite.statusCode, 400, invalidInvite.body);
 
     const invite = await app.inject({
       method: "POST",
       url: "/family/links",
       headers: senior.headers,
-      payload: { payerMobile },
+      payload: { payerMobile: `0${payerMobile.slice(3)}` },
     });
     assert.equal(invite.statusCode, 201, invite.body);
+    assert.equal(invite.json().payerMobile, payerMobile);
     const linkId = invite.json().id as number;
 
     const accepted = await app.inject({
@@ -423,6 +432,22 @@ describe("ops flows e2e (gaps)", () => {
     assert.equal(created.json().status, "AWAITING_PAYMENT");
     const publicId = created.json().publicId as string;
     const gatewayTxnId = created.json().gatewayTxnId as string;
+
+    // The payer sees enough to pay, but not the senior's address.
+    const payerView = await app.inject({ method: "GET", url: `/orders/${publicId}`, headers: payer.headers });
+    assert.equal(payerView.statusCode, 200, payerView.body);
+    assert.equal(payerView.json().roleOnOrder, "PAYER");
+    assert.ok(payerView.json().paymentUrl, "payer can still pay");
+    assert.equal(payerView.json().deliveryTargetAddress, null);
+    assert.equal(payerView.json().hasDeliveryAddress, true);
+    const payerList = await app.inject({ method: "GET", url: "/me/orders", headers: payer.headers });
+    const listed = (payerList.json().orders as Array<{ publicId: string; deliveryTargetAddress: string | null }>).find(
+      (o) => o.publicId === publicId,
+    );
+    assert.ok(listed, "order is listed for the payer");
+    assert.equal(listed.deliveryTargetAddress, null);
+    const seniorView = await app.inject({ method: "GET", url: `/orders/${publicId}`, headers: senior.headers });
+    assert.ok(seniorView.json().deliveryTargetAddress, "the senior still sees their own address");
 
     const paid = await app.inject({
       method: "POST",

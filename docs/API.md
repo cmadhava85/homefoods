@@ -24,7 +24,7 @@ Base: `http://127.0.0.1:4000`
 | POST | `/orders/:publicId/cancel` | Before cut-off: cancel (unpaid) or **auto full refund** (paid). After cut-off if `PAID`: request cancel |
 | POST | `/orders/:publicId/cancel-accept` | Cook: accept cancel → full refund |
 | POST | `/orders/:publicId/cancel-decline` | Cook: decline → back to `PAID` |
-| POST | `/orders/:publicId/refund` | Admin: `{ mode: FULL\|FOOD_ONLY, reason, ticketId? }` — Razorpay partial refund of that day-line |
+| POST | `/orders/:publicId/refund` | Admin: `{ mode: FULL\|FOOD_ONLY, reason, liability?: COOK\|PLATFORM, ticketId? }` — Razorpay partial refund of that day-line (also allowed after DELIVERED). `liability` applies only to DELIVERED orders: COOK (default) = cook gets nothing for refunded food; PLATFORM = cook keeps food − commission + self-delivery fee. `PLATFORM` on an order that isn't DELIVERED → 409; those refunds always pay the cook nothing |
 | GET | `/cooks/:slug/cancel-pending` | Cook desk cancel asks |
 | POST | `/payments/mock-confirm` | Simulate UPI capture |
 | POST | `/webhooks/payments` | Payment provider webhook |
@@ -80,7 +80,41 @@ Base: `http://127.0.0.1:4000`
 | POST | `/admin/catering/bookings/:publicId/cancel` | Admin: `{ reason, refundPaise? }` |
 | POST | `/admin/catering/bookings/:publicId/manual-payment` | Admin: record due phase paid (cash / direct UPI) |
 | POST | `/admin/catering/bookings/:publicId/cook-paid` | Admin: `{ utr }` after COMPLETED |
+| POST | `/admin/catering/bookings/:publicId/retry-refund` | Admin: retry gateway refunds stuck in `REFUND_FAILED` (same amounts; never more) |
 | POST | `/internal/catering/balance-reminders` | Scheduler: one WA balance reminder ≤ 48 h before event |
+
+Dates must be real calendar dates in `YYYY-MM-DD` format. PINs must contain exactly six digits;
+family payer invitations require a valid Indian mobile number. Catering manual payment and payout
+references must contain at least 3 and 4 non-padding characters respectively.
+
+`POST /orders/quote` and `POST /orders/batch/quote` take the same body as checkout and return
+the server-calculated price (lines, discount, delivery, platform fee, convenience fee, credit,
+amount to pay). They apply the same address, cut-off, stock and credit rules, but create,
+reserve and charge nothing.
+
+`POST /orders` and `POST /orders/batch` accept optional `expectedCreditPaise` and
+`expectedChargePaise` from that quote. They never use more credit than confirmed and return
+409 if the credit or the amount to pay would differ, including on an idempotent replay.
+Clients that omit them retain the existing behavior.
+
+## P2 growth features (each behind an Admin → Features flag, all off by default)
+
+| Method | Path | Flag | Purpose |
+|--------|------|------|---------|
+| GET / PUT | `/me/repeat-plans` | `repeat_plans_enabled` | List / save weekly days for a kitchen and meal; quantity 1–10 |
+| POST | `/me/repeat-plans/:id/pause` | `repeat_plans_enabled` | `{ pausedUntil }` (date or null to resume) |
+| DELETE | `/me/repeat-plans/:id` | `repeat_plans_enabled` | Stop a plan |
+| GET | `/me/repeat-plans/:id/cart` | `repeat_plans_enabled` | Next week's pre-filled cart for review — nothing is reserved or charged |
+| POST | `/me/area-waitlist` (`/leave`) | `area_waitlist_enabled` | Ask (or stop asking) to be told when a PIN is served |
+| GET | `/admin/area-waitlist` | — | Demand by PIN |
+| GET | `/me/recommendations` | `recommendations_enabled` | Nearby kitchens not yet saved or ordered from |
+| GET / POST | `/me/referral` (`/apply`) | `referrals_enabled` | Invite code; both sides get credit after the new customer's first delivered order |
+| GET | `/me/loyalty` | `loyalty_enabled` | Delivered meals and progress to the next loyalty credit |
+
+Customer endpoints return 404 while their flag is off. Referral and loyalty credit are granted on
+the transition to `DELIVERED`, only while `wallet_credit_enabled` is also on, and use idempotent
+credit keys so retries never pay twice. The multi-kitchen cart (`multi_kitchen_cart_enabled`) is
+web-only: each kitchen still checks out through `/orders/batch/quote` and `/orders/batch`.
 
 ## WhatsApp inbound contract
 

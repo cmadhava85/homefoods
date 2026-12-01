@@ -15,9 +15,10 @@ describe("siteUrl", () => {
 
 describe("legalDetailsMissing", () => {
   const all = {
-    NEXT_PUBLIC_LEGAL_ENTITY_NAME: "LocalMeals Foods Pvt Ltd",
+    NEXT_PUBLIC_LEGAL_ENTITY_NAME: "HomeSamayal Foods Pvt Ltd",
     NEXT_PUBLIC_LEGAL_ADDRESS: "Chennai",
     NEXT_PUBLIC_SUPPORT_EMAIL: "help@x.in",
+    NEXT_PUBLIC_SUPPORT_PHONE: "+919876543210",
     NEXT_PUBLIC_GRIEVANCE_OFFICER_NAME: "A",
     NEXT_PUBLIC_GRIEVANCE_OFFICER_EMAIL: "g@x.in",
     NEXT_PUBLIC_LEGAL_EFFECTIVE_DATE: "2026-12-01",

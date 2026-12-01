@@ -2,6 +2,8 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
+import { isValidIndianMobile } from "@localmeals/domain";
+import { validateMobile } from "@localmeals/i18n";
 import { RequireAuth } from "@/components/RequireAuth";
 import { useLocale } from "@/components/LocaleProvider";
 import { authFetch } from "@/lib/auth";
@@ -30,7 +32,7 @@ function FamilyInner() {
     authFetch("/family/links")
       .then(async (r) => {
         const json = await r.json();
-        if (!r.ok) throw new Error(json.error ?? "Failed to load");
+        if (!r.ok) throw new Error(json.error ?? t("error.generic"));
         setLinks(json.links ?? []);
       })
       .catch((e) => setErr((e as Error).message));
@@ -41,6 +43,11 @@ function FamilyInner() {
   }, [load]);
 
   async function invite() {
+    const mobileKey = validateMobile(payerMobile);
+    if (mobileKey || !isValidIndianMobile(payerMobile)) {
+      setErr(t(mobileKey ?? "login.mobileInvalid"));
+      return;
+    }
     setBusy(true);
     setErr(null);
     setMsg(null);
@@ -50,8 +57,8 @@ function FamilyInner() {
         body: JSON.stringify({ payerMobile }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Invite failed");
-      setMsg(`Invite sent to ${json.payerMobile} — they must accept under Family.`);
+      if (!res.ok) throw new Error(json.error ?? t("error.generic"));
+      setMsg(t("family.inviteSent", { mobile: json.payerMobile }));
       setPayerMobile("");
       load();
     } catch (e) {
@@ -71,8 +78,8 @@ function FamilyInner() {
         body: "{}",
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Accept failed");
-      setMsg("Family link active — they can ask you to pay for meals.");
+      if (!res.ok) throw new Error(json.error ?? t("error.generic"));
+      setMsg(t("family.linkActive"));
       load();
     } catch (e) {
       setErr((e as Error).message);
@@ -82,7 +89,7 @@ function FamilyInner() {
   }
 
   async function revoke(id: number) {
-    if (!confirm("Revoke this family link?")) return;
+    if (!confirm(t("family.revokeConfirm"))) return;
     setBusy(true);
     setErr(null);
     setMsg(null);
@@ -92,8 +99,8 @@ function FamilyInner() {
         body: "{}",
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Revoke failed");
-      setMsg("Link revoked");
+      if (!res.ok) throw new Error(json.error ?? t("error.generic"));
+      setMsg(t("family.revoked"));
       load();
     } catch (e) {
       setErr((e as Error).message);
@@ -110,7 +117,7 @@ function FamilyInner() {
     return (
       <main className="content-stage">
         <h1>{t("family.title")}</h1>
-        <p className="muted">{t("orders.featureOff")}</p>
+        <p className="muted">{t("family.comingSoon")}</p>
         <Link className="btn" href="/orders">
           {t("orders.title")}
         </Link>
@@ -122,6 +129,14 @@ function FamilyInner() {
     <main className="content-stage">
       <h1>{t("family.title")}</h1>
       <p className="muted">{t("family.blurb")}</p>
+      <section className="card">
+        <strong>{t("family.privacyTitle")}</strong>
+        <ul className="muted" style={{ margin: "0.5rem 0 0", paddingLeft: "1.2rem" }}>
+          <li>{t("family.privacyPayerSees")}</li>
+          <li>{t("family.privacyPayerNot")}</li>
+          <li>{t("family.privacyControl")}</li>
+        </ul>
+      </section>
 
       {err ? <p className="err">{err}</p> : null}
       {msg ? <p className="ok">{msg}</p> : null}
@@ -157,13 +172,15 @@ function FamilyInner() {
       ) : null}
 
       <section className="card">
-        <strong>Invite a payer</strong>
+        <strong>{t("family.inviteTitle")}</strong>
         <p className="muted">
           {t("family.invitePayer")}
         </p>
         <div className="field-row" style={{ flexWrap: "wrap" }}>
           <input
             type="tel"
+            inputMode="tel"
+            maxLength={20}
             value={payerMobile}
             onChange={(e) => setPayerMobile(e.target.value)}
             placeholder="+9198…"
@@ -172,7 +189,7 @@ function FamilyInner() {
           <button
             className="btn sm"
             type="button"
-            disabled={busy || payerMobile.trim().length < 10}
+            disabled={busy || !isValidIndianMobile(payerMobile)}
             onClick={invite}
           >
             {busy ? "…" : t("family.sendInvite")}

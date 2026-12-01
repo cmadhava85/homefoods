@@ -1,6 +1,18 @@
 # Product decisions (keep these)
 
-Decided for LocalMeals launch and near-term roadmap. Do not reverse without an explicit product change.
+Decided for HomeSamayal (formerly LocalMeals) launch and near-term roadmap. Do not reverse without an explicit product change.
+
+**Public brand:** customer-facing name is **HomeSamayal**. Repo/package names may still say `localmeals`.
+
+## Features & logistics
+
+| Decision | Rule |
+|----------|------|
+| Who flips features | **Admin → Features** — turn capabilities on/off as pin demand / trend warrants |
+| Launch defaults | **Customer + cook essentials only** (ordering, late orders, WhatsApp outbound, kitchen follow, wallet credit, EOD settlement, UPI QR for pickup when pickup exists). Everything else stays **OFF** until Admin enables it |
+| Delivery | **Cooks deliver themselves** (`deliveryType: SELF`). No delivery-partner / rider fleet in MVP-1 |
+| Partner delivery flag | `partner_delivery_enabled` stays **OFF** until an explicit ask when a pin is ready — do not offer Shadowfax / rider assign by default |
+| Reviews / week discounts | Code exists behind flags; defaults **OFF** for MVP-1 (see sections below) |
 
 ## Monetization
 
@@ -9,8 +21,12 @@ Decided for LocalMeals launch and near-term roadmap. Do not reverse without an e
 | Customer platform fee | **Admin-set, once per checkout / payment** (Admin → Features → Pricing; seed ₹7, ₹0 on first boot in solo mode; max ₹50) — multi-day week cart = one fee, not per day |
 | Cook commission | **Admin-set % of food net** (seed **5%**, max **10%**), optional **per-cook override** (Admin → Cooks). Deducted at EOD settlement (`settlements.fees_paise`) — never added to the customer bill |
 | Rate changes | Fee and commission are **snapshotted on each order / booking** (`platform_fee_paise`, `commission_bps`) — changes apply to **new orders only**. Orders placed before the migration keep 0% commission |
-| Delivery fee | Platform keeps delivery + platform fee + commission; food − commission → cook at EOD |
-| Refund after payout | Recovery (`CLAWBACK_PENDING`) = what the cook was paid for the line (food net − commission) |
+| Delivery fee | **Self-delivery fee → cook** when the cook delivered it (`DELIVERED`, logistics `SELF`), paid in full at EOD, no commission. Partner-delivered lines and pickup: platform keeps it (pays the partner). Platform keeps platform fee + commission + convenience fee |
+| Cook payout trigger | Only on **DELIVERED** (marked by cook / partner). Payout per line = food net − commission + self-delivery fee, stamped on the order (`settled_payout_paise`) |
+| Refund liability | On refunds of **DELIVERED** orders only, admin picks **COOK** (default) or **PLATFORM** fault. COOK fault: cook gets nothing for refunded food (FOOD_ONLY still pays the self-delivery fee). PLATFORM fault: cook keeps food − commission + self-delivery fee — the platform absorbs the refund. Refunds before delivery have no fault choice: the cook is paid nothing (API rejects PLATFORM with 409) |
+| Convenience fee on cancel | Not refunded when the **customer** cancels (gateway already charged it); refunded on cook / platform-fault refunds |
+| Refund after payout | Recovery (`CLAWBACK_PENDING`) = what the line paid the cook (`settled_payout_paise`) − what the refund still lets them keep (`cook_payout_paise`) |
+| Chargebacks | `payment.dispute.*` freezes unsettled lines of that payment; won/closed releases only those holds; lost → ops decides liability |
 | Ads / kitchen boosts | Scaffolded behind `ads_enabled` (**default OFF**). Flat boost packages later — **not** a % of food. Turn on only when pin volume is healthy |
 
 ## Trust & reviews (MVP-2)

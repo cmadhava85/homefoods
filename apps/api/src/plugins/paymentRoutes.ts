@@ -3,7 +3,11 @@ import type { Db } from "@localmeals/db";
 import { LogEvent } from "@localmeals/observability";
 import type { AuthHelpers } from "../http/authContext.js";
 import { sendCaughtError } from "../httpErrors.js";
-import { ConfirmReturnBody, MockConfirmBody } from "./paymentRoutes.contract.js";
+import {
+  ConfirmReturnBody,
+  MockConfirmBody,
+  RazorpayWebhookBody,
+} from "./paymentRoutes.contract.js";
 import {
   classifyPaymentWebhook,
   getPaymentProvider,
@@ -44,6 +48,18 @@ export async function paymentRoutes(
           "payment webhook signature rejected",
         );
         return reply.code(401).send({ error: "Could not verify the request" });
+      }
+      const shape = RazorpayWebhookBody.safeParse(req.body);
+      if (!shape.success) {
+        req.log.warn(
+          {
+            event: LogEvent.WEBHOOK_HANDLER_FAILED,
+            provider: "razorpay",
+            reason: "body_shape",
+            issues: shape.error.issues.slice(0, 5),
+          },
+          "payment webhook body shape unexpected — continuing after signature OK",
+        );
       }
       try {
         const event = provider.parseWebhook?.(req.body) ?? classifyPaymentWebhook(req.body);

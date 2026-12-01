@@ -522,6 +522,79 @@ describe("money lifecycle + concurrency regressions", () => {
     }
   });
 
+  it("R14: post-delivery refunds pay/claw back the cook by fault, and EOD settles exactly that", async () => {
+    const date = `2016-${String((Date.now() % 12) + 1).padStart(2, "0")}-${String((Date.now() % 27) + 1).padStart(2, "0")}`;
+    const leftover = await db.select({ id: settlements.id }).from(settlements).where(and(eq(settlements.cookId, cookId), eq(settlements.businessDate, date)));
+    if (leftover.length) {
+      await db.update(orders).set({ settlementId: null }).where(inArray(orders.settlementId, leftover.map((r) => r.id)));
+      await db.delete(cookLedger).where(inArray(cookLedger.settlementId, leftover.map((r) => r.id)));
+      await db.delete(settlements).where(inArray(settlements.id, leftover.map((r) => r.id)));
+    }
+    const template = await paidOrder();
+    // ₹200 food, ₹30 self-delivery, 10% commission → cook earns 200 − 20 + 30 = ₹210.
+    const line = {
+      status: "DELIVERED" as const,
+      serviceDate: date,
+      settlementHold: false,
+      settlementId: null,
+      checkoutId: null,
+      foodPaise: 20000,
+      qty: 1,
+      foodDiscountPaise: 0,
+      deliveryPaise: 3000,
+      fulfillmentMode: "DELIVERY",
+      logisticsMode: "SELF",
+      commissionBps: 1000,
+    };
+
+    // Settled first, then a cook-fault refund → full payout clawed back.
+    const settledLine = await cloneLine(template, line);
+    await runEodSettlement(db, date);
+    const stamped = await reload(settledLine.id);
+    assert.ok(stamped.settlementId);
+    assert.equal(stamped.settledPayoutPaise, 21000);
+    const r1 = (await refundOrder(db, { orderId: settledLine.id, mode: "FULL", reason: "spoiled", liability: "COOK" })) as {
+      clawback?: { amountPaise: number };
+    };
+    assert.equal((await reload(settledLine.id)).cookPayoutPaise, 0);
+    assert.equal(r1.clawback?.amountPaise, 21000);
+
+    // Unsettled, platform fault (e.g. rider spilled it) → cook still gets food − commission + delivery.
+    const platformLine = await cloneLine(template, line);
+    await refundOrder(db, { orderId: platformLine.id, mode: "FULL", reason: "rider spill", liability: "PLATFORM" });
+    const pl = await reload(platformLine.id);
+    assert.equal(pl.status, "REFUNDED");
+    assert.equal(pl.refundLiability, "PLATFORM");
+    assert.equal(pl.cookPayoutPaise, 21000);
+    assert.equal(pl.settlementHold, false);
+
+    // Fault choice is only for delivered orders: PLATFORM on an undelivered line is rejected, nothing changes.
+    const undelivered = await cloneLine(template, { ...line, status: "COOKING" as const });
+    await assert.rejects(
+      refundOrder(db, { orderId: undelivered.id, mode: "FULL", reason: "rider spill", liability: "PLATFORM" }),
+      (e: Error & { statusCode?: number }) => e.statusCode === 409,
+    );
+    const ud = await reload(undelivered.id);
+    assert.equal(ud.status, "COOKING");
+    assert.equal(ud.refundLiability, null);
+
+    // Unsettled, cook fault → nothing to settle, line held.
+    const cookLine = await cloneLine(template, line);
+    await refundOrder(db, { orderId: cookLine.id, mode: "FULL", reason: "wrong dish", liability: "COOK" });
+    const cl = await reload(cookLine.id);
+    assert.equal(cl.cookPayoutPaise, 0);
+    assert.equal(cl.settlementHold, true);
+
+    const [before] = await db.select().from(settlements).where(and(eq(settlements.cookId, cookId), eq(settlements.businessDate, date)));
+    await runEodSettlement(db, date);
+    const [afterRow] = await db.select().from(settlements).where(eq(settlements.id, before.id));
+    // Pending clawbacks may be netted off this run, so compare gross/fees: 21000 kept + 2000 commission.
+    assert.equal(afterRow.grossPaise - before.grossPaise, 23000);
+    assert.equal(afterRow.feesPaise - before.feesPaise, 2000);
+    assert.equal((await reload(platformLine.id)).settlementId, afterRow.id);
+    assert.equal((await reload(cookLine.id)).settlementId, null);
+  });
+
   it("R5: admin actions are audited with the signed-in admin's mobile", async () => {
     const o = await paidOrder();
     const res = await app.inject({

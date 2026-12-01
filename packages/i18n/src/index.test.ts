@@ -31,7 +31,7 @@ describe("t", () => {
     assert.match(t("en", "pay.mockCta", { amount: "120" }), /₹120/);
     // Tamil uses real Tamil words, not English in Latin or Tamil script.
     assert.equal(t("ta", "nav.account"), "கணக்கு");
-    assert.match(t("ta", "home.tagline"), /மதிய உணவு/);
+    assert.match(t("ta", "home.tagline"), /வீட்டுச் சமையல/);
     assert.match(t("en", "pay.mockCta"), /\{amount\}|₹/);
     assert.equal(t("en", "pay.mockCta", { amount: "120", extra: 1 }), t("en", "pay.mockCta", { amount: "120" }));
   });
@@ -70,6 +70,8 @@ describe("validators", () => {
     assert.equal(validateOtp("123456"), null);
     assert.equal(validatePin("60011"), "account.pinInvalid");
     assert.equal(validatePin("600119"), null);
+    assert.equal(validatePin("6001199"), "account.pinInvalid");
+    assert.equal(validatePin("60011a9"), "account.pinInvalid");
     assert.equal(validateFullName("A"), "account.nameRequired");
     assert.equal(validateFullName("Ann"), null);
     assert.equal(validateAddressLine("ab"), "address.lineRequired");

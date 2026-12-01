@@ -22,7 +22,9 @@ describe("feature flags", () => {
     assert.equal(d.child_pays_enabled, false);
     assert.equal(d.ads_enabled, false);
     assert.equal(d.ordering_enabled, true);
-    assert.equal(d.reviews_enabled, true);
+    assert.equal(d.reviews_enabled, false);
+    assert.equal(d.week_discount_enabled, false);
+    assert.equal(d.partner_delivery_enabled, false);
   });
 
   it("ads_enabled stays off unless explicitly enabled", () => {
@@ -33,7 +35,7 @@ describe("feature flags", () => {
 
   it("respects explicit off and null maps", () => {
     assert.equal(isFeatureEnabled({ ordering_enabled: false }, "ordering_enabled"), false);
-    assert.equal(isFeatureEnabled({}, "reviews_enabled"), true);
+    assert.equal(isFeatureEnabled({}, "reviews_enabled"), false);
     assert.equal(isFeatureEnabled({}, "pickup_enabled"), false);
     assert.equal(isFeatureEnabled(null, "ordering_enabled"), true);
     assert.equal(isFeatureEnabled(undefined, "pickup_enabled"), false);

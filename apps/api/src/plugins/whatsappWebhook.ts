@@ -8,7 +8,7 @@ import {
   extractInboundWhatsApp,
 } from "@localmeals/adapters";
 import { handleWhatsAppInbound } from "../wa/dispatch.js";
-import { WhatsAppVerifyQuery } from "./whatsappWebhook.contract.js";
+import { WhatsAppVerifyQuery, WhatsAppWebhookBody } from "./whatsappWebhook.contract.js";
 
 export async function whatsappWebhook(app: FastifyInstance, opts: { db: Db }) {
   const { db } = opts;
@@ -37,6 +37,19 @@ export async function whatsappWebhook(app: FastifyInstance, opts: { db: Db }) {
         );
         return reply.code(401).send({ error: "Could not verify the request" });
       }
+    }
+
+    const shape = WhatsAppWebhookBody.safeParse(req.body);
+    if (!shape.success) {
+      req.log.warn(
+        {
+          event: LogEvent.WEBHOOK_HANDLER_FAILED,
+          provider: "whatsapp",
+          reason: "body_shape",
+          issues: shape.error.issues.slice(0, 5),
+        },
+        "whatsapp webhook body shape unexpected — continuing after signature OK",
+      );
     }
 
     const inbound = extractInboundWhatsApp(req.body);

@@ -58,6 +58,21 @@ Higher-margin small functions (≈20–100 plates). See [MVP3.md](./MVP3.md). **
 
 Turn on only after the lunch pin has steady supply. Until then leave `ads_enabled` off.
 
+## P2 growth features (built, all flags OFF)
+
+Built behind Admin → Features flags, default **OFF**. Turn on one at a time after the lunch pilot shows repeat demand.
+
+| Flag | What it does | Before switching on |
+|------|--------------|---------------------|
+| `repeat_plans_enabled` | Weekly plan per kitchen; customer reviews a pre-filled cart each week and pays. **No automatic charges.** | Confirm cooks post menus a week ahead |
+| `multi_kitchen_cart_enabled` | Carts from several kitchens kept in the browser; each kitchen checks out separately | Check customers understand separate payments |
+| `area_waitlist_enabled` | Unsupported PINs can ask to be told; Admin → Features shows demand by PIN | Decide who contacts waitlisted customers and how |
+| `recommendations_enabled` | "Kitchens you may like" on Discover | Needs ≥ 2 LIVE kitchens in a PIN to be useful |
+| `referrals_enabled` | Invite code; both get credit (`REFERRAL_CREDIT_PAISE`, default ₹50) after the friend's first delivered order | `wallet_credit_enabled` on; terms text reviewed; budget agreed |
+| `loyalty_enabled` | Credit (`LOYALTY_CREDIT_PAISE`, default ₹50) every `LOYALTY_EVERY_DELIVERED` (default 10) delivered meals | `wallet_credit_enabled` on; budget agreed |
+
+Not built: automatic recurring charges (needs a payment-mandate setup and legal terms), one payment across kitchens, live rider maps (needs a contracted delivery partner), native apps.
+
 ## Explicitly later / not near-term
 
 - Pantry shipping, steel tiffin loop  

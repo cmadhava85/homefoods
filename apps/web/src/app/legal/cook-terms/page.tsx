@@ -12,8 +12,8 @@ export default function CookTermsPage() {
     <>
       <h1>Cook terms</h1>
       <p>
-        These terms apply if you enroll or operate a kitchen on LocalMeals, operated by {legal.entityName},{" "}
-        {legal.address} (&quot;LocalMeals&quot;, &quot;we&quot;, &quot;platform&quot;). By submitting an application
+        These terms apply if you enroll or operate a kitchen on HomeSamayal, operated by {legal.entityName},{" "}
+        {legal.address} (&quot;HomeSamayal&quot;, &quot;we&quot;, &quot;platform&quot;). By submitting an application
         or going LIVE you agree to them. Customer marketplace rules are in the{" "}
         <Link href="/legal/terms">Terms of service</Link>.
       </p>
@@ -21,7 +21,7 @@ export default function CookTermsPage() {
       <h2>1. Your role</h2>
       <ul>
         <li>
-          You are an <strong>independent home kitchen</strong>. You sell the food; LocalMeals provides ordering,
+          You are an <strong>independent home kitchen</strong>. You sell the food; HomeSamayal provides ordering,
           payment collection, notifications and customer support.
         </li>
         <li>
@@ -38,7 +38,7 @@ export default function CookTermsPage() {
       <ul>
         <li>
           Hygiene is your duty — hair, foreign objects, spoilage or unsafe food are serious. Customers report issues
-          to LocalMeals (WhatsApp Help / My orders), not by demanding cash from you directly.
+          to HomeSamayal (WhatsApp Help / My orders), not by demanding cash from you directly.
         </li>
         <li>
           &quot;Didn&apos;t like the taste&quot; may lead to a food-only or goodwill refund; we will tell you when we
@@ -57,7 +57,7 @@ export default function CookTermsPage() {
 
       <h2>3. Commission</h2>
       <p>
-        LocalMeals may deduct an admin-set <strong>commission on food net</strong> (percentage of the food amount
+        HomeSamayal may deduct an admin-set <strong>commission on food net</strong> (percentage of the food amount
         after any cook week discount; never added to the customer bill). The rate for each order is snapshotted when
         the customer pays. Platform default and per-kitchen overrides are set in Admin; commission will not exceed{" "}
         {maxCommissionPercent}% of food net without a separate product change. Customer platform fees and delivery

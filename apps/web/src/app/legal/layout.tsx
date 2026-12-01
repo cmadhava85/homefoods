@@ -1,33 +1,33 @@
-import Link from "next/link";
-import { legal, legalDetailsMissing } from "@/lib/legal";
+"use client";
 
-const LINKS = [
-  ["/legal/terms", "Terms"],
-  ["/legal/cook-terms", "Cook terms"],
-  ["/legal/privacy", "Privacy"],
-  ["/legal/refunds", "Cancellation & refunds"],
-  ["/legal/delivery", "Delivery"],
-  ["/legal/contact", "Contact & grievances"],
-] as const;
+import Link from "next/link";
+import { useLocale } from "@/components/LocaleProvider";
+import { legal, legalDetailsMissing, legalIsConfigured } from "@/lib/legal";
+import { legalNav, legalSetupBanner, type LegalLocale } from "@/lib/legalCopy";
 
 export default function LegalLayout({ children }: { children: React.ReactNode }) {
+  const { locale } = useLocale();
+  const lang: LegalLocale = locale === "ta" ? "ta" : "en";
   const missing = legalDetailsMissing();
   return (
     <main className="legal-page">
-      <nav className="legal-nav" aria-label="Policies">
-        {LINKS.map(([href, label]) => (
+      <nav className="legal-nav" aria-label={lang === "ta" ? "கொள்கைகள்" : "Policies"}>
+        {legalNav[lang].map(({ href, label }) => (
           <Link key={href} href={href}>
             {label}
           </Link>
         ))}
       </nav>
-      {missing.length > 0 ? (
+      {!legalIsConfigured() ? (
         <p className="legal-draft" role="note">
-          Draft — pending legal review. Business details not yet configured: {missing.join(", ")}.
+          {legalSetupBanner[lang](missing)}
         </p>
       ) : null}
       {children}
-      <p className="muted">Effective: {legal.effectiveDate}</p>
+      <p className="muted">
+        {lang === "ta" ? "அமல்: " : "Effective: "}
+        {legal.effectiveDate}
+      </p>
     </main>
   );
 }

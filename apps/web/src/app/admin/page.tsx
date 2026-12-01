@@ -2,11 +2,18 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import {
+  isLikelyUpiVpa,
+  MAX_COOK_COMMISSION_BPS,
+  MAX_PLATFORM_FEE_PAISE,
+} from "@localmeals/domain";
 import { RequireAuth } from "@/components/RequireAuth";
 import { useLocale } from "@/components/LocaleProvider";
 import { authFetch } from "@/lib/auth";
+import { errorText } from "@/lib/http";
 import { adminHref } from "@/lib/adminPath";
 import { CateringAdminPanel } from "./CateringAdminPanel";
+import { AdminWaitlistCard } from "./AdminWaitlistCard";
 import { friendlyServiceDate } from "@/lib/serviceDate";
 
 type Ticket = {
@@ -14,6 +21,7 @@ type Ticket = {
   summary: string;
   status: string;
   orderId: number | null;
+  orderStatus?: string | null;
   category: string;
   source?: string | null;
   cookId?: string | null;
@@ -298,6 +306,7 @@ function AdminInner() {
   const [payOpen, setPayOpen] = useState<Record<number, boolean>>({});
   const [payNoteDraft, setPayNoteDraft] = useState<Record<number, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
+  const [refundLiability, setRefundLiability] = useState<"COOK" | "PLATFORM">("COOK");
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [orderLookup, setOrderLookup] = useState("");
@@ -311,7 +320,13 @@ function AdminInner() {
 
   const refreshCooks = useCallback(() => {
     return authFetch("/admin/cooks")
-      .then((r) => r.json())
+      .then(async (r) => {
+        const json = await r.json();
+        if (!r.ok || !Array.isArray(json)) {
+          throw new Error(errorText(json ?? {}, t("error.generic")));
+        }
+        return json as Cook[];
+      })
       .then((rows: Cook[]) => {
         setCooks(rows);
         const upi: Record<string, string> = {};
@@ -337,7 +352,8 @@ function AdminInner() {
         setPickupOnDraft(pickupOn);
         setDeliveryTypeDraft(deliveryType);
         setCookCommissionDraft(commission);
-      });
+      })
+      .catch((e) => setErr(e instanceof Error ? e.message : String(e)));
   }, []);
 
   const applyPricing = useCallback((p: Pricing) => {
@@ -478,8 +494,17 @@ function AdminInner() {
       setErr("Enter a platform fee in ₹ (0 or more)");
       return;
     }
+    const feePaise = Math.round(fee * 100);
+    if (feePaise > MAX_PLATFORM_FEE_PAISE) {
+      setErr(`Platform fee cannot exceed ₹${(MAX_PLATFORM_FEE_PAISE / 100).toFixed(0)}`);
+      return;
+    }
     if (bps == null) {
       setErr("Enter a commission % (0 or more)");
+      return;
+    }
+    if (bps > MAX_COOK_COMMISSION_BPS) {
+      setErr(`Commission cannot exceed ${(MAX_COOK_COMMISSION_BPS / 100).toFixed(0)}%`);
       return;
     }
     setBusy("pricing");
@@ -488,7 +513,7 @@ function AdminInner() {
     try {
       const res = await authFetch("/admin/pricing", {
         method: "PATCH",
-        body: JSON.stringify({ platformFeePaise: Math.round(fee * 100), cookCommissionBps: bps }),
+        body: JSON.stringify({ platformFeePaise: feePaise, cookCommissionBps: bps }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "Could not save pricing");
@@ -503,11 +528,26 @@ function AdminInner() {
     }
   }
 
+  /** Ops actions: a readable error on failure, the raw result on success. */
+  function showActionResult(res: Response, json: Record<string, unknown>) {
+    if (!res.ok) {
+      setMsg(null);
+      setErr(errorText(json, t("error.generic")));
+      return;
+    }
+    setErr(null);
+    setMsg(JSON.stringify(json));
+  }
+
   function refreshAll() {
     setErr(null);
     authFetch("/admin/tickets")
-      .then((r) => r.json())
-      .then(setTickets);
+      .then(async (r) => {
+        const json = await r.json();
+        if (!r.ok || !Array.isArray(json)) throw new Error(errorText(json ?? {}, t("error.generic")));
+        setTickets(json);
+      })
+      .catch((e) => setErr(e instanceof Error ? e.message : t("error.generic")));
     void refreshCooks();
     void refreshSettlements();
     void refreshFeatures();
@@ -589,41 +629,73 @@ function AdminInner() {
     }
   }
 
-  async function refund(orderId: number, ticketId: number, mode: "FULL" | "FOOD_ONLY") {
-    const res = await authFetch("/internal/ops/refunds", {
-      method: "POST",
-      body: JSON.stringify({
-        orderId,
-        ticketId,
-        mode,
-        reason: "Admin resolution from MVP console",
+  /** One ops action at a time, so a slow refund cannot be clicked twice. */
+  async function runOpsAction(key: string, request: () => Promise<Response>, after?: () => void) {
+    if (busy) return;
+    setBusy(key);
+    try {
+      const res = await request();
+      const json = await res.json();
+      // Reload first: refreshAll() clears the error, so the outcome must be set after it.
+      after?.();
+      showActionResult(res, json);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function refund(orderId: number, ticketId: number, mode: "FULL" | "FOOD_ONLY", delivered: boolean) {
+    return runOpsAction(
+      `ops-refund-${orderId}`,
+      () =>
+        authFetch("/internal/ops/refunds", {
+          method: "POST",
+          body: JSON.stringify({
+            orderId,
+            ticketId,
+            mode,
+            liability: delivered ? refundLiability : "COOK",
+            reason: "Admin resolution from MVP console",
+          }),
+        }),
+      refreshAll,
+    );
+  }
+
+  function hold(orderId: number) {
+    return runOpsAction(`ops-hold-${orderId}`, () =>
+      authFetch("/internal/ops/holds", {
+        method: "POST",
+        body: JSON.stringify({ orderId, reason: "Dispute pending" }),
       }),
-    });
-    setMsg(JSON.stringify(await res.json()));
-    refreshAll();
+    );
   }
 
-  async function hold(orderId: number) {
-    const res = await authFetch("/internal/ops/holds", {
-      method: "POST",
-      body: JSON.stringify({ orderId, reason: "Dispute pending" }),
-    });
-    setMsg(JSON.stringify(await res.json()));
-  }
-
-  async function pause(cookId: string) {
-    const res = await authFetch(`/internal/ops/cooks/${cookId}/pause`, {
-      method: "POST",
-      body: JSON.stringify({ reason: "Ops pause" }),
-    });
-    setMsg(JSON.stringify(await res.json()));
-    void refreshCooks();
+  function pause(cookId: string) {
+    return runOpsAction(
+      `ops-pause-${cookId}`,
+      () =>
+        authFetch(`/internal/ops/cooks/${cookId}/pause`, {
+          method: "POST",
+          body: JSON.stringify({ reason: "Ops pause" }),
+        }),
+      () => void refreshCooks(),
+    );
   }
 
   async function saveCookPayout(cookId: string) {
     const commissionBps = percentTextToBps(cookCommissionDraft[cookId] ?? "");
     if (commissionBps === undefined) {
       setErr("Commission override must be a number (or blank for the default)");
+      return;
+    }
+    if (commissionBps != null && commissionBps > MAX_COOK_COMMISSION_BPS) {
+      setErr(`Commission cannot exceed ${(MAX_COOK_COMMISSION_BPS / 100).toFixed(0)}%`);
+      return;
+    }
+    const upi = (upiDraft[cookId] ?? "").trim();
+    if (upi && !isLikelyUpiVpa(upi)) {
+      setErr("UPI ID looks invalid — use name@handle (e.g. cook@oksbi)");
       return;
     }
     setBusy(`cook-${cookId}`);
@@ -633,12 +705,16 @@ function AdminInner() {
       const res = await authFetch(`/admin/cooks/${cookId}/payout-details`, {
         method: "POST",
         body: JSON.stringify({
-          payoutUpiId: (upiDraft[cookId] ?? "").trim() || null,
+          payoutUpiId: upi || null,
           payoutAccountNote: (noteDraft[cookId] ?? "").trim() || null,
           payoutBeneficiaryRef: (routeDraft[cookId] ?? "").trim() || null,
           pickupLandmark: (landmarkDraft[cookId] ?? "").trim() || null,
           pickupEnabled: Boolean(pickupOnDraft[cookId]),
-          deliveryType: deliveryTypeDraft[cookId] === "PARTNER" ? "PARTNER" : "SELF",
+          deliveryType:
+            features.some((f) => f.key === "partner_delivery_enabled" && f.enabled) &&
+            deliveryTypeDraft[cookId] === "PARTNER"
+              ? "PARTNER"
+              : "SELF",
         }),
       });
       const json = await res.json();
@@ -663,11 +739,17 @@ function AdminInner() {
   }
 
   async function approveCookLive(cookId: string) {
+    if (!window.confirm("Have you checked this kitchen's FSSAI registration? Customers will see it as verified.")) {
+      return;
+    }
     setBusy(`approve-${cookId}`);
     setErr(null);
     setMsg(null);
     try {
-      const res = await authFetch(`/admin/cooks/${cookId}/approve`, { method: "POST", body: "{}" });
+      const res = await authFetch(`/admin/cooks/${cookId}/approve`, {
+        method: "POST",
+        body: JSON.stringify({ fssaiChecked: true }),
+      });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "Approve failed");
       setMsg(`Approved LIVE · ${json.kitchenName ?? cookId}`);
@@ -948,7 +1030,7 @@ function AdminInner() {
                             </div>
                             <div className="muted admin-table-sub">
                               /{c.slugHandle}
-                              {c.pinCode ? ` · PIN ${c.pinCode}` : ""}
+                              {c.pinCode ? ` · ${c.pinCode}` : ""}
                               {c.payoutBeneficiaryRef ? ` · ${c.payoutBeneficiaryRef}` : ""}
                             </div>
                           </td>
@@ -994,6 +1076,7 @@ function AdminInner() {
 
       {tab === "features" ? (
         <section>
+          <AdminWaitlistCard />
           <div className="card">
             <strong>{t("admin.pricingTitle")}</strong>
             <p className="muted" style={{ margin: "0.35rem 0 0" }}>
@@ -1125,14 +1208,14 @@ function AdminInner() {
                 </select>
               </label>
               <label className="admin-ad-field admin-ad-field-pin">
-                <span className="muted">PIN</span>
+                <span className="muted">Area</span>
                 <input
                   value={adForm.pinCode}
-                  maxLength={6}
+                  maxLength={20}
                   onChange={(e) =>
                     setAdForm((f) => ({
                       ...f,
-                      pinCode: e.target.value.replace(/\D/g, "").slice(0, 6),
+                      pinCode: e.target.value,
                     }))
                   }
                 />
@@ -1535,7 +1618,11 @@ function AdminInner() {
               <label className="order-field" style={{ marginTop: "0.55rem" }}>
                 {t("admin.deliveryType")}
                 <select
-                  value={deliveryTypeDraft[c.id] ?? "SELF"}
+                  value={
+                    features.some((f) => f.key === "partner_delivery_enabled" && f.enabled)
+                      ? (deliveryTypeDraft[c.id] ?? "SELF")
+                      : "SELF"
+                  }
                   onChange={(e) =>
                     setDeliveryTypeDraft((prev) => ({
                       ...prev,
@@ -1544,14 +1631,22 @@ function AdminInner() {
                   }
                 >
                   <option value="SELF">{t("admin.deliverySelf")}</option>
-                  <option value="PARTNER">{t("admin.deliveryPartner")}</option>
+                  {features.some((f) => f.key === "partner_delivery_enabled" && f.enabled) ? (
+                    <option value="PARTNER">{t("admin.deliveryPartner")}</option>
+                  ) : null}
                 </select>
               </label>
-              {deliveryTypeDraft[c.id] === "PARTNER" ? (
+              {features.some((f) => f.key === "partner_delivery_enabled" && f.enabled) ? (
+                deliveryTypeDraft[c.id] === "PARTNER" ? (
+                  <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.85rem" }}>
+                    {t("admin.deliveryPartnerHint")}
+                  </p>
+                ) : null
+              ) : (
                 <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.85rem" }}>
-                  {t("admin.deliveryPartnerHint")}
+                  {t("cook.selfDelivery")}
                 </p>
-              ) : null}
+              )}
               <div className="actions">
                 <button
                   className="btn"
@@ -1611,17 +1706,27 @@ function AdminInner() {
               </p>
               {ticket.orderId && ticket.status === "OPEN" ? (
                 <div className="actions">
+                  {ticket.orderStatus === "DELIVERED" ? (
+                    <select
+                      aria-label={t("admin.refundFault")}
+                      value={refundLiability}
+                      onChange={(e) => setRefundLiability(e.target.value as "COOK" | "PLATFORM")}
+                    >
+                      <option value="COOK">{t("admin.faultCook")}</option>
+                      <option value="PLATFORM">{t("admin.faultPlatform")}</option>
+                    </select>
+                  ) : null}
                   <button
                     className="btn"
                     type="button"
-                    onClick={() => refund(ticket.orderId!, ticket.id, "FULL")}
+                    onClick={() => refund(ticket.orderId!, ticket.id, "FULL", ticket.orderStatus === "DELIVERED")}
                   >
                     {t("admin.fullRefund")}
                   </button>
                   <button
                     className="btn secondary"
                     type="button"
-                    onClick={() => refund(ticket.orderId!, ticket.id, "FOOD_ONLY")}
+                    onClick={() => refund(ticket.orderId!, ticket.id, "FOOD_ONLY", ticket.orderStatus === "DELIVERED")}
                   >
                     {t("admin.foodOnly")}
                   </button>
@@ -1903,13 +2008,14 @@ function AdminInner() {
                             );
                             const json = await res.json();
                             if (!res.ok) throw new Error(json.error ?? "Reconcile failed");
-                            if (json.pending) {
-                              setMsg(t("admin.reconcilePaymentPending"));
-                            } else {
-                              setMsg(t("admin.reconcilePaymentOk"));
-                            }
+                            // lookupOrder() clears messages, so show the outcome after it.
                             await lookupOrder();
                             await refreshAttention().catch(() => undefined);
+                            setMsg(
+                              json.pending
+                                ? t("admin.reconcilePaymentPending")
+                                : t("admin.reconcilePaymentOk"),
+                            );
                           } catch (e) {
                             setErr((e as Error).message);
                           } finally {
@@ -1939,14 +2045,16 @@ function AdminInner() {
                               method: "POST",
                               body: JSON.stringify({
                                 mode: "FULL",
+                                liability:
+                                  supportBundle.order.status === "DELIVERED" ? refundLiability : "COOK",
                                 reason: "Admin support refund",
                               }),
                             },
                           );
                           const json = await res.json();
                           if (!res.ok) throw new Error(json.error ?? "Refund failed");
-                          setMsg(t("admin.refunded"));
                           await lookupOrder();
+                          setMsg(t("admin.refunded"));
                         } catch (e) {
                           setErr((e as Error).message);
                         } finally {

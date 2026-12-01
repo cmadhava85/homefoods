@@ -1,3 +1,5 @@
+import { DomainError } from "./errors.js";
+
 export type MealPeriod = "BREAKFAST" | "LUNCH" | "DINNER";
 
 export const MEAL_PERIODS: MealPeriod[] = ["BREAKFAST", "LUNCH", "DINNER"];
@@ -5,6 +7,19 @@ export const MEAL_PERIODS: MealPeriod[] = ["BREAKFAST", "LUNCH", "DINNER"];
 /** All cook cut-offs / delivery windows are Asia/Kolkata wall clocks (no DST). */
 export const APP_TIME_ZONE = "Asia/Kolkata";
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+
+export function isValidServiceDate(iso: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false;
+  const [year, month, day] = iso.split("-").map(Number);
+  if (year < 1 || month < 1 || month > 12 || day < 1) return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return day <= days[month - 1];
+}
+
+function assertServiceDate(iso: string): void {
+  if (!isValidServiceDate(iso)) throw DomainError.badRequest("Invalid service date");
+}
 
 export type AppZoneParts = {
   year: number;
@@ -51,8 +66,11 @@ export function appZoneDateTime(
   minute: number,
   second = 0,
 ): Date {
+  assertServiceDate(serviceDate);
   const [y, m, d] = serviceDate.split("-").map(Number);
-  return new Date(Date.UTC(y, m - 1, d, hour, minute, second) - IST_OFFSET_MS);
+  const dt = new Date(Date.UTC(y, m - 1, d, hour, minute, second));
+  if (y < 100) dt.setUTCFullYear(y);
+  return new Date(dt.getTime() - IST_OFFSET_MS);
 }
 
 export type CutoffConfig = {
@@ -273,8 +291,6 @@ export function serviceDateISO(d = new Date()): string {
 }
 
 export function parseServiceDate(iso: string): Date {
-  const [y, m, d] = iso.split("-").map(Number);
-  if (!y || !m || !d) throw new Error("Invalid service date");
   // Midnight Asia/Kolkata for that calendar day.
   return appZoneDateTime(iso, 0, 0);
 }
@@ -286,10 +302,12 @@ export function addDaysISO(iso: string, days: number): string {
 }
 
 export function dayOfWeekForServiceDate(iso: string): number {
+  assertServiceDate(iso);
   const [y, m, d] = iso.split("-").map(Number);
-  if (!y || !m || !d) throw new Error("Invalid service date");
   // Civil calendar weekday — independent of process TZ (unlike Date#getDay).
-  return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (y < 100) dt.setUTCFullYear(y);
+  return dt.getUTCDay();
 }
 
 export const WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
@@ -309,6 +327,80 @@ export function assertValidDeliveryWindow(window: DeliveryWindow): void {
   const end = window.endHour * 60 + window.endMinute;
   if (end <= start) {
     throw new Error("Delivery window end must be after start");
+  }
+}
+
+/** Inclusive delivery-window bounds per meal (Asia/Kolkata). */
+export type MealDeliveryBand = {
+  startHour: number;
+  startMinute: number;
+  endHour: number;
+  endMinute: number;
+};
+
+export const MEAL_DELIVERY_BANDS: Record<MealPeriod, MealDeliveryBand> = {
+  BREAKFAST: { startHour: 5, startMinute: 0, endHour: 10, endMinute: 30 },
+  LUNCH: { startHour: 11, startMinute: 0, endHour: 15, endMinute: 30 },
+  DINNER: { startHour: 17, startMinute: 0, endHour: 22, endMinute: 30 },
+};
+
+/** Max delivery window length (minutes). */
+export const MAX_DELIVERY_WINDOW_MINUTES = 3 * 60;
+
+/** Cut-off must be this many minutes before delivery start (effective instant). */
+export const MIN_CUTOFF_LEAD_MINUTES = 30;
+
+export function mealDeliveryBand(meal: MealPeriod): MealDeliveryBand {
+  return MEAL_DELIVERY_BANDS[meal];
+}
+
+function minutesOfDay(hour: number, minute: number): number {
+  return hour * 60 + minute;
+}
+
+function formatBandLabel(band: MealDeliveryBand): string {
+  return `${hhmm(band.startHour, band.startMinute)}–${hhmm(band.endHour, band.endMinute)}`;
+}
+
+/**
+ * Delivery window must fit the meal’s typical daypart, end after start, and be ≤ 3 hours.
+ */
+export function assertMealDeliveryWindow(meal: MealPeriod, window: DeliveryWindow): void {
+  assertValidDeliveryWindow(window);
+  const band = mealDeliveryBand(meal);
+  const bandStart = minutesOfDay(band.startHour, band.startMinute);
+  const bandEnd = minutesOfDay(band.endHour, band.endMinute);
+  const start = minutesOfDay(window.startHour, window.startMinute);
+  const end = minutesOfDay(window.endHour, window.endMinute);
+  if (start < bandStart || end > bandEnd) {
+    throw new Error(
+      `${meal} delivery must be within ${formatBandLabel(band)} (got ${formatDeliveryWindowLabel(window)})`,
+    );
+  }
+  if (end - start > MAX_DELIVERY_WINDOW_MINUTES) {
+    throw new Error("Delivery window must be 3 hours or less");
+  }
+}
+
+/**
+ * Cut-off clock must be valid; effective cut-off instant ≥ 30 minutes before delivery start.
+ * Uses `cutoffAt` so previous-calendar-day cutoffs remain allowed when the wall clock is “late”.
+ */
+export function assertMealCutoff(
+  meal: MealPeriod,
+  cutoff: CutoffConfig,
+  window: DeliveryWindow,
+  sampleServiceDate = "2099-01-15",
+): void {
+  assertValidCutoff(cutoff.hour, cutoff.minute);
+  assertMealDeliveryWindow(meal, window);
+  const cutoffInstant = cutoffAt(meal, sampleServiceDate, cutoff, window);
+  const deliveryStart = deliveryWindowStartAt(sampleServiceDate, window);
+  const leadMs = deliveryStart.getTime() - cutoffInstant.getTime();
+  if (leadMs < MIN_CUTOFF_LEAD_MINUTES * 60_000) {
+    throw new Error(
+      `Cut-off must be at least ${MIN_CUTOFF_LEAD_MINUTES} minutes before delivery start`,
+    );
   }
 }
 

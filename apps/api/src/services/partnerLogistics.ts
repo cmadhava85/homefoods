@@ -1,3 +1,4 @@
+import { DomainError } from "@localmeals/domain";
 import { cookProfiles, orders, type Db } from "@localmeals/db";
 import { getLogisticsProvider, isMockLogistics } from "@localmeals/adapters";
 import {
@@ -16,7 +17,7 @@ function kitchenPickupLine(cook: {
   pinCode: string;
   pickupLandmark?: string | null;
 }) {
-  return [cook.kitchenName, cook.pickupLandmark, `PIN ${cook.pinCode}`]
+  return [cook.kitchenName, cook.pickupLandmark, `Area ${cook.pinCode}`]
     .filter(Boolean)
     .join(", ");
 }
@@ -52,7 +53,7 @@ export async function dispatchViaPartner(
     "Partner delivery is turned off by admin",
   );
   if (order.fulfillmentMode === "PICKUP") {
-    throw new Error("Pickup orders do not use partner delivery");
+    throw DomainError.badRequest("Pickup orders do not use partner delivery");
   }
 
   const logistics = getLogisticsProvider();
@@ -149,13 +150,13 @@ export async function confirmPartnerRiderAssigned(
   });
   if (!order) throw new Error("Order not found");
   if (opts.cookId && order.cookId !== opts.cookId) {
-    throw new Error("That order is not for your kitchen");
+    throw DomainError.forbidden("That order is not for your kitchen");
   }
   if (order.status !== "ASSIGNING_RIDER") {
-    throw new Error("Order is not waiting for a rider");
+    throw DomainError.conflict("Order is not waiting for a rider");
   }
   if (!order.partnerShipmentId || order.logisticsMode !== "PARTNER") {
-    throw new Error("Order is not on partner delivery");
+    throw DomainError.conflict("Order is not on partner delivery");
   }
   return applyPartnerShipmentUpdate(db, {
     partnerShipmentId: order.partnerShipmentId,

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useLocale } from "@/components/LocaleProvider";
 import { authFetch } from "@/lib/auth";
+import { errorText } from "@/lib/http";
 import { cateringStatusKey, type CateringBooking, type CateringCombo } from "@/lib/catering";
 import { formatInr } from "@/lib/money";
 
@@ -47,28 +48,44 @@ export function CateringDeskPanel({ slug }: { slug: string }) {
     try {
       const res = await authFetch(path, init);
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Failed");
+      if (!res.ok) throw new Error(errorText(json, t("error.generic")));
       if (ok) setMsg(ok);
-      await load();
-      return true;
     } catch (e) {
-      setErr((e as Error).message);
+      setErr(e instanceof Error ? e.message : t("error.generic"));
+      setBusy(false);
       return false;
+    }
+    // The save succeeded; a failed reload must not report it as failed (that invites duplicates).
+    try {
+      await load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : t("cat.loadFailed"));
     } finally {
       setBusy(false);
     }
+    return true;
   }
 
   const saveSettings = () =>
     settings && run(`/cooks/${slug}/catering/settings`, { method: "PATCH", body: JSON.stringify(settings) }, t("cat.desk.saved"));
 
   async function saveCombo() {
+    const minPlates = Number(form.minPlates);
+    const maxPlates = Number(form.maxPlates);
+    if (!Number.isFinite(minPlates) || !Number.isFinite(maxPlates) || maxPlates < minPlates) {
+      setErr(t("cat.desk.maxBelowMin"));
+      return;
+    }
+    if (desk && (minPlates < desk.limits.minMoq || maxPlates > desk.limits.maxPlates)) {
+      setErr(t("cat.minMax", { min: desk.limits.minMoq, max: desk.limits.maxPlates }));
+      return;
+    }
     const body = {
       name: form.name.trim(),
       contents: form.contents.trim() || null,
       pricePerPlatePaise: Math.round(Number(form.priceRupees) * 100),
-      minPlates: Number(form.minPlates),
-      maxPlates: Number(form.maxPlates),
+      minPlates,
+      maxPlates,
       isVeg: form.isVeg,
     };
     const done = await run(
@@ -142,6 +159,7 @@ export function CateringDeskPanel({ slug }: { slug: string }) {
             <input
               type="number"
               min={desk.limits.minMoq}
+              max={desk.limits.maxPlates}
               value={settings.dailyPlateCap}
               onChange={(e) => setSettings({ ...settings, dailyPlateCap: Number(e.target.value) })}
             />

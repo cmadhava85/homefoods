@@ -5,9 +5,9 @@
 import "dotenv/config";
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { cookProfiles, createDb, closeDb, customerCredits, cutoffLocks, dailyMenus, outbox, payments, orders } from "@localmeals/db";
-import { convenienceFeePaise, GATEWAY_FEE_BPS, lineTotalPaise, serviceDateISO } from "@localmeals/domain";
+import { addDaysISO, convenienceFeePaise, GATEWAY_FEE_BPS, lineGatewayPaise, lineTotalPaise, serviceDateISO } from "@localmeals/domain";
 import { buildApp } from "./app.js";
 import { customerWithAddress, loginCook, testMobile, OPEN_LUNCH_MEAL_SETTINGS } from "./testHelpers.js";
 import { setFeatureFlag } from "./services/featureFlags.js";
@@ -161,6 +161,231 @@ describe("convenience fee + wallet credit + pickup QR", () => {
       await db.update(dailyMenus).set({ isAvailable: false }).where(eq(dailyMenus.id, otherMenu.id));
     }
     assert.equal(await creditBalancePaise(db, c.mobile), 0);
+  });
+
+  it("uses at most the confirmed credit for single and batch checkout", async () => {
+    for (const kind of ["single", "batch"] as const) {
+      const c = await customerWithAddress(app, testMobile(kind === "single" ? "92" : "94"));
+      await addCredit(db, { mobile: c.mobile, amountPaise: 550, reason: "TEST", key: `test_cap_${c.mobile}` });
+      const line = { menuItemId, serviceDate: serviceDateISO(), qty: 1, spice: "NORMAL" };
+      const common = {
+        customerMobile: c.mobile,
+        cookSlug: SLUG,
+        addressId: c.addressId,
+        useCredit: true,
+        expectedCreditPaise: 250,
+      };
+      const res = await app.inject({
+        method: "POST",
+        url: kind === "single" ? "/orders" : "/orders/batch",
+        headers: c.headers,
+        payload: kind === "single" ? { ...common, ...line } : { ...common, lines: [line] },
+      });
+      assert.equal(res.statusCode, 200, res.body);
+      const checkoutLines = kind === "single" ? [res.json()] : res.json().orders;
+      assert.equal(checkoutLines.reduce((sum: number, order: { creditAppliedPaise: number }) => sum + order.creditAppliedPaise, 0), 250);
+      assert.equal(await balance(c), 300);
+    }
+  });
+
+  it("rejects single and batch checkout if the confirmed credit is no longer available", async () => {
+    const c = await customerWithAddress(app, testMobile("93"));
+    await addCredit(db, { mobile: c.mobile, amountPaise: 100, reason: "TEST", key: `test_changed_${c.mobile}` });
+    const common = {
+      customerMobile: c.mobile,
+      cookSlug: SLUG,
+      addressId: c.addressId,
+      useCredit: true,
+      expectedCreditPaise: 250,
+    };
+    const line = { menuItemId, serviceDate: serviceDateISO(), qty: 1, spice: "NORMAL" };
+
+    for (const [url, payload] of [
+      ["/orders", { ...common, ...line }],
+      ["/orders/batch", { ...common, lines: [line] }],
+    ] as const) {
+      const res = await app.inject({ method: "POST", url, headers: c.headers, payload });
+      assert.equal(res.statusCode, 409, res.body);
+      assert.match(res.json().error, /credit.*changed/i);
+      const customerOrders = await db.select().from(orders).where(eq(orders.customerMobile, c.mobile));
+      assert.equal(customerOrders.length, 0);
+      assert.equal(await balance(c), 100);
+    }
+  });
+
+  it("replays an idempotent checkout only when its credit matches the confirmed amount", async () => {
+    for (const kind of ["single", "batch"] as const) {
+      const c = await customerWithAddress(app, testMobile(kind === "single" ? "95" : "96"));
+      await addCredit(db, { mobile: c.mobile, amountPaise: 550, reason: "TEST", key: `test_replay_${c.mobile}` });
+      const line = { menuItemId, serviceDate: serviceDateISO(), qty: 1, spice: "NORMAL" };
+      const common = {
+        customerMobile: c.mobile,
+        cookSlug: SLUG,
+        addressId: c.addressId,
+        useCredit: true,
+        expectedCreditPaise: 250,
+      };
+      const url = kind === "single" ? "/orders" : "/orders/batch";
+      const payload = kind === "single" ? { ...common, ...line } : { ...common, lines: [line] };
+      const headers = { ...c.headers, "idempotency-key": `credit-review-${c.mobile}` };
+
+      const first = await app.inject({ method: "POST", url, headers, payload });
+      assert.equal(first.statusCode, 200, first.body);
+      const replay = await app.inject({ method: "POST", url, headers, payload });
+      assert.equal(replay.statusCode, 200, replay.body);
+      assert.equal(
+        kind === "single" ? replay.json().publicId : replay.json().checkoutId,
+        kind === "single" ? first.json().publicId : first.json().checkoutId,
+      );
+
+      for (const expectedCreditPaise of [0, 250]) {
+        const changed = await app.inject({
+          method: "POST",
+          url,
+          headers,
+          payload: { ...payload, useCredit: false, expectedCreditPaise },
+        });
+        assert.equal(changed.statusCode, 409, changed.body);
+        assert.match(changed.json().error, /credit.*changed/i);
+      }
+      assert.equal(await balance(c), 300);
+    }
+  });
+
+  it("keeps abandoned batch lines intact if the confirmed credit cannot be applied", async () => {
+    const tomorrow = addDaysISO(serviceDateISO(), 1);
+    const nextMenu = await db.query.dailyMenus.findFirst({
+      where: and(eq(dailyMenus.cookId, cook.id), eq(dailyMenus.serviceDate, tomorrow), eq(dailyMenus.mealType, "LUNCH")),
+    });
+    assert.ok(nextMenu);
+    const c = await customerWithAddress(app, testMobile("97"));
+    await addCredit(db, { mobile: c.mobile, amountPaise: 250, reason: "TEST", key: `test_rollback_${c.mobile}` });
+    const headers = { ...c.headers, "idempotency-key": `credit-rollback-${c.mobile}` };
+    const payload = {
+      customerMobile: c.mobile,
+      cookSlug: SLUG,
+      addressId: c.addressId,
+      useCredit: true,
+      expectedCreditPaise: 250,
+      lines: [
+        { menuItemId, serviceDate: serviceDateISO(), qty: 1, spice: "NORMAL" },
+        { menuItemId: nextMenu.id, serviceDate: tomorrow, qty: 1, spice: "NORMAL" },
+      ],
+    };
+    const first = await app.inject({ method: "POST", url: "/orders/batch", headers, payload });
+    assert.equal(first.statusCode, 200, first.body);
+    const [held, failed] = first.json().orders as Array<typeof orders.$inferSelect>;
+    try {
+      await db.delete(payments).where(eq(payments.orderId, held.id));
+      await db.update(orders).set({ status: "FAILED" }).where(eq(orders.id, failed.id));
+      const retry = await app.inject({
+        method: "POST",
+        url: "/orders/batch",
+        headers,
+        payload: { ...payload, expectedCreditPaise: 300 },
+      });
+      assert.equal(retry.statusCode, 409, retry.body);
+      const stillHeld = await reload(held.id);
+      assert.equal(stillHeld.status, "AWAITING_PAYMENT");
+      assert.equal(stillHeld.idempotencyKey, held.idempotencyKey);
+      assert.equal(stillHeld.gatewayTxnId, held.gatewayTxnId);
+      assert.equal(await balance(c), 0);
+    } finally {
+      await db.update(orders)
+        .set({ status: "CANCELLED", idempotencyKey: null, gatewayTxnId: null })
+        .where(inArray(orders.id, [held.id, failed.id]));
+    }
+  });
+
+  it("quotes exactly what single and batch checkout charge, without creating anything", async () => {
+    await setFeatureFlag(db, { key: "convenience_fee_enabled", enabled: true, actor: "test" });
+    try {
+      const tomorrow = addDaysISO(serviceDateISO(), 1);
+      const nextMenu = await db.query.dailyMenus.findFirst({
+        where: and(eq(dailyMenus.cookId, cook.id), eq(dailyMenus.serviceDate, tomorrow), eq(dailyMenus.mealType, "LUNCH")),
+      });
+      assert.ok(nextMenu);
+      for (const kind of ["single", "batch"] as const) {
+        const c = await customerWithAddress(app, testMobile(kind === "single" ? "98" : "99"));
+        await addCredit(db, { mobile: c.mobile, amountPaise: 250, reason: "TEST", key: `test_quote_${c.mobile}` });
+        const common = { customerMobile: c.mobile, cookSlug: SLUG, addressId: c.addressId, useCredit: true };
+        const today = { menuItemId, serviceDate: serviceDateISO(), qty: 1, spice: "NORMAL" };
+        const payload =
+          kind === "single"
+            ? { ...common, ...today }
+            : { ...common, lines: [today, { menuItemId: nextMenu.id, serviceDate: tomorrow, qty: 2, spice: "NORMAL" }] };
+        const url = kind === "single" ? "/orders" : "/orders/batch";
+
+        const quoteRes = await app.inject({ method: "POST", url: `${url}/quote`, headers: c.headers, payload });
+        assert.equal(quoteRes.statusCode, 200, quoteRes.body);
+        const quote = quoteRes.json();
+        assert.equal(quote.creditAppliedPaise, 250);
+        assert.equal(quote.creditBalancePaise, 250);
+        assert.ok(quote.convenienceFeePaise > 0);
+        assert.equal(
+          (await db.select().from(orders).where(eq(orders.customerMobile, c.mobile))).length,
+          0,
+          "a quote creates no order",
+        );
+        assert.equal(await balance(c), 250, "a quote holds no credit");
+
+        const res = await app.inject({
+          method: "POST",
+          url,
+          headers: c.headers,
+          payload: { ...payload, expectedCreditPaise: quote.creditAppliedPaise, expectedChargePaise: quote.chargePaise },
+        });
+        assert.equal(res.statusCode, 200, res.body);
+        const lines: Array<typeof orders.$inferSelect> = kind === "single" ? [res.json()] : res.json().orders;
+        assert.equal(lines.reduce((s, o) => s + lineGatewayPaise(o), 0), quote.chargePaise);
+        const charge = await db.query.payments.findFirst({
+          where: and(eq(payments.orderId, lines[0].id), eq(payments.kind, "CHARGE")),
+        });
+        assert.equal(charge!.amountPaise, quote.chargePaise);
+      }
+    } finally {
+      await setFeatureFlag(db, { key: "convenience_fee_enabled", enabled: false, actor: "test" });
+    }
+  });
+
+  it("rejects checkout when the amount to pay changed after the quote", async () => {
+    const c = await customerWithAddress(app, testMobile("81"));
+    const payload = { customerMobile: c.mobile, cookSlug: SLUG, menuItemId, qty: 1, spice: "NORMAL", addressId: c.addressId };
+    const quote = (await app.inject({ method: "POST", url: "/orders/quote", headers: c.headers, payload })).json();
+    await setFeatureFlag(db, { key: "convenience_fee_enabled", enabled: true, actor: "test" });
+    try {
+      const res = await app.inject({
+        method: "POST",
+        url: "/orders",
+        headers: c.headers,
+        payload: { ...payload, expectedCreditPaise: quote.creditAppliedPaise, expectedChargePaise: quote.chargePaise },
+      });
+      assert.equal(res.statusCode, 409, res.body);
+      assert.match(res.json().error, /amount to pay changed/i);
+      assert.equal((await db.select().from(orders).where(eq(orders.customerMobile, c.mobile))).length, 0);
+
+      const fresh = (await app.inject({ method: "POST", url: "/orders/quote", headers: c.headers, payload })).json();
+      assert.ok(fresh.chargePaise > quote.chargePaise, "the new quote shows the fee");
+    } finally {
+      await setFeatureFlag(db, { key: "convenience_fee_enabled", enabled: false, actor: "test" });
+    }
+  });
+
+  it("lets a customer report only a payment problem on an unpaid order", async () => {
+    const c = await customerWithAddress(app, testMobile("82"));
+    const unpaid = await place(c);
+    const concern = (category: string) =>
+      app.inject({
+        method: "POST",
+        url: `/orders/${unpaid.publicId}/concern`,
+        headers: c.headers,
+        payload: { category, summary: "UPI was deducted but the order still shows unpaid" },
+      });
+    const quality = await concern("QUALITY");
+    assert.equal(quality.statusCode, 400, quality.body);
+    const payment = await concern("PAYMENT");
+    assert.equal(payment.statusCode, 200, payment.body);
+    assert.equal(payment.json().category, "PAYMENT");
   });
 
   it("the per-customer credit lock serialises concurrent checkouts", async () => {

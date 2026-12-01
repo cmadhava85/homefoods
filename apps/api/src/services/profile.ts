@@ -1,3 +1,4 @@
+import { DomainError } from "@localmeals/domain";
 import { eq } from "drizzle-orm";
 import { users, type Db } from "@localmeals/db";
 import { listAddressesForMobile } from "./addresses.js";
@@ -12,8 +13,8 @@ function normalizeMobile(mobile: string) {
 }
 
 function normalizePin(pin: string) {
-  const p = pin.replace(/\D/g, "").slice(0, 6);
-  if (p.length !== 6) throw new Error("PIN code must be 6 digits");
+  const p = pin.trim();
+  if (!/^\d{6}$/.test(p)) throw DomainError.badRequest("Area code must be 6 digits");
   return p;
 }
 
@@ -143,7 +144,7 @@ export async function updateCustomerProfile(
   }
   if (input.preferredLanguage != null) {
     const lang = input.preferredLanguage.trim().toLowerCase().slice(0, 5);
-    if (lang !== "en" && lang !== "ta") throw new Error("Language must be en or ta");
+    if (lang !== "en" && lang !== "ta") throw DomainError.badRequest("Language must be en or ta");
     patch.preferredLanguage = lang;
   }
   if (input.leanWaStatus !== undefined) {

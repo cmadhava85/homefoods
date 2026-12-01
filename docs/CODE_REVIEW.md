@@ -81,7 +81,7 @@ All critical and high findings are fixed in code and covered by tests, including
 
 ## ❓ Product decisions (unchanged)
 
-1. Platform keeps SELF delivery fee?
+1. ~~Platform keeps SELF delivery fee?~~ Decided: the cook gets it when they deliver (see PRODUCT_DECISIONS)
 2. Shared `maxDailyCapacity` across meals?
 3. `FOOD_ONLY` is terminal `REFUNDED`
 4. Cook cancel PAID before cut-off → full refund

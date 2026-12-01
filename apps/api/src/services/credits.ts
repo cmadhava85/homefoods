@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { customerCredits, orders, type DbOrTx } from "@localmeals/db";
 import {
+  DomainError,
   GATEWAY_FEE_BPS,
   lineFoodNetPaise,
   priceCheckoutLines,
@@ -49,11 +50,19 @@ export type CheckoutPricingOptions = {
   useCredit: boolean;
   feeEnabled: boolean;
   paymentMethod: Exclude<PaymentMethod, "CREDIT">;
+  expectedCreditPaise?: number;
+  expectedChargePaise?: number;
 };
 
 export async function checkoutPricingOptions(
   db: DbOrTx,
-  input: { useCredit?: boolean; paymentMethod?: "LINK" | "UPI_QR"; fulfillmentMode?: string },
+  input: {
+    useCredit?: boolean;
+    paymentMethod?: "LINK" | "UPI_QR";
+    fulfillmentMode?: string;
+    expectedCreditPaise?: number;
+    expectedChargePaise?: number;
+  },
 ): Promise<CheckoutPricingOptions> {
   const { getFeatureFlags } = await import("./featureFlags.js");
   const flags = await getFeatureFlags(db as never);
@@ -62,7 +71,30 @@ export async function checkoutPricingOptions(
     useCredit: flags.wallet_credit_enabled === true && input.useCredit !== false,
     feeEnabled: flags.convenience_fee_enabled === true,
     paymentMethod: input.paymentMethod === "UPI_QR" && qrAllowed ? "UPI_QR" : "LINK",
+    expectedCreditPaise: input.expectedCreditPaise,
+    expectedChargePaise: input.expectedChargePaise,
   };
+}
+
+/** The amount the customer confirmed must be the amount the gateway charges. */
+export function assertExpectedCharge(expectedChargePaise: number | undefined, chargePaise: number) {
+  if (expectedChargePaise != null && chargePaise !== expectedChargePaise) {
+    throw new DomainError("error.priceChanged", 409, "checkout_price_changed");
+  }
+}
+
+export function assertExpectedCredit(
+  expectedCreditPaise: number | undefined,
+  lines: readonly { creditAppliedPaise: number }[],
+  useCredit: boolean,
+) {
+  if (
+    expectedCreditPaise != null &&
+    (lines.reduce((sum, line) => sum + line.creditAppliedPaise, 0) !== expectedCreditPaise ||
+      (!useCredit && expectedCreditPaise > 0))
+  ) {
+    throw new DomainError("error.creditChanged", 409, "credit_balance_changed");
+  }
 }
 
 /**
@@ -76,13 +108,17 @@ export async function priceLinesForCustomer(
   opts: CheckoutPricingOptions,
 ) {
   const available = opts.useCredit ? await creditBalancePaise(tx, mobile) : 0;
+  const bps = opts.feeEnabled ? feeBps(opts.paymentMethod) : 0;
   const priced = priceCheckoutLines(bases, {
-    creditAvailablePaise: available,
-    feeBps: opts.feeEnabled ? feeBps(opts.paymentMethod) : 0,
+    creditAvailablePaise:
+      opts.expectedCreditPaise == null ? available : Math.min(available, opts.expectedCreditPaise),
+    feeBps: bps,
   });
+  assertExpectedCredit(opts.expectedCreditPaise, priced, opts.useCredit);
   const gatewayTotal = priced.reduce((s, p) => s + p.gatewayPaise, 0);
+  assertExpectedCharge(opts.expectedChargePaise, gatewayTotal);
   const method: PaymentMethod = gatewayTotal === 0 ? "CREDIT" : opts.paymentMethod;
-  return { priced, gatewayTotal, method };
+  return { priced, gatewayTotal, method, feeBps: bps };
 }
 
 /** Line base before fee/credit, used when building lines. */

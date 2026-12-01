@@ -12,7 +12,7 @@ export function uploadSrc(
   if (!url) return null;
   if (/^https?:\/\//.test(url)) return url;
   const base = publicMenuBase?.trim().replace(/\/+$/, "");
-  const menu = /^\/uploads\/(menu-[A-Za-z0-9._-]+)$/.exec(url);
-  if (base && menu) return `${base}/${menu[1]}`;
+  const publicObject = /^\/uploads\/((?:menu|cook)-[A-Za-z0-9._-]+)$/.exec(url);
+  if (base && publicObject) return `${base}/${publicObject[1]}`;
   return `${API_BASE}${url}`;
 }

@@ -1,3 +1,4 @@
+import { CATERING_MAX_PLATES, CATERING_MIN_MOQ } from "@localmeals/domain";
 import { z } from "zod";
 import { defineOperations } from "../openapi/registry.js";
 import {
@@ -32,7 +33,12 @@ const EventTime = z
   .length(5)
   .regex(/^\d{2}:\d{2}$/)
   .describe("Event start HH:MM (Asia/Kolkata, 06:00–22:59)");
-const Plates = z.number().int().min(1).max(150).describe("Plates");
+const Plates = z
+  .number()
+  .int()
+  .min(CATERING_MIN_MOQ)
+  .max(CATERING_MAX_PLATES)
+  .describe(`Plates (${CATERING_MIN_MOQ}–${CATERING_MAX_PLATES})`);
 const Hours = z.number().int().min(48).max(72).describe("Cut-off hours before event start");
 
 export const SlugParams = z.object({ slug: Slug });
@@ -202,6 +208,8 @@ const CancelOut = z.object({
   booking: Booking,
   refundedPaise: Paise,
   manualRefundDuePaise: Paise,
+  /** Gateway refund failed — ops alerted; admin can retry. */
+  refundFailedPaise: Paise.optional(),
 });
 
 export const cateringOperations = defineOperations([
@@ -371,7 +379,12 @@ export const cateringOperations = defineOperations([
     access: "admin",
     params: BookingParams,
     body: AdminCancelBody,
-    response: z.object({ booking: AdminBooking, refundedPaise: Paise, manualRefundDuePaise: Paise }),
+    response: z.object({
+      booking: AdminBooking,
+      refundedPaise: Paise,
+      manualRefundDuePaise: Paise,
+      refundFailedPaise: Paise.optional(),
+    }),
     errors: { 404: "Booking not found", 409: "Already closed" },
   },
   {
@@ -397,6 +410,21 @@ export const cateringOperations = defineOperations([
     body: CookPaidBody,
     response: z.object({ booking: AdminBooking }),
     errors: { 409: "Booking not completed" },
+  },
+  {
+    method: "post",
+    path: "/admin/catering/bookings/:publicId/retry-refund",
+    operationId: "adminRetryCateringRefunds",
+    summary: "Retry gateway refunds that failed for a catering booking",
+    tags: TAGS,
+    access: "admin",
+    params: BookingParams,
+    body: NoBody,
+    response: z.object({
+      refundedPaise: Paise,
+      refundFailedPaise: Paise,
+    }),
+    errors: { 404: "Booking not found", 409: "No failed refunds to retry" },
   },
   {
     method: "post",

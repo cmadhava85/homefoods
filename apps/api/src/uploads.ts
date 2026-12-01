@@ -1,3 +1,4 @@
+import { DomainError } from "@localmeals/domain";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -83,18 +84,18 @@ export async function saveUploadedImage(
 ) {
   const claimed = MIME_TO_KIND[file.mimetype];
   if (!claimed) {
-    throw new Error("Only JPEG, PNG, WebP, or GIF images are allowed");
+    throw DomainError.badRequest("Only JPEG, PNG, WebP, or GIF images are allowed");
   }
   const buf = await file.toBuffer();
   if (buf.byteLength > 5 * 1024 * 1024) {
-    throw new Error("Image must be under 5MB");
+    throw DomainError.badRequest("Image must be under 5MB");
   }
   const kind = detectImageKind(buf);
   if (!kind) {
-    throw new Error("File content is not a valid image");
+    throw DomainError.badRequest("File content is not a valid image");
   }
   if (kind !== claimed) {
-    throw new Error("Image type does not match file contents");
+    throw DomainError.badRequest("Image type does not match file contents");
   }
   const ext = kind === "jpeg" ? "jpg" : kind;
   const name = `${prefix}-${randomUUID()}.${ext}`;
@@ -139,6 +140,14 @@ export async function saveConcernImage(file: {
   toBuffer: () => Promise<Buffer>;
 }) {
   return saveUploadedImage(file, "concern");
+}
+
+export async function saveCookImage(file: {
+  mimetype: string;
+  filename?: string;
+  toBuffer: () => Promise<Buffer>;
+}) {
+  return saveUploadedImage(file, "cook");
 }
 
 export { openUpload } from "./uploadsIo.js";

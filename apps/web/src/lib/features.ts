@@ -6,7 +6,7 @@ import {
   type FeatureFlagKey,
   type FeatureFlagsMap,
 } from "@localmeals/domain";
-import { API_BASE } from "@/lib/api";
+import { apiFetch } from "./http";
 import { platformFeePaise as fallbackPlatformFeePaise } from "@/lib/soloKitchen";
 
 export type { FeatureFlagKey, FeatureFlagsMap };
@@ -33,7 +33,7 @@ function loadMeta(): Promise<MetaSnapshot> {
     return Promise.resolve(cached.meta);
   }
   if (inflight) return inflight;
-  inflight = fetch(`${API_BASE}/meta/features`)
+  inflight = apiFetch(`/meta/features`)
     .then(async (r) => {
       const json = await r.json();
       if (!r.ok) return fallbackMeta();

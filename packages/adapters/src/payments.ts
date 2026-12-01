@@ -55,6 +55,7 @@ export type GatewayWebhookKind =
   | "PAYOUT_REVERSED"
   | "SETTLEMENT_PROCESSED"
   | "ROUTE_ACCOUNT"
+  | "DISPUTE"
   | "IGNORED";
 
 export type GatewayWebhookEvent = {
@@ -64,6 +65,10 @@ export type GatewayWebhookEvent = {
   gatewayTxnId?: string;
   paymentId?: string;
   refundId?: string;
+  /** Refund receipt we sent (lm_<orderId>_<mode>) — pins a refund webhook to one line. */
+  refundReceipt?: string;
+  /** Razorpay dispute id (disp_…) for payment.dispute.* events. */
+  disputeId?: string;
   transferId?: string;
   payoutId?: string;
   settlementGatewayId?: string;
@@ -407,6 +412,7 @@ export function classifyPaymentWebhook(body: unknown): GatewayWebhookEvent {
         kind: "REFUND_PROCESSED",
         event,
         refundId: refund.id ? String(refund.id) : undefined,
+        refundReceipt: typeof refund.receipt === "string" && refund.receipt ? refund.receipt : undefined,
         paymentId: pay.id ? String(pay.id) : refund.payment_id ? String(refund.payment_id) : undefined,
         gatewayTxnId: notes.gatewayTxnId ?? notes.payment_link_id,
         orderPublicId: notes.orderPublicId,
@@ -536,6 +542,28 @@ export function classifyPaymentWebhook(body: unknown): GatewayWebhookEvent {
         status: String(
           account.activation_status ?? product.activation_status ?? event,
         ),
+        raw: body,
+      };
+    }
+    case "payment.dispute.created":
+    case "payment.dispute.under_review":
+    case "payment.dispute.action_required":
+    case "payment.dispute.won":
+    case "payment.dispute.lost":
+    case "payment.dispute.closed": {
+      const dispute = entityOf(payload, "dispute");
+      const pay = entityOf(payload, "payment");
+      const notes = notesOf(pay);
+      return {
+        kind: "DISPUTE",
+        event,
+        disputeId: dispute.id ? String(dispute.id) : undefined,
+        paymentId: pay.id ? String(pay.id) : dispute.payment_id ? String(dispute.payment_id) : undefined,
+        gatewayTxnId: gatewayLinkIdFromPayment(pay, notes),
+        orderPublicId: orderPublicIdFromPayment(pay, notes),
+        amountPaise: typeof dispute.amount === "number" ? dispute.amount : undefined,
+        notes: { ...notes, ...(dispute.reason_code ? { reasonCode: String(dispute.reason_code) } : {}) },
+        status: event.slice("payment.dispute.".length),
         raw: body,
       };
     }
@@ -904,6 +932,10 @@ export const RAZORPAY_WEBHOOK_EVENTS = [
   "refund.created",
   "refund.processed",
   "refund.failed",
+  "payment.dispute.created",
+  "payment.dispute.won",
+  "payment.dispute.lost",
+  "payment.dispute.closed",
   "transfer.processed",
   "transfer.failed",
   "settlement.processed",

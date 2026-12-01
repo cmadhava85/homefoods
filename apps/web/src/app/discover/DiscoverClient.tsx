@@ -1,13 +1,15 @@
 "use client";
 
+import { apiFetch } from "@/lib/http";
+import { formatInrAmount } from "@/lib/money";
 import { uploadSrc } from "@/lib/uploadUrl";
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { useAuth } from "@/components/AuthProvider";
 import { useLocale } from "@/components/LocaleProvider";
-import { API_BASE } from "@/lib/api";
-import { authFetch } from "@/lib/auth";
+import { authFetch, loginPath } from "@/lib/auth";
+import { flagOn, useFeatureFlags } from "@/lib/features";
 import { friendlyServiceDate } from "@/lib/serviceDate";
 
 type Cook = {
@@ -17,14 +19,26 @@ type Cook = {
   pinCode: string;
   fssaiNumber: string | null;
   lunchCutoff?: string;
+  deliveryWindow?: string | null;
   orderingOpen?: boolean;
   nextServiceDate?: string | null;
   openStatusLabel?: string;
   coverImageUrl?: string | null;
+  photoUrl?: string | null;
+  fromPricePaise?: number | null;
+  cuisineTags?: string[];
+  bio?: string | null;
   platesThisWeek?: number;
   reviews?: { average: number | null; count: number; public: boolean };
   sponsored?: boolean;
 };
+
+function kitchenInitials(name: string) {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
+  return `${parts[0]![0] ?? ""}${parts[1]![0] ?? ""}`.toUpperCase();
+}
 
 type ExternalAd = {
   id: number;
@@ -39,24 +53,22 @@ type MyKitchen = {
   kitchenName: string;
   slugHandle: string;
   followed?: boolean;
+  favorited?: boolean;
   recent?: boolean;
   orderingOpen?: boolean;
   nextServiceDate?: string | null;
   openStatusLabel?: string;
 };
 
-const FALLBACK_IMGS = [
-  "https://images.unsplash.com/photo-1601050690597-df0568f70950?auto=format&fit=crop&w=900&q=80",
-  "https://images.unsplash.com/photo-1585937421612-70a008356fbe?auto=format&fit=crop&w=900&q=80",
-  "https://images.unsplash.com/photo-1547592166-23ac45744acd?auto=format&fit=crop&w=900&q=80",
-  "https://images.unsplash.com/photo-1565557623262-b51c2513a41f?auto=format&fit=crop&w=900&q=80",
-];
+type Recommendation = {
+  slugHandle: string;
+  kitchenName: string;
+  orderingOpen: boolean;
+  reason: "cuisine" | "rated" | "nearby";
+  sharedTags: string[];
+};
 
 const PIN_KEY = "lm_pin";
-
-function imgSrc(url: string | null | undefined, i: number) {
-  return uploadSrc(url) ?? FALLBACK_IMGS[i % FALLBACK_IMGS.length];
-}
 
 export function DiscoverClient() {
   const { user } = useAuth();
@@ -79,12 +91,20 @@ export function DiscoverClient() {
     }
     return t("discover.closedNow");
   }
-  const [pin, setPin] = useState("600119");
-  const [pinDraft, setPinDraft] = useState("600119");
+  const [pin, setPin] = useState("");
+  const [pinDraft, setPinDraft] = useState("");
+  const [pinReady, setPinReady] = useState(false);
   const [kitchens, setKitchens] = useState<Cook[]>([]);
   const [externalAds, setExternalAds] = useState<ExternalAd[]>([]);
   const [mine, setMine] = useState<MyKitchen[]>([]);
+  const flags = useFeatureFlags();
+  const recsOn = flagOn(flags, "recommendations_enabled");
+  const waitlistOn = flagOn(flags, "area_waitlist_enabled");
+  const [recs, setRecs] = useState<Recommendation[]>([]);
+  const [waitlisted, setWaitlisted] = useState<string | null>(null);
+  const [waitlistBusy, setWaitlistBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [pinErr, setPinErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -96,19 +116,27 @@ export function DiscoverClient() {
       }
     } catch {
       /* ignore */
+    } finally {
+      setPinReady(true);
     }
   }, []);
 
   const load = useCallback((p: string) => {
+    if (!/^\d{6}$/.test(p)) {
+      setLoading(false);
+      setKitchens([]);
+      setExternalAds([]);
+      return;
+    }
     setLoading(true);
     setErr(null);
     Promise.all([
-      fetch(`${API_BASE}/kitchens?pin=${encodeURIComponent(p)}`).then(async (r) => {
+      apiFetch(`/kitchens?pin=${encodeURIComponent(p)}`).then(async (r) => {
         const json = await r.json();
         if (!r.ok) throw new Error(json.error ?? "Could not load kitchens");
         return Array.isArray(json) ? (json as Cook[]) : [];
       }),
-      fetch(`${API_BASE}/ads?pin=${encodeURIComponent(p)}`)
+      apiFetch(`/ads?pin=${encodeURIComponent(p)}`)
         .then(async (r) => {
           const json = await r.json();
           if (!r.ok) return [] as ExternalAd[];
@@ -127,8 +155,9 @@ export function DiscoverClient() {
   }, []);
 
   useEffect(() => {
+    if (!pinReady) return;
     load(pin);
-  }, [pin, load]);
+  }, [pin, pinReady, load]);
 
   useEffect(() => {
     if (!user || user.role !== "CUSTOMER") {
@@ -166,12 +195,49 @@ export function DiscoverClient() {
     };
   }, [user]);
 
+  useEffect(() => {
+    if (!recsOn || user?.role !== "CUSTOMER") {
+      setRecs([]);
+      return;
+    }
+    let cancelled = false;
+    authFetch("/me/recommendations")
+      .then(async (r) => {
+        if (!r.ok || cancelled) return;
+        setRecs(((await r.json()).kitchens as Recommendation[]) ?? []);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [recsOn, user, pin]);
+
+  async function joinWaitlist() {
+    setWaitlistBusy(true);
+    setErr(null);
+    try {
+      const res = await authFetch("/me/area-waitlist", {
+        method: "POST",
+        body: JSON.stringify({ pinCode: pin }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? t("error.generic"));
+      setWaitlisted(pin);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : t("error.generic"));
+    } finally {
+      setWaitlistBusy(false);
+    }
+  }
+
   async function applyPin() {
     const next = pinDraft.trim();
     if (!/^\d{6}$/.test(next)) {
-      setErr(t("account.pinInvalid"));
+      setPinErr(t("home.pinInvalid"));
       return;
     }
+    setPinErr(null);
+    setErr(null);
     try {
       localStorage.setItem(PIN_KEY, next);
     } catch {
@@ -193,28 +259,42 @@ export function DiscoverClient() {
   }
 
   return (
-    <main className="discover-page">
+    <main className="discover-page" aria-busy={loading}>
       <header className="discover-hero">
         <div className="discover-hero-copy">
-          <p className="discover-kicker">Pin {pin}</p>
+          <p className="discover-kicker">
+            {t("discover.areaKicker", { area: pin ? `PIN ${pin}` : t("discover.areaPrompt") })}
+          </p>
           <h1>{t("discover.title")}</h1>
           <p className="discover-lead">{t("discover.lead")}</p>
-          <div className="discover-pin">
+          <form
+            className="discover-pin"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void applyPin();
+            }}
+          >
             <label>
               <span className="muted">{t("discover.yourPin")}</span>
               <input
                 type="text"
                 inputMode="numeric"
-                maxLength={6}
+                maxLength={20}
+                placeholder={t("discover.pinPlaceholder")}
                 value={pinDraft}
-                onChange={(e) => setPinDraft(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                onChange={(e) => {
+                  setPinDraft(e.target.value);
+                  if (pinErr) setPinErr(null);
+                }}
                 aria-label={t("discover.yourPin")}
+                aria-invalid={pinErr ? true : undefined}
+                aria-describedby={pinErr ? "discover-pin-error" : undefined}
               />
             </label>
-            <button className="btn sm" type="button" onClick={applyPin}>
-              {t("common.update")}
+            <button className="btn sm" type="submit">
+              {pin ? t("common.update") : t("discover.noPinCta")}
             </button>
-          </div>
+          </form>
         </div>
       </header>
 
@@ -233,7 +313,11 @@ export function DiscoverClient() {
               >
                 <span className="discover-yours-name">{k.kitchenName}</span>
                 <span className="discover-yours-meta">
-                  {k.followed ? t("common.following") : t("common.recent")}
+                  {k.favorited
+                    ? t("kitchen.saved")
+                    : k.followed
+                      ? t("common.following")
+                      : t("common.recent")}
                   {" · "}
                   {k.orderingOpen
                     ? t("common.open")
@@ -247,8 +331,47 @@ export function DiscoverClient() {
         </section>
       ) : null}
 
-      {loading ? <p className="muted discover-status">{t("discover.loading")}</p> : null}
-      {err ? <p className="err">{err}</p> : null}
+      {recs.length > 0 ? (
+        <section className="discover-yours" aria-label={t("growth.recTitle")}>
+          <div className="discover-section-head">
+            <h2>{t("growth.recTitle")}</h2>
+          </div>
+          <div className="discover-yours-strip">
+            {recs.map((k) => (
+              <Link
+                key={k.slugHandle}
+                href={`/kitchen/${k.slugHandle}`}
+                className={`discover-yours-chip${k.orderingOpen ? " open" : ""}`}
+              >
+                <span className="discover-yours-name">{k.kitchenName}</span>
+                <span className="discover-yours-meta">
+                  {k.reason === "cuisine"
+                    ? t("growth.recCuisine", { tags: k.sharedTags.join(", ") })
+                    : k.reason === "rated"
+                      ? t("growth.recRated")
+                      : t("growth.recNearby")}
+                </span>
+              </Link>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      {loading ? (
+        <p className="muted discover-status" role="status" aria-live="polite">
+          {t("discover.loading")}
+        </p>
+      ) : null}
+      {pinErr ? (
+        <p className="err" id="discover-pin-error" role="alert">
+          {pinErr}
+        </p>
+      ) : null}
+      {err ? (
+        <p className="err" role="alert">
+          {err}
+        </p>
+      ) : null}
 
       {!loading && externalAds.length > 0 ? (
         <section className="discover-ads" aria-label={t("discover.sponsored")}>
@@ -279,34 +402,42 @@ export function DiscoverClient() {
         </section>
       ) : null}
 
-      {!loading && !err && kitchens.length === 0 ? (
+      {!loading && !err && !pin ? (
+        <div className="card empty-card" role="status">
+          <h2>{t("discover.noPinTitle")}</h2>
+          <p className="muted">{t("discover.noPinHint")}</p>
+        </div>
+      ) : null}
+
+      {!loading && !err && pin && kitchens.length === 0 ? (
         <div className="card empty-card">
           <h2>{t("discover.emptyTitle", { pin })}</h2>
-          <p className="muted">{t("discover.emptyHint")}</p>
-          {pin !== "600119" ? (
-            <div className="discover-empty-actions">
+          <p className="muted">{t("discover.emptyHint", { pin })}</p>
+          {waitlistOn ? (
+            waitlisted === pin ? (
+              <p className="ok" role="status">{t("growth.waitlistDone", { pin })}</p>
+            ) : user?.role === "CUSTOMER" ? (
               <button
                 type="button"
-                className="btn mustard"
-                onClick={() => {
-                  setPinDraft("600119");
-                  try {
-                    localStorage.setItem(PIN_KEY, "600119");
-                  } catch {
-                    /* ignore */
-                  }
-                  setPin("600119");
-                }}
+                className="btn"
+                disabled={waitlistBusy}
+                onClick={() => void joinWaitlist()}
               >
-                {t("discover.tryStagingPin")}
+                {t("growth.waitlistCta", { pin })}
               </button>
-            </div>
+            ) : (
+              <Link className="btn secondary" href={loginPath("CUSTOMER", "/discover")}>
+                {t("growth.waitlistSignIn", { pin })}
+              </Link>
+            )
           ) : null}
         </div>
       ) : null}
 
       <div className="discover-grid">
-        {kitchens.map((k, i) => (
+        {kitchens.map((k, i) => {
+          const portrait = uploadSrc(k.photoUrl) || uploadSrc(k.coverImageUrl);
+          return (
           <Link
             key={k.id}
             href={`/kitchen/${k.slugHandle}`}
@@ -314,30 +445,53 @@ export function DiscoverClient() {
             style={{ animationDelay: `${i * 70}ms` }}
           >
             <div className="kitchen-tile-media-wrap">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                className="kitchen-tile-media"
-                src={imgSrc(k.coverImageUrl, i)}
-                alt=""
-              />
+              {uploadSrc(k.coverImageUrl) ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  className="kitchen-tile-media"
+                  src={uploadSrc(k.coverImageUrl) ?? undefined}
+                  alt=""
+                />
+              ) : (
+                // No stock food photos: they could be mistaken for this kitchen's meals.
+                <div className="kitchen-tile-media kitchen-tile-placeholder">
+                  <span>{t("discover.photoPending")}</span>
+                </div>
+              )}
               <div className="kitchen-tile-shade" />
-              <span className={`kitchen-tile-status${k.orderingOpen ? " open" : ""}`}>
-                {k.orderingOpen ? t("common.openNow") : t("common.closed")}
-              </span>
               {k.sponsored ? (
                 <span className="kitchen-tile-sponsored">{t("discover.sponsored")}</span>
               ) : null}
+              {portrait ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  className="kitchen-tile-avatar"
+                  src={portrait}
+                  alt=""
+                />
+              ) : (
+                <span className="kitchen-tile-avatar kitchen-tile-avatar-fallback" aria-hidden>
+                  {kitchenInitials(k.kitchenName)}
+                </span>
+              )}
               <h2 className="kitchen-tile-title">{k.kitchenName}</h2>
             </div>
             <div className="kitchen-tile-body">
               <ul className="meta-list tile-meta">
-                <li>FSSAI {k.fssaiNumber}</li>
+                {k.cuisineTags && k.cuisineTags.length > 0 ? (
+                  <li>{k.cuisineTags.slice(0, 3).join(" · ")}</li>
+                ) : null}
                 <li>{openLabel(k)}</li>
+                {typeof k.fromPricePaise === "number" && k.fromPricePaise > 0 ? (
+                  <li>{t("discover.fromPrice", { amount: formatInrAmount(k.fromPricePaise) })}</li>
+                ) : null}
+                {k.deliveryWindow ? (
+                  <li>{t("discover.window", { window: k.deliveryWindow })}</li>
+                ) : null}
                 {typeof k.platesThisWeek === "number" && k.platesThisWeek > 0 ? (
                   <li>{t("discover.platesWeek", { n: k.platesThisWeek })}</li>
-                ) : (
-                  <li>{t("discover.building")}</li>
-                )}
+                ) : null}
+                {k.bio ? <li className="kitchen-tile-bio">{k.bio}</li> : null}
                 {k.reviews?.public && k.reviews.average != null ? (
                   <li>
                     {t("discover.reviews", {
@@ -345,14 +499,13 @@ export function DiscoverClient() {
                       count: k.reviews.count,
                     })}
                   </li>
-                ) : (
-                  <li>{t("common.newKitchen")}</li>
-                )}
+                ) : null}
               </ul>
               <span className="tile-cta-link">{t("discover.seeMenu")}</span>
             </div>
           </Link>
-        ))}
+          );
+        })}
       </div>
     </main>
   );

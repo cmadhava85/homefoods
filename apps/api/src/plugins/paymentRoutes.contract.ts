@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { defineOperations } from "../openapi/registry.js";
-import { Count, OrderStatus, Text, Uuid } from "../openapi/shared.js";
+import { Count, OrderOrCheckoutId, OrderStatus, Text, Uuid } from "../openapi/shared.js";
 import { JsonObject, OrderRow, PaidOrder, SettlementRow } from "./adminShared.contract.js";
 
 /**
@@ -24,7 +24,7 @@ export const MockConfirmBody = z
 
 export const ConfirmReturnBody = z
   .object({
-    publicId: z.string().min(3).max(20).describe("LM-… or CHK-…"),
+    publicId: OrderOrCheckoutId,
     paymentLinkId: z.string().max(100).optional(),
     paymentId: z.string().max(100).optional(),
     linkStatus: z.string().max(30).optional().describe("Ignored — status is re-fetched from the gateway"),

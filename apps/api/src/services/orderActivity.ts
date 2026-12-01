@@ -1,3 +1,4 @@
+import { DomainError } from "@localmeals/domain";
 import { and, desc, eq, gte, lt, or, sql } from "drizzle-orm";
 import { orders, outbox, platformEventLedger, type Db } from "@localmeals/db";
 import {
@@ -405,7 +406,7 @@ export async function searchAdminOrders(
 
   if (opts.serviceDate?.trim()) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(opts.serviceDate.trim())) {
-      throw new Error("serviceDate must be YYYY-MM-DD");
+      throw DomainError.badRequest("serviceDate must be YYYY-MM-DD");
     }
     clauses.push(eq(orders.serviceDate, opts.serviceDate.trim()));
   }
@@ -413,7 +414,7 @@ export async function searchAdminOrders(
   if (opts.status?.trim()) {
     const status = opts.status.trim();
     if (!(ORDER_STATES as readonly string[]).includes(status)) {
-      throw new Error("Unknown order status");
+      throw DomainError.badRequest("Unknown order status");
     }
     clauses.push(eq(orders.status, status as OrderState));
   }

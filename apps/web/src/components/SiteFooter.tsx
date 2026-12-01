@@ -1,9 +1,11 @@
 "use client";
 
 import Link from "next/link";
+import { FREE_SELF_DELIVERY_KM } from "@localmeals/domain";
 import { useAuth } from "@/components/AuthProvider";
 import { useLocale } from "@/components/LocaleProvider";
 import { flagOn, useFeatureFlags, usePlatformFeePaise } from "@/lib/features";
+import { BRAND_NAME } from "@/lib/brand";
 import { hideCookOnboard, isSoloKitchenMode, kitchensBrowseHref } from "@/lib/soloKitchen";
 
 export function SiteFooter() {
@@ -17,15 +19,21 @@ export function SiteFooter() {
   const ordersHref = customer ? "/orders" : "/login?role=customer&next=/orders";
   const familyHref = customer ? "/family" : "/login?role=customer&next=/family";
 
-  // Only advertise features that are switched on; chips with a page are links.
-  const whatsNew: Array<{ label: string; href?: string }> = [
+  // Live chips are flag-on (or always-on reorder). Coming chips stay unlabeled as core MVP.
+  const whatsNewLive: Array<{ label: string; href?: string }> = [
     flagOn(flags, "kitchen_follow_enabled") ? { label: t("discover.yours"), href: browse } : null,
     { label: t("orders.reorder"), href: ordersHref },
     flagOn(flags, "reviews_enabled") ? { label: t("kitchen.reviews") } : null,
-    flagOn(flags, "child_pays_enabled") ? { label: t("footer.family"), href: familyHref } : null,
+    flagOn(flags, "child_pays_enabled")
+      ? { label: t("footer.familyOptional"), href: familyHref }
+      : null,
     flagOn(flags, "week_discount_enabled") ? { label: t("cart.payWeek") } : null,
     flagOn(flags, "pickup_enabled") ? { label: t("cart.pickup") } : null,
   ].filter((item): item is { label: string; href?: string } => item !== null);
+  const whatsNewComing: string[] = [
+    !flagOn(flags, "child_pays_enabled") ? t("footer.familyOptional") : null,
+    !flagOn(flags, "week_discount_enabled") ? t("cart.payWeek") : null,
+  ].filter((label): label is string => Boolean(label));
 
   return (
     <footer className="site-footer">
@@ -33,7 +41,7 @@ export function SiteFooter() {
         <div className="site-footer-grid">
           <div className="site-footer-brand">
             <Link href="/" className="brand site-footer-logo">
-              LocalMeals
+              {BRAND_NAME}
             </Link>
             <p className="site-footer-blurb">{t("footer.blurb")}</p>
           </div>
@@ -52,9 +60,14 @@ export function SiteFooter() {
               <li>
                 <Link href={ordersHref}>{t("footer.myOrders")}</Link>
               </li>
+              {customer ? (
+                <li>
+                  <Link href="/account">{t("footer.favorites")}</Link>
+                </li>
+              ) : null}
               {flagOn(flags, "child_pays_enabled") ? (
                 <li>
-                  <Link href={familyHref}>{t("footer.family")}</Link>
+                  <Link href={familyHref}>{t("footer.familyOptional")}</Link>
                 </li>
               ) : null}
             </ul>
@@ -115,8 +128,8 @@ export function SiteFooter() {
         </div>
 
         <div className="site-footer-whats-new" aria-label={t("footer.whatsNew")}>
-          <span className="site-footer-whats-label">{t("footer.whatsNew")}</span>
-          {whatsNew.map(({ label, href }) =>
+          <span className="site-footer-whats-label">{t("footer.whatsNewLive")}</span>
+          {whatsNewLive.map(({ label, href }) =>
             href ? (
               <Link key={label} href={href} className="site-footer-chip">
                 {label}
@@ -127,15 +140,25 @@ export function SiteFooter() {
               </span>
             ),
           )}
+          {whatsNewComing.length > 0 ? (
+            <>
+              <span className="site-footer-whats-label">{t("footer.comingChip")}</span>
+              {whatsNewComing.map((label) => (
+                <span key={`coming-${label}`} className="site-footer-chip is-coming">
+                  {label}
+                </span>
+              ))}
+            </>
+          ) : null}
         </div>
 
         <div className="site-footer-meta">
           <span>
             {isSoloKitchenMode()
-              ? `Home-cooked by one kitchen · free delivery · ${
+              ? `${BRAND_NAME} · one kitchen · free delivery within ${FREE_SELF_DELIVERY_KM} km · ${
                   platformFeePaise > 0
                     ? `₹${(platformFeePaise / 100).toFixed(0)} platform fee per checkout`
-                    : "no platform fee"
+                    : "no platform fee at launch"
                 }`
               : t("footer.metaFee")}
           </span>

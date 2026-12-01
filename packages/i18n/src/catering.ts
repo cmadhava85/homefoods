@@ -50,7 +50,7 @@ export const cateringMessages = {
 
     "cat.desk.title": "Party / bulk orders",
     "cat.desk.blurb":
-      "Sell combos for small functions. Customers pay 50% to book and the rest before the event. You keep the food price minus the LocalMeals commission.",
+      "Sell combos for small functions. Customers pay 50% to book and the rest before the event. You keep the food price minus the HomeSamayal commission.",
     "cat.desk.enable": "Take party orders",
     "cat.desk.cutoff": "Booking closes (hours before event)",
     "cat.desk.cap": "Max party plates per day",
@@ -63,6 +63,7 @@ export const cateringMessages = {
     "cat.desk.price": "Price per plate (₹)",
     "cat.desk.min": "Min plates",
     "cat.desk.max": "Max plates",
+    "cat.desk.maxBelowMin": "Max plates must be at least the minimum",
     "cat.desk.hide": "Hide",
     "cat.desk.show": "Show",
     "cat.desk.hidden": "Hidden",
@@ -132,7 +133,7 @@ export const cateringMessages = {
 
     "cat.desk.title": "விசேஷ / மொத்த ஆர்டர்கள்",
     "cat.desk.blurb":
-      "சிறு விசேஷங்களுக்கு காம்போக்களை விற்கவும். வாடிக்கையாளர் 50% செலுத்தி பதிவு செய்து, மீதியை நிகழ்ச்சிக்கு முன் செலுத்துவார். LocalMeals கமிஷன் போக மீதி உணவு விலை உங்களுக்கே.",
+      "சிறு விசேஷங்களுக்கு காம்போக்களை விற்கவும். வாடிக்கையாளர் 50% செலுத்தி பதிவு செய்து, மீதியை நிகழ்ச்சிக்கு முன் செலுத்துவார். HomeSamayal கமிஷன் போக மீதி உணவு விலை உங்களுக்கே.",
     "cat.desk.enable": "விசேஷ ஆர்டர்களை ஏற்கவும்",
     "cat.desk.cutoff": "பதிவு முடியும் நேரம் (நிகழ்ச்சிக்கு முன் மணி நேரம்)",
     "cat.desk.cap": "ஒரு நாளுக்கு அதிகபட்ச விசேஷ இலைகள்",
@@ -145,6 +146,7 @@ export const cateringMessages = {
     "cat.desk.price": "ஒரு இலைக்கு விலை (₹)",
     "cat.desk.min": "குறைந்தபட்ச இலைகள்",
     "cat.desk.max": "அதிகபட்ச இலைகள்",
+    "cat.desk.maxBelowMin": "அதிகபட்சம் குறைந்தபட்சத்தை விட குறைவாக இருக்கக் கூடாது",
     "cat.desk.hide": "மறை",
     "cat.desk.show": "காட்டு",
     "cat.desk.hidden": "மறைக்கப்பட்டது",

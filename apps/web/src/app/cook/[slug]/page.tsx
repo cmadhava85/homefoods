@@ -1,5 +1,6 @@
 "use client";
 
+import { apiFetch, errorText } from "@/lib/http";
 import { uploadSrc } from "@/lib/uploadUrl";
 
 import { useParams, useRouter } from "next/navigation";
@@ -7,14 +8,22 @@ import { useCallback, useEffect, useState } from "react";
 import { RequireAuth } from "@/components/RequireAuth";
 import { useAuth } from "@/components/AuthProvider";
 import { useLocale } from "@/components/LocaleProvider";
-import { API_BASE } from "@/lib/api";
 import { authFetch } from "@/lib/auth";
 import { flagOn, loadFeatureFlags, useFeatureFlags } from "@/lib/features";
 import { prepareMenuPhoto } from "@/lib/menuImage";
 import { groupCookStops, type CookStopGroup } from "@/lib/cookStops";
+import { prepTotals } from "@/lib/cookPrep";
 import { cookNextAction, customerStatusLabel, statusTone } from "@/lib/orderStatus";
+import {
+  assertMealCutoff,
+  assertMealDeliveryWindow,
+  assertPlatePriceRupees,
+  ITEM_NAME_MAX,
+  PLATE_PRICE_RUPEES_MAX,
+} from "@localmeals/domain";
 import type { MsgKey } from "@localmeals/i18n";
 import { CookDeskHero } from "./CookDeskHero";
+import { CookIdentityCard } from "./CookIdentityCard";
 import { CookSettingsCards } from "./CookSettingsCards";
 import { CateringDeskPanel } from "./CateringDeskPanel";
 import type { DeskReview, Manifest, MealType, MenuItem, WaFeedItem } from "./types";
@@ -80,6 +89,7 @@ function CookDeskInner() {
     friendlyServiceDate(iso, locale, { today: t("common.today"), tomorrow: t("common.tomorrow") });
   const dayLabels = DAY_KEYS.map((k) => t(k));
   const mealTabs = MEAL_IDS.map((id) => ({ id, label: t(MEAL_KEYS[id]) }));
+  const mealName = (id: string) => t(MEAL_KEYS[id as keyof typeof MEAL_KEYS] ?? "meal.lunch");
   const payoutStatusLabel = (status: string) => {
     if (status === "PAID") return t("cook.payoutPaid");
     if (status === "PENDING") return t("cook.payoutAwaiting");
@@ -183,6 +193,9 @@ function CookDeskInner() {
   const [boostCampaigns, setBoostCampaigns] = useState<
     Array<{ id: number; status: string; title: string; endsAt: string | null }>
   >([]);
+  const [identityPhotoUrl, setIdentityPhotoUrl] = useState<string | null>(null);
+  const [identityBio, setIdentityBio] = useState("");
+  const [identityTags, setIdentityTags] = useState<string[]>([]);
 
   const [itemName, setItemName] = useState("");
   const [itemNameTa, setItemNameTa] = useState("");
@@ -244,7 +257,7 @@ function CookDeskInner() {
             }
           }
         })
-        .catch((e) => setErr(String(e)));
+        .catch((e) => setErr(e instanceof Error ? e.message : t("error.generic")));
     },
     [slug, tab, targetDate, mealType],
   );
@@ -291,21 +304,24 @@ function CookDeskInner() {
     const date = targetDate || serviceDate;
     const q = date ? `?date=${encodeURIComponent(date)}` : "";
     authFetch(`/cooks/${slug}/late-pending${q}`)
-      .then((r) => r.json())
-      .then((json: { orders?: typeof latePending }) => {
-        setLatePending(json.orders ?? []);
+      .then(async (r) => {
+        const json = await r.json();
+        // Keep the last list on failure: an empty list would hide requests that need an answer.
+        if (!r.ok) return setErr(errorText(json, t("cook.pendingLoadFailed")));
+        setLatePending(Array.isArray(json.orders) ? json.orders : []);
       })
-      .catch(() => setLatePending([]));
+      .catch(() => setErr(t("cook.pendingLoadFailed")));
   }, [slug, targetDate, serviceDate]);
 
   const loadCancelPending = useCallback(() => {
     // No date filter — show every pending cancel ask from today forward (week cart).
     authFetch(`/cooks/${slug}/cancel-pending`)
-      .then((r) => r.json())
-      .then((json: { orders?: typeof cancelPending }) => {
-        setCancelPending(json.orders ?? []);
+      .then(async (r) => {
+        const json = await r.json();
+        if (!r.ok) return setErr(errorText(json, t("cook.pendingLoadFailed")));
+        setCancelPending(Array.isArray(json.orders) ? json.orders : []);
       })
-      .catch(() => setCancelPending([]));
+      .catch(() => setErr(t("cook.pendingLoadFailed")));
   }, [slug]);
 
   const loadReviews = useCallback(() => {
@@ -317,7 +333,7 @@ function CookDeskInner() {
         setReviewSummary(json.summary ?? null);
         if (typeof json.softLaunchMin === "number") setReviewSoftMin(json.softLaunchMin);
       })
-      .catch((e) => setErr(String(e)));
+      .catch((e) => setErr(e instanceof Error ? e.message : t("error.generic")));
   }, [slug]);
 
   const loadBoosts = useCallback(() => {
@@ -391,7 +407,7 @@ function CookDeskInner() {
       // Platform kill switches (authoritative) — shared client cache.
       loadFeatureFlags().catch(() => null),
       // Kitchen deliveryType is on the public cook DTO even when meal-settings omits delivery.
-      fetch(`${API_BASE}/kitchens/${slug}/menu`)
+      apiFetch(`/kitchens/${slug}/menu`)
         .then(async (r) =>
           r.ok
             ? ((await r.json()) as { cook?: { deliveryType?: string } })
@@ -464,7 +480,7 @@ function CookDeskInner() {
         body: JSON.stringify({ reply }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Reply failed");
+      if (!res.ok) throw new Error(json.error ?? t("error.generic"));
       setMsg(t("cook.replyPosted"));
       setReplyDraft((d) => ({ ...d, [reviewId]: "" }));
       setReplyEditing((d) => ({ ...d, [reviewId]: false }));
@@ -536,6 +552,15 @@ function CookDeskInner() {
         }
       })
       .catch((e) => setErr(e instanceof Error ? e.message : String(e)));
+    void authFetch(`/cooks/${slug}/identity`)
+      .then(async (r) => {
+        const json = await r.json();
+        if (!r.ok) return;
+        setIdentityPhotoUrl(json.photoUrl ?? json.cook?.photoUrl ?? null);
+        setIdentityBio(json.bio ?? json.cook?.bio ?? "");
+        setIdentityTags(Array.isArray(json.cuisineTags) ? json.cuisineTags : []);
+      })
+      .catch(() => undefined);
     loadMenu(tab, targetDate || undefined);
     loadWaFeed();
     loadLatePending();
@@ -621,6 +646,19 @@ function CookDeskInner() {
   }
 
   async function saveCutoff() {
+    setErr(null);
+    const window = {
+      startHour: winStartH,
+      startMinute: winStartM,
+      endHour: winEndH,
+      endMinute: winEndM,
+    };
+    try {
+      assertMealCutoff(mealType, { hour, minute }, window);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : t("error.generic"));
+      return;
+    }
     const res = await authFetch(`/cooks/${slug}/meal-settings/${mealType}`, {
       method: "PATCH",
       body: JSON.stringify({ cutoffHour: hour, cutoffMinute: minute }),
@@ -630,21 +668,28 @@ function CookDeskInner() {
       setErr(json.error ?? "Could not save cut-off");
       return;
     }
-    setMsg(`${mealType} cut-off saved`);
+    setMsg(t("cook.cutoffSaved", { meal: mealName(mealType) }));
     load();
   }
 
   async function saveDeliveryWindow() {
+    setErr(null);
+    const window = {
+      startHour: winStartH,
+      startMinute: winStartM,
+      endHour: winEndH,
+      endMinute: winEndM,
+    };
+    try {
+      assertMealDeliveryWindow(mealType, window);
+      assertMealCutoff(mealType, { hour, minute }, window);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : t("error.generic"));
+      return;
+    }
     const res = await authFetch(`/cooks/${slug}/meal-settings/${mealType}`, {
       method: "PATCH",
-      body: JSON.stringify({
-        deliveryWindow: {
-          startHour: winStartH,
-          startMinute: winStartM,
-          endHour: winEndH,
-          endMinute: winEndM,
-        },
-      }),
+      body: JSON.stringify({ deliveryWindow: window }),
     });
     const json = await res.json();
     if (!res.ok) {
@@ -652,7 +697,7 @@ function CookDeskInner() {
       return;
     }
     const meal = json.meals?.find((m: { mealType: string }) => m.mealType === mealType);
-    setMsg(`Delivery window ${meal?.deliveryWindowLabel ?? "saved"}`);
+    setMsg(t("cook.windowSaved", { window: meal?.deliveryWindowLabel ?? "" }));
     load();
   }
 
@@ -668,7 +713,7 @@ function CookDeskInner() {
     }
     setWeekPct(json.weekDiscountPercent ?? 0);
     setWeekMinDays(json.weekDiscountMinDays ?? 3);
-    setMsg(json.label ? `Week discount: ${json.label}` : "Week discount turned off");
+    setMsg(json.label ? t("cook.weekDiscountSaved", { label: json.label }) : t("cook.weekDiscountOff"));
   }
 
   async function savePickupSettings() {
@@ -876,7 +921,7 @@ function CookDeskInner() {
       return;
     }
     setMealEnabled(enabled);
-    setMsg(`${mealType} ${enabled ? "enabled" : "disabled"}`);
+    setMsg(t(enabled ? "cook.mealOn" : "cook.mealOff", { meal: mealName(mealType) }));
     load();
   }
 
@@ -890,7 +935,7 @@ function CookDeskInner() {
       body: fd,
     });
     const json = await res.json();
-    if (!res.ok) throw new Error(json.error ?? "Photo upload failed");
+    if (!res.ok) throw new Error(json.error ?? t("error.generic"));
     return json.url as string;
   }
 
@@ -934,7 +979,11 @@ function CookDeskInner() {
         const res = await authFetch(`/cooks/${slug}/menu/${item.id}`, { method: "DELETE" });
         if (res.ok) removed += 1;
       }
-      setMsg(t("cook.clearDayDone", { n: removed }));
+      if (removed < items.length) {
+        setErr(t("cook.clearDayPartial", { removed, total: items.length }));
+      } else {
+        setMsg(t("cook.clearDayDone", { n: removed }));
+      }
       loadMenu(tab, targetDate || undefined);
     } catch (e) {
       setErr((e as Error).message);
@@ -945,6 +994,13 @@ function CookDeskInner() {
 
   async function addMenuItem() {
     if (!confirmPostOntoBusyDay()) return;
+    const rupees = Number(priceRupees);
+    try {
+      assertPlatePriceRupees(rupees);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : t("error.generic"));
+      return;
+    }
     setSavingMenu(true);
     setErr(null);
     try {
@@ -956,7 +1012,7 @@ function CookDeskInner() {
           ? {
               itemName,
               itemNameTa: itemNameTa.trim() || null,
-              priceRupees: Number(priceRupees),
+              priceRupees: rupees,
               isVeg,
               portionNote: portionNote.trim() || null,
               weekly: true,
@@ -969,7 +1025,7 @@ function CookDeskInner() {
           : {
               itemName,
               itemNameTa: itemNameTa.trim() || null,
-              priceRupees: Number(priceRupees),
+              priceRupees: rupees,
               isVeg,
               portionNote: portionNote.trim() || null,
               serviceDate: iso || undefined,
@@ -989,8 +1045,8 @@ function CookDeskInner() {
       setPhotoFile(null);
       setMsg(
         postMode === "weekly"
-          ? `Added weekly · ${dayLabels[weeklyDow]} · ${json.itemName}`
-          : `Added ${json.itemName} · ${iso}`,
+          ? t("cook.addedWeekly", { day: dayLabels[weeklyDow] ?? "", dish: json.itemName })
+          : t("cook.addedDay", { dish: json.itemName, date: iso }),
       );
       loadMenu(tab, targetDate || undefined);
       if (saveToLibrary) loadSavedPlates();
@@ -1009,7 +1065,7 @@ function CookDeskInner() {
     });
     const json = await res.json();
     if (!res.ok) {
-      setErr(json.error ?? "Update failed");
+      setErr(json.error ?? t("error.generic"));
       return;
     }
     loadMenu(tab, targetDate || undefined);
@@ -1099,14 +1155,14 @@ function CookDeskInner() {
         body: fd,
       });
       const upJson = await up.json();
-      if (!up.ok) throw new Error(upJson.error ?? "Upload failed");
+      if (!up.ok) throw new Error(upJson.error ?? t("error.generic"));
       const res = await authFetch(`/cooks/${slug}/menu/${item.id}`, {
         method: "PATCH",
         body: JSON.stringify({ imageUrl: upJson.url }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "Could not save photo");
-      setMsg(`Photo saved · ${item.itemName}`);
+      setMsg(t("cook.photoSaved", { dish: item.itemName }));
       loadMenu(tab, targetDate || undefined);
       loadSavedPlates();
     } catch (e) {
@@ -1289,6 +1345,7 @@ function CookDeskInner() {
   const activeCount = orders.filter(
     (o) => !["DELIVERED", "CANCELLED", "REFUNDED", "FAILED"].includes(o.status),
   ).length;
+  const prep = prepTotals(orders);
   const runStops = groupCookStops(
     [...filteredOrders].sort(
       (a, b) =>
@@ -1438,6 +1495,26 @@ function CookDeskInner() {
                 ) : (
                   <p className="muted cook-today-money-note">{t("cook.earnFoodFull")}</p>
                 )}
+              </div>
+            ) : null}
+
+            {prep.length > 0 ? (
+              <div className="cook-prep" aria-label={t("cook.prepTitle")}>
+                <strong>{t("cook.prepTitle")}</strong>
+                <ul>
+                  {prep.map((line) => (
+                    <li key={line.itemName}>
+                      <span>{line.itemName}</span>
+                      <span>
+                        {t(line.plates === 1 ? "cook.prepPlate" : "cook.prepPlates", { n: line.plates })}
+                        {line.lessSpicy > 0 ? ` · ${t("cook.prepLessSpicy", { n: line.lessSpicy })}` : ""}
+                        {line.cancelPending > 0
+                          ? ` · ${t("cook.prepCancelPending", { n: line.cancelPending })}`
+                          : ""}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
               </div>
             ) : null}
 
@@ -1861,6 +1938,7 @@ function CookDeskInner() {
               <input
                 type="text"
                 value={itemName}
+                maxLength={ITEM_NAME_MAX}
                 onChange={(e) => setItemName(e.target.value)}
                 autoComplete="off"
               />
@@ -1870,6 +1948,7 @@ function CookDeskInner() {
               <input
                 type="text"
                 value={itemNameTa}
+                maxLength={ITEM_NAME_MAX}
                 onChange={(e) => setItemNameTa(e.target.value)}
                 autoComplete="off"
               />
@@ -1895,6 +1974,7 @@ function CookDeskInner() {
                 <input
                   type="number"
                   min={1}
+                  max={PLATE_PRICE_RUPEES_MAX}
                   step={1}
                   value={priceRupees}
                   onChange={(e) => setPriceRupees(e.target.value)}
@@ -1938,7 +2018,21 @@ function CookDeskInner() {
         </div>
       </div>
 
+      <h2 style={{ marginTop: "0.5rem" }}>{t("cook.identitySection")}</h2>
+      <CookIdentityCard
+        slug={slug}
+        photoUrl={identityPhotoUrl}
+        bio={identityBio}
+        cuisineTags={identityTags}
+        onSaved={(next) => {
+          setIdentityPhotoUrl(next.photoUrl);
+          setIdentityBio(next.bio);
+          setIdentityTags(next.cuisineTags);
+        }}
+      />
+
       <CookSettingsCards
+        mealType={mealType}
         mealLabel={mealLabel}
         lunchCutoff={data.lunchCutoff}
         deliveryWindow={data.deliveryWindow}
@@ -2333,6 +2427,13 @@ function CookDeskInner() {
                     {t("cook.onHold", { n: data.earnings.day.heldPlates })}
                   </p>
                 ) : null}
+                {(data.earnings.day.deliveredDeliveryPaise ?? 0) > 0 ? (
+                  <p className="muted cook-earnings-note">
+                    {t("cook.deliveryEarned", {
+                      amount: formatInrAmount(data.earnings.day.deliveredDeliveryPaise ?? 0),
+                    })}
+                  </p>
+                ) : null}
                 {(data.earnings.day.commissionPaise ?? 0) > 0 ? (
                   <p className="muted cook-earnings-note">
                     {t("cook.commissionToday", {
@@ -2528,6 +2629,7 @@ function CookDeskInner() {
 }
 
 function CookReportIssue({ slug }: { slug: string }) {
+  const { t } = useLocale();
   const [summary, setSummary] = useState("");
   const [orderPublicId, setOrderPublicId] = useState("");
   const [busy, setBusy] = useState(false);
@@ -2548,12 +2650,12 @@ function CookReportIssue({ slug }: { slug: string }) {
         }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Could not submit");
-      setLocalOk(`Ticket #${json.ticketId} opened`);
+      if (!res.ok) throw new Error(errorText(json, t("error.generic")));
+      setLocalOk(t("cook.reportOpened", { id: json.ticketId }));
       setSummary("");
       setOrderPublicId("");
     } catch (e) {
-      setLocalErr((e as Error).message);
+      setLocalErr(e instanceof Error ? e.message : t("error.generic"));
     } finally {
       setBusy(false);
     }
@@ -2562,17 +2664,17 @@ function CookReportIssue({ slug }: { slug: string }) {
   return (
     <div className="stack" style={{ gap: "0.75rem" }}>
       <label className="order-field">
-        What happened
+        {t("cook.reportWhat")}
         <textarea
           value={summary}
           onChange={(e) => setSummary(e.target.value)}
           rows={3}
-          placeholder="Short description (min 10 characters)"
+          placeholder={t("cook.reportPlaceholder")}
           disabled={busy}
         />
       </label>
       <label className="order-field">
-        Order id (optional)
+        {t("cook.reportOrderId")}
         <input
           type="text"
           value={orderPublicId}
@@ -2587,7 +2689,7 @@ function CookReportIssue({ slug }: { slug: string }) {
         disabled={busy || summary.trim().length < 10}
         onClick={() => void submit()}
       >
-        {busy ? "Sending…" : "Send to ops"}
+        {busy ? t("cook.sending") : t("cook.reportSend")}
       </button>
       {localErr ? <p className="err">{localErr}</p> : null}
       {localOk ? <p className="ok">{localOk}</p> : null}

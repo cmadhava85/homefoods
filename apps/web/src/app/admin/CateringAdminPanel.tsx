@@ -122,6 +122,11 @@ export function CateringAdminPanel() {
                   {t("cat.admin.cancel")}
                 </button>
               ) : null}
+              {b.payments.some((p) => p.phase === "REFUND" && p.status === "REFUND_FAILED") ? (
+                <button type="button" className="btn sm" disabled={busy === b.publicId} onClick={() => void act(b.publicId, "retry-refund", {})}>
+                  {t("admin.retryRefund")}
+                </button>
+              ) : null}
               {b.status === "COMPLETED" && !b.cookPaidAt ? (
                 <button type="button" className="btn sm" disabled={busy === b.publicId} onClick={() => cookPaid(b)}>
                   {t("cat.admin.markCookPaid")}

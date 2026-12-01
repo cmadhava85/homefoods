@@ -1,5 +1,6 @@
+import { DomainError } from "@localmeals/domain";
 import { and, eq } from "drizzle-orm";
-import { cookProfiles, kitchenFollowers, users, type Db } from "@localmeals/db";
+import { kitchenFollowers, users, type Db } from "@localmeals/db";
 
 function normalizeMobile(mobile: string) {
   return mobile.startsWith("+") ? mobile : `+${mobile.replace(/^\+/, "")}`;
@@ -36,7 +37,7 @@ export async function followKitchen(
     "Kitchen follow alerts are temporarily paused",
   );
   if (!opts.consent) {
-    throw new Error(
+    throw DomainError.badRequest(
       "Confirm to get WhatsApp when this kitchen posts a new plate (Unfollow anytime)",
     );
   }
@@ -108,29 +109,36 @@ export async function listFollowedKitchens(db: Db, customerMobile: string) {
     }));
 }
 
-/** Followed + recent kitchens for customer home / Discover strip. */
+/** Favorites + followed + recent kitchens for customer home / Discover strip. */
 export async function listMyKitchens(db: Db, customerMobile: string) {
   const mobile = normalizeMobile(customerMobile);
-  const { nextOpenSlotForCook } = await import("./orders.js");
-  const followedRows = await db.query.kitchenFollowers.findMany({
-    where: (t, { eq: e }) => e(t.customerMobile, mobile),
-  });
-  const recentOrders = await db.query.orders.findMany({
-    where: (t, { eq: e, or: o }) =>
-      o(e(t.customerMobile, mobile), e(t.payerMobile, mobile)),
-    orderBy: (t, { desc }) => [desc(t.createdAt)],
-    limit: 40,
-  });
+  const { nextOpenSlotForCook, publicCookDto } = await import("./orders.js");
+  const [followedRows, favoriteRows, recentOrders] = await Promise.all([
+    db.query.kitchenFollowers.findMany({
+      where: (t, { eq: e }) => e(t.customerMobile, mobile),
+    }),
+    db.query.customerFavoriteKitchens.findMany({
+      where: (t, { eq: e }) => e(t.customerMobile, mobile),
+    }),
+    db.query.orders.findMany({
+      where: (t, { eq: e, or: o }) =>
+        o(e(t.customerMobile, mobile), e(t.payerMobile, mobile)),
+      orderBy: (t, { desc }) => [desc(t.createdAt)],
+      limit: 40,
+    }),
+  ]);
   const cooks = await db.query.cookProfiles.findMany();
   const byId = new Map(cooks.map((c) => [c.id, c]));
   const followedIds = new Set(followedRows.map((r) => r.cookId));
+  const favoriteIds = new Set(favoriteRows.map((r) => r.cookId));
   const recentIds: string[] = [];
   for (const o of recentOrders) {
     if (!recentIds.includes(o.cookId)) recentIds.push(o.cookId);
   }
   const mergedIds = [
-    ...followedRows.map((r) => r.cookId),
-    ...recentIds.filter((id) => !followedIds.has(id)),
+    ...favoriteRows.map((r) => r.cookId),
+    ...followedRows.map((r) => r.cookId).filter((id) => !favoriteIds.has(id)),
+    ...recentIds.filter((id) => !favoriteIds.has(id) && !followedIds.has(id)),
   ].slice(0, 12);
 
   const out = [];
@@ -140,12 +148,16 @@ export async function listMyKitchens(db: Db, customerMobile: string) {
       continue;
     }
     const slot = await nextOpenSlotForCook(db, cook, "LUNCH");
+    const dto = publicCookDto(cook);
     out.push({
       id: cook.id,
       kitchenName: cook.kitchenName,
       slugHandle: cook.slugHandle,
       pinCode: cook.pinCode,
+      photoUrl: dto.photoUrl,
+      cuisineTags: dto.cuisineTags,
       followed: followedIds.has(id),
+      favorited: favoriteIds.has(id),
       recent: recentIds.includes(id),
       orderingOpen: slot.orderingOpen,
       nextServiceDate: slot.nextServiceDate,

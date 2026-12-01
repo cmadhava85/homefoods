@@ -1,7 +1,8 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import {
   cookLedger,
   orders,
+  paymentDisputes,
   payments,
   platformEventLedger,
   settlements,
@@ -225,52 +226,120 @@ async function markPaymentAuthorized(db: Db, event: GatewayWebhookEvent) {
   });
 }
 
+const REFUNDABLE_BY_WEBHOOK = [
+  "PAID",
+  "COOKING",
+  "PACKED",
+  "ASSIGNING_RIDER",
+  "DISPATCHED",
+  "DELAYED",
+  "RETURNED_TO_KITCHEN",
+  "LOGISTICS_EXCEPTION",
+  "CANCEL_REQUESTED",
+];
+
+/** refund.created may still be pending at the bank; everything else in this kind means the money left. */
+function isRefundSettled(event: GatewayWebhookEvent) {
+  if (event.event !== "refund.created") return true;
+  return (event.status ?? "").toLowerCase() === "processed";
+}
+
+async function opsPaymentAlert(db: DbOrTx, reason: string, payload: Record<string, unknown>) {
+  await enqueueOutbox(db, "PaymentOpsAlert", { reason, ...payload });
+  payLog.warn({ event: LogEvent.PAYMENT_FAILED, reason, ...payload }, "payment ops alert");
+}
+
+/**
+ * refund.created / refund.processed.
+ * Our own refunds already have a REFUND row (receipt = lm_<orderId>_<mode>, gatewayTxnId = rfnd_…) — only flip it.
+ * Dashboard refunds may only touch one line: a week cart shares one payment, so matching by payment
+ * would refund every sibling day. Ambiguous partial refunds go to ops instead of guessing.
+ */
 async function syncRefundProcessed(db: Db, event: GatewayWebhookEvent) {
-  const rows = await findOrdersForPayment(db, event);
-  bindTraceFromEventOrOrders(event, rows);
-  if (!rows.length) {
+  const settled = isRefundSettled(event);
+  const own = await db.query.payments.findFirst({
+    where: (t, { eq: e, and: a, or: o }) =>
+      a(
+        e(t.kind, "REFUND"),
+        o(
+          ...(event.refundId ? [e(t.gatewayTxnId, event.refundId), e(t.idempotencyKey, `rzp_refund_${event.refundId}`)] : []),
+          ...(event.refundReceipt ? [e(t.idempotencyKey, event.refundReceipt)] : []),
+          sql`false`,
+        ),
+      ),
+  });
+  if (own) {
+    if (settled && own.status !== "REFUNDED") {
+      await db
+        .update(payments)
+        .set({ status: "REFUNDED", ...(event.refundId ? { gatewayTxnId: event.refundId } : {}) })
+        .where(eq(payments.id, own.id));
+    }
+    await audit(db, event, { orderId: own.orderId });
+    return { ok: true, kind: event.kind, matched: 1, source: "own_refund" };
+  }
+
+  if (!settled) {
+    // refund.created for a dashboard refund — wait for refund.processed before touching orders.
     await audit(db, event);
-    return { ok: true, kind: event.kind, matched: 0 };
+    return { ok: true, kind: event.kind, matched: 0, pending: true };
+  }
+
+  const candidates = await findOrdersForPayment(db, event);
+  bindTraceFromEventOrOrders(event, candidates);
+  const pinned = event.orderPublicId
+    ? candidates.filter((o) => o.publicId === event.orderPublicId)
+    : [];
+  const open = candidates.filter((o) => o.status !== "REFUNDED");
+  const openTotal = open.reduce((n, o) => n + lineTotalPaise(o), 0);
+  let targets = pinned.length === 1 ? pinned : candidates.length === 1 ? candidates : [];
+  if (!targets.length && open.length && event.amountPaise != null && event.amountPaise >= openTotal) {
+    targets = open; // full refund of the shared payment
+  }
+  if (!targets.length) {
+    await audit(db, event);
+    if (candidates.length) {
+      await opsPaymentAlert(db, "refund_unmatched_line", {
+        refundId: event.refundId,
+        paymentId: event.paymentId,
+        amountPaise: event.amountPaise,
+        orderIds: candidates.map((o) => o.id),
+      });
+    }
+    return { ok: true, kind: event.kind, matched: 0, ambiguous: candidates.length > 0 };
   }
 
   const updated = await db.transaction(async (tx) => {
     const out = [];
-    for (const order of rows) {
+    const share = targets.length === 1 ? event.amountPaise : undefined;
+    for (const order of targets) {
+      const amount = share ?? lineTotalPaise(order);
       if (order.status === "REFUNDED") {
-        // Redelivered refund webhook: ON CONFLICT, not try/catch — a failed statement would abort
-        // this transaction and turn a harmless retry into a 5xx (Razorpay then retries forever).
         await tx
           .insert(payments)
           .values({
             orderId: order.id,
             kind: "REFUND",
-            amountPaise: event.amountPaise ?? 0,
+            amountPaise: amount,
             status: "REFUNDED",
             gatewayTxnId: event.refundId ?? `refund_${order.gatewayTxnId}`,
             rawPayload: event.raw as object,
             idempotencyKey: event.refundId ? `rzp_refund_${event.refundId}` : undefined,
           })
           .onConflictDoNothing();
-        await audit(tx, event, {
-          orderId: order.id,
-          cookId: order.cookId,
-          mobile: order.customerMobile,
-        });
+        await audit(tx, event, { orderId: order.id, cookId: order.cookId, mobile: order.customerMobile });
         continue;
       }
-      if (
-        ![
-          "PAID",
-          "COOKING",
-          "PACKED",
-          "DISPATCHED",
-          "DELAYED",
-          "RETURNED_TO_KITCHEN",
-          "LOGISTICS_EXCEPTION",
-          "CANCEL_REQUESTED",
-        ].includes(order.status)
-      ) {
+      if (!REFUNDABLE_BY_WEBHOOK.includes(order.status)) {
+        // e.g. DELIVERED — money left the platform but the cook may already be settled; admin decides.
         await audit(tx, event, { orderId: order.id, cookId: order.cookId });
+        await opsPaymentAlert(tx, "refund_on_non_refundable_status", {
+          refundId: event.refundId,
+          orderId: order.id,
+          publicId: order.publicId,
+          status: order.status,
+          amountPaise: amount,
+        });
         continue;
       }
       assertTransition(order.status as OrderState, "REFUNDED");
@@ -279,6 +348,8 @@ async function syncRefundProcessed(db: Db, event: GatewayWebhookEvent) {
         .set({
           status: "REFUNDED",
           settlementHold: true,
+          refundLiability: "COOK",
+          cookPayoutPaise: 0,
           updatedAt: new Date(),
         })
         .where(and(eq(orders.id, order.id), eq(orders.status, order.status)))
@@ -289,11 +360,13 @@ async function syncRefundProcessed(db: Db, event: GatewayWebhookEvent) {
         .values({
           orderId: order.id,
           kind: "REFUND",
-          amountPaise: event.amountPaise ?? lineTotalPaise(order),
+          amountPaise: amount,
           status: "REFUNDED",
           gatewayTxnId: event.refundId ?? `refund_${order.gatewayTxnId}`,
           rawPayload: event.raw as object,
-          idempotencyKey: event.refundId ? `rzp_refund_${event.refundId}` : undefined,
+          idempotencyKey: event.refundId
+            ? `rzp_refund_${event.refundId}${targets.length > 1 ? `_${order.id}` : ""}`
+            : undefined,
         })
         .onConflictDoNothing();
       await enqueueOutbox(tx, "OrderRefunded", {
@@ -304,15 +377,77 @@ async function syncRefundProcessed(db: Db, event: GatewayWebhookEvent) {
         refundId: event.refundId,
       });
       out.push(row);
-      await audit(tx, event, {
-        orderId: order.id,
-        cookId: order.cookId,
-        mobile: order.customerMobile,
-      });
+      await audit(tx, event, { orderId: order.id, cookId: order.cookId, mobile: order.customerMobile });
     }
     return out;
   });
   return { ok: true, kind: event.kind, matched: updated.length, orders: updated };
+}
+
+/**
+ * payment.dispute.* — a chargeback can claw the whole payment back from the platform.
+ * Freeze unsettled cook payouts for that payment until it is won/closed; on loss ops decides liability.
+ */
+async function handleDispute(db: Db, event: GatewayWebhookEvent) {
+  const disputeId = event.disputeId;
+  if (!disputeId) {
+    await audit(db, event);
+    return { ok: true, kind: event.kind, ignored: true, reason: "no_dispute_id" };
+  }
+  const status = (event.status ?? "created").toLowerCase();
+  const lines = await findOrdersForPayment(db, event);
+  bindTraceFromEventOrOrders(event, lines);
+
+  return db.transaction(async (tx) => {
+    const existing = await tx.query.paymentDisputes.findFirst({
+      where: (t, { eq: e }) => e(t.gatewayDisputeId, disputeId),
+    });
+    const released = status === "won" || status === "closed";
+    let heldOrderIds = existing?.heldOrderIds ?? [];
+    if (!released && !existing) {
+      const toHold = lines.filter((o) => !o.settlementId && !o.settlementHold).map((o) => o.id);
+      for (const id of toHold) {
+        await tx.update(orders).set({ settlementHold: true, updatedAt: new Date() }).where(eq(orders.id, id));
+      }
+      heldOrderIds = toHold;
+    }
+    if (released && existing?.status !== "won" && existing?.status !== "closed") {
+      for (const id of heldOrderIds) {
+        // Only release holds we placed; a refund/admin hold set since then stays.
+        await tx
+          .update(orders)
+          .set({ settlementHold: false, updatedAt: new Date() })
+          .where(and(eq(orders.id, id), sql`${orders.status} = 'DELIVERED'`));
+      }
+    }
+    const values = {
+      gatewayDisputeId: disputeId,
+      paymentId: event.paymentId ?? null,
+      amountPaise: event.amountPaise ?? 0,
+      status,
+      reason: event.notes?.reasonCode ?? null,
+      orderIds: lines.map((o) => o.id),
+      heldOrderIds,
+      rawPayload: (event.raw ?? {}) as object,
+      updatedAt: new Date(),
+    };
+    if (existing) {
+      await tx.update(paymentDisputes).set(values).where(eq(paymentDisputes.id, existing.id));
+    } else {
+      await tx.insert(paymentDisputes).values(values);
+    }
+    await audit(tx, event, { orderId: lines[0]?.id, cookId: lines[0]?.cookId, mobile: lines[0]?.customerMobile });
+    if (!released) {
+      await opsPaymentAlert(tx, `dispute_${status}`, {
+        disputeId,
+        paymentId: event.paymentId,
+        amountPaise: event.amountPaise,
+        orderIds: lines.map((o) => o.id),
+        heldOrderIds,
+      });
+    }
+    return { ok: true, kind: event.kind, disputeId, status, held: heldOrderIds.length };
+  });
 }
 
 async function updateSettlementStatus(
@@ -348,25 +483,57 @@ async function updateSettlementStatus(
     return { ok: true, kind: event.kind, matched: 0, status };
   }
 
-  const [updated] = await db
-    .update(settlements)
-    .set({ status })
-    .where(eq(settlements.id, settlement.id))
-    .returning();
+  const entryType = `GATEWAY_${event.kind}`;
+  const gatewayRef = event.transferId ?? event.payoutId ?? gatewayId ?? null;
+  // Only a failed Route transfer leaves the money with the platform. payout.* events are the linked
+  // account's own bank payout (Razorpay retries it) — reopening those would let Admin pay the cook twice.
+  const reversed = status === "TRANSFER_FAILED";
 
-  await db.insert(cookLedger).values({
-    cookId: settlement.cookId,
-    settlementId: settlement.id,
-    entryType: `GATEWAY_${event.kind}`,
-    amountPaise: event.amountPaise ?? settlement.netPaise,
-    note: [
-      event.event,
-      event.utr ? `UTR ${event.utr}` : null,
-      event.transferId ? `transfer ${event.transferId}` : null,
-      event.payoutId ? `payout ${event.payoutId}` : null,
-    ]
-      .filter(Boolean)
-      .join(" · "),
+  const updated = await db.transaction(async (tx) => {
+    await tx.execute(sql`select id from settlements where id = ${settlement!.id} for update`);
+    // Razorpay redelivers webhooks — apply each transfer/payout outcome once.
+    const seen = gatewayRef
+      ? await tx.query.cookLedger.findFirst({
+          where: (t, { eq: e, and: a, like: l }) =>
+            a(e(t.settlementId, settlement!.id), e(t.entryType, entryType), l(t.note, `%${gatewayRef}%`)),
+        })
+      : null;
+    if (seen) {
+      return tx.query.settlements.findFirst({ where: (t, { eq: e }) => e(t.id, settlement!.id) });
+    }
+    // Money that bounced is owed to the cook again: reopen it so Admin can pay it.
+    const bouncedPaise = reversed
+      ? Math.min(settlement!.paidPaise, Math.max(0, event.amountPaise ?? settlement!.paidPaise))
+      : 0;
+    const [row] = await tx
+      .update(settlements)
+      .set({
+        status,
+        ...(bouncedPaise > 0
+          ? {
+              paidPaise: sql`greatest(0, ${settlements.paidPaise} - ${bouncedPaise})`,
+              manualPaidAt: null,
+            }
+          : {}),
+      })
+      .where(eq(settlements.id, settlement!.id))
+      .returning();
+    await tx.insert(cookLedger).values({
+      cookId: settlement!.cookId,
+      settlementId: settlement!.id,
+      entryType,
+      amountPaise: event.amountPaise ?? settlement!.netPaise,
+      note: [
+        event.event,
+        event.utr ? `UTR ${event.utr}` : null,
+        gatewayRef ? `ref ${gatewayRef}` : null,
+        event.transferId ? `transfer ${event.transferId}` : null,
+        event.payoutId ? `payout ${event.payoutId}` : null,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    });
+    return row;
   });
 
   await enqueueOutbox(db, "CookPayoutWebhook", {
@@ -456,6 +623,18 @@ export async function handlePaymentWebhook(db: Db, event: GatewayWebhookEvent) {
       } catch (err) {
         // Razorpay retries 4xx forever. Unknown plink (test pay / other env) must 200-ack.
         const msg = err instanceof Error ? err.message : String(err);
+        if (/payment amount does not match order/i.test(msg)) {
+          // Captured money that doesn't match the order: ack (Razorpay retries 5xx forever), never mark PAID,
+          // and give ops what they need to refund it.
+          await audit(db, event);
+          await opsPaymentAlert(db, "payment_amount_mismatch", {
+            gatewayTxnId: event.gatewayTxnId,
+            paymentId: event.paymentId,
+            orderPublicId: event.orderPublicId,
+            paidAmountPaise: event.amountPaise,
+          });
+          return { ok: true, kind: event.kind, ignored: true, reason: "amount_mismatch" };
+        }
         if (/order not found for txn/i.test(msg)) {
           await audit(db, event);
           return {
@@ -505,6 +684,8 @@ export async function handlePaymentWebhook(db: Db, event: GatewayWebhookEvent) {
       return { ok: true, kind: event.kind, utr: event.utr };
     case "ROUTE_ACCOUNT":
       return handleRouteAccount(db, event);
+    case "DISPUTE":
+      return handleDispute(db, event);
     case "IGNORED":
     default:
       await audit(db, event);

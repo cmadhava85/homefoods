@@ -43,12 +43,14 @@ import {
   listCookReviewsForDesk,
   replyToReview,
 } from "../services/reviews.js";
-import { saveMenuImage } from "../uploads.js";
+import { getCookIdentity, updateCookIdentity } from "../services/cookIdentity.js";
+import { saveCookImage, saveMenuImage } from "../uploads.js";
 import { REVIEW_PUBLIC_MIN_COUNT } from "@localmeals/domain";
 import { MealType } from "../openapi/shared.js";
 import {
   AdsBoostBody,
   CapacityTrimBody,
+  CookIdentityBody,
   DateQuery,
   FulfillmentBody,
   IntakePauseBody,
@@ -431,6 +433,41 @@ app.post("/cooks/:slug/menu/photo", async (req, reply) => {
     const file = await req.file();
     if (!file) return reply.code(400).send({ error: "photo file required" });
     const url = await saveMenuImage(file);
+    return { url };
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+app.get("/cooks/:slug/identity", async (req, reply) => {
+  const { slug } = SlugParams.parse(req.params);
+  try {
+    assertKitchenStaff(req, slug);
+    return await getCookIdentity(db, slug);
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+app.patch("/cooks/:slug/identity", async (req, reply) => {
+  const { slug } = SlugParams.parse(req.params);
+  const body = CookIdentityBody.parse(req.body ?? {});
+  try {
+    assertKitchenStaff(req, slug);
+    return await updateCookIdentity(db, slug, body);
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+app.post("/cooks/:slug/identity/photo", async (req, reply) => {
+  const { slug } = SlugParams.parse(req.params);
+  try {
+    assertKitchenStaff(req, slug);
+    const file = await req.file();
+    if (!file) return reply.code(400).send({ error: "photo file required" });
+    const url = await saveCookImage(file);
+    await updateCookIdentity(db, slug, { photoUrl: url });
     return { url };
   } catch (e) {
     return sendCaughtError(reply, e);

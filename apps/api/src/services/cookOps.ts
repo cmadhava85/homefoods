@@ -16,8 +16,8 @@ import { LogEvent, createServiceLogger } from "@localmeals/observability";
 import {
   assertCanAcceptPaidOrders,
   assertFulfillmentOffersValid,
-  assertValidCutoff,
-  assertValidDeliveryWindow,
+  assertMealCutoff,
+  assertMealDeliveryWindow,
   addDaysISO,
   cookFulfillmentOffersFromRow,
   dayOfWeekForServiceDate,
@@ -37,6 +37,7 @@ import {
   type DeliveryWindow,
   type MealPeriod,
   commissionPaise,
+  cookDeliveryPayoutPaise,
   DomainError,
   isDomainError,
   lineFoodNetPaise,
@@ -210,14 +211,18 @@ export async function updateCookMealSettings(
   const enabled = mealType === "LUNCH" ? true : (patch.enabled ?? current?.enabled ?? def.enabled);
   const cutoffHour = patch.cutoffHour ?? current?.cutoffHour ?? def.cutoff.hour;
   const cutoffMinute = patch.cutoffMinute ?? current?.cutoffMinute ?? def.cutoff.minute;
-  assertValidCutoff(cutoffHour, cutoffMinute);
   const deliveryWindow = patch.deliveryWindow ?? {
     startHour: current?.deliveryStartHour ?? def.deliveryWindow.startHour,
     startMinute: current?.deliveryStartMinute ?? def.deliveryWindow.startMinute,
     endHour: current?.deliveryEndHour ?? def.deliveryWindow.endHour,
     endMinute: current?.deliveryEndMinute ?? def.deliveryWindow.endMinute,
   };
-  assertValidDeliveryWindow(deliveryWindow);
+  try {
+    assertMealDeliveryWindow(mealType, deliveryWindow);
+    assertMealCutoff(mealType, { hour: cutoffHour, minute: cutoffMinute }, deliveryWindow);
+  } catch (e) {
+    throw DomainError.badRequest(e instanceof Error ? e.message : String(e));
+  }
 
   await db
     .update(cookMealSettings)
@@ -296,7 +301,7 @@ export async function setCookPickupSettings(
     input.pickupEnabled !== undefined ? Boolean(input.pickupEnabled) : Boolean(cook.pickupEnabled);
 
   if (enabled && !landmark) {
-    throw new Error("Set a pickup landmark before enabling kitchen pickup");
+    throw DomainError.badRequest("Set a pickup landmark before enabling kitchen pickup");
   }
 
   const offers = cookFulfillmentOffersFromRow({
@@ -378,7 +383,7 @@ export async function trimCookRemainingPlates(
   remaining: number,
 ) {
   if (!Number.isInteger(remaining) || remaining < 0 || remaining > 500) {
-    throw new Error("Remaining plates must be a whole number from 0–500");
+    throw DomainError.badRequest("Remaining plates must be a whole number from 0–500");
   }
   const cook = await requireCookBySlug(db, cookSlug);
   const today = serviceDateISO();
@@ -437,7 +442,7 @@ export async function setCookFulfillmentOffers(
   const pickupEnabled =
     input.pickupEnabled !== undefined ? Boolean(input.pickupEnabled) : Boolean(cook.pickupEnabled);
   if (pickupEnabled && !landmark) {
-    throw new Error("Set a pickup landmark before enabling kitchen pickup");
+    throw DomainError.badRequest("Set a pickup landmark before enabling kitchen pickup");
   }
   const offerCookDelivery =
     input.cookDelivery !== undefined ? Boolean(input.cookDelivery) : cook.offerCookDelivery !== false;
@@ -786,6 +791,7 @@ export async function getManifest(
   const dayFoodPaise = dayOrders.reduce((n, o) => n + foodLinePaise(o), 0);
   const deliveredOrders = dayOrders.filter((o) => o.status === "DELIVERED" && !o.settlementHold);
   const deliveredFoodPaise = deliveredOrders.reduce((n, o) => n + foodLinePaise(o), 0);
+  const deliveredDeliveryPaise = deliveredOrders.reduce((n, o) => n + cookDeliveryPayoutPaise(o), 0);
   const dayCommissionPaise = dayOrders.reduce(
     (n, o) => n + commissionPaise(foodLinePaise(o), o.commissionBps),
     0,
@@ -848,6 +854,7 @@ export async function getManifest(
         foodPaise: dayFoodPaise,
         deliveredPlates: deliveredOrders.reduce((n, o) => n + o.qty, 0),
         deliveredFoodPaise,
+        deliveredDeliveryPaise,
         heldPlates,
         commissionPaise: dayCommissionPaise,
         pendingClawbackPaise,
@@ -1108,7 +1115,7 @@ export async function advanceOrderKitchenStatus(
   });
   if (!order) throw new Error("Order not found");
   if (opts.cookId && order.cookId !== opts.cookId) {
-    throw new Error("That order is not for your kitchen");
+    throw DomainError.forbidden("That order is not for your kitchen");
   }
   const activityChannel = opts.channel ?? "WEB_STOREFRONT";
 
@@ -1412,7 +1419,7 @@ export async function addCookMenuItem(
 ) {
   const cook = await requireCookBySlug(db, cookSlug);
   const itemName = input.itemName.trim();
-  if (!itemName) throw new Error("itemName is required");
+  if (!itemName) throw DomainError.badRequest("itemName is required");
   const itemNameTa = input.itemNameTa?.trim() || null;
   const portionNote = normalizePortionNote(input.portionNote);
 
@@ -1420,12 +1427,12 @@ export async function addCookMenuItem(
     input.pricePaise ??
     (input.priceRupees != null ? Math.round(Number(input.priceRupees) * 100) : undefined);
   if (pricePaise == null || !Number.isFinite(pricePaise) || pricePaise <= 0) {
-    throw new Error("priceRupees or pricePaise is required");
+    throw DomainError.badRequest("priceRupees or pricePaise is required");
   }
 
   const weeklyOnly = input.dayOfWeek != null && (input.serviceDate === null || input.serviceDate === "");
   if (weeklyOnly && (input.dayOfWeek! < 0 || input.dayOfWeek! > 6)) {
-    throw new Error("dayOfWeek must be 0–6 (Sun–Sat)");
+    throw DomainError.badRequest("dayOfWeek must be 0–6 (Sun–Sat)");
   }
 
   const serviceDate = weeklyOnly
@@ -1728,9 +1735,9 @@ export async function saveCookSavedPlate(
     mealType = (menu.mealType as MealPeriod) || "LUNCH";
   }
 
-  if (!itemName) throw new Error("itemName is required");
+  if (!itemName) throw DomainError.badRequest("itemName is required");
   if (pricePaise == null || !Number.isFinite(pricePaise) || pricePaise <= 0) {
-    throw new Error("priceRupees or pricePaise is required");
+    throw DomainError.badRequest("priceRupees or pricePaise is required");
   }
 
   return upsertCookSavedPlate(db, cook.id, {
@@ -1781,7 +1788,7 @@ export async function postCookSavedPlate(
     : undefined;
 
   if (weekly && (dayOfWeek == null || dayOfWeek < 0 || dayOfWeek > 6)) {
-    throw new Error("dayOfWeek required for weekly post");
+    throw DomainError.badRequest("dayOfWeek required for weekly post");
   }
 
   return addCookMenuItem(db, cookSlug, {
@@ -1800,14 +1807,14 @@ export async function postCookSavedPlate(
 
 function normalizeTemplateItems(raw: unknown): CookMenuTemplateItem[] {
   if (!Array.isArray(raw) || raw.length === 0) {
-    throw new Error("Add at least one plate to the template");
+    throw DomainError.badRequest("Add at least one plate to the template");
   }
-  if (raw.length > 12) throw new Error("Templates are limited to 12 plates");
+  if (raw.length > 12) throw DomainError.badRequest("Templates are limited to 12 plates");
   const seen = new Set<string>();
   return raw.map((item, i) => {
     const row = item as Partial<CookMenuTemplateItem>;
     const itemName = String(row.itemName ?? "").trim();
-    if (!itemName) throw new Error(`Plate ${i + 1} needs a name`);
+    if (!itemName) throw DomainError.badRequest(`Plate ${i + 1} needs a name`);
     const key = normalizePlateNameKey(itemName);
     if (seen.has(key)) {
       throw DomainError.conflict("This plan lists the same plate twice — remove the duplicate");
@@ -1815,7 +1822,7 @@ function normalizeTemplateItems(raw: unknown): CookMenuTemplateItem[] {
     seen.add(key);
     const pricePaise = Number(row.pricePaise);
     if (!Number.isFinite(pricePaise) || pricePaise < 1) {
-      throw new Error(`Plate ${i + 1} needs a price`);
+      throw DomainError.badRequest(`Plate ${i + 1} needs a price`);
     }
     return {
       itemName: itemName.slice(0, 100),
@@ -1864,7 +1871,7 @@ export async function saveCookMenuTemplate(
   const cook = await requireCookBySlug(db, cookSlug);
   const mealType = input.mealType ?? "LUNCH";
   const name = input.name.trim().slice(0, 80);
-  if (name.length < 2) throw new Error("Template name must be at least 2 characters");
+  if (name.length < 2) throw DomainError.badRequest("Template name must be at least 2 characters");
 
   let items: CookMenuTemplateItem[];
   if (input.fromServiceDate) {
@@ -1934,7 +1941,7 @@ export async function postCookMenuTemplate(
   });
   if (!template) throw new Error("Template not found");
   const items = (template.items ?? []) as CookMenuTemplateItem[];
-  if (!items.length) throw new Error("Template has no plates");
+  if (!items.length) throw DomainError.badRequest("Template has no plates");
 
   const weekly = Boolean(opts.weekly);
   const anchorDate = opts.serviceDate || serviceDateISO();
@@ -1943,7 +1950,7 @@ export async function postCookMenuTemplate(
     ? (opts.dayOfWeek ?? weekdayFromISO(anchorDate))
     : undefined;
   if (weekly && (dayOfWeek == null || dayOfWeek < 0 || dayOfWeek > 6)) {
-    throw new Error("dayOfWeek required for weekly post");
+    throw DomainError.badRequest("dayOfWeek required for weekly post");
   }
 
   const posted = [];

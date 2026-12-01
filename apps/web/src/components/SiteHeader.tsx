@@ -1,13 +1,16 @@
 "use client";
 
 import Link from "next/link";
+import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "./AuthProvider";
 import { useLocale } from "./LocaleProvider";
 import { flagOn, useFeatureFlags } from "@/lib/features";
 import { loginPath } from "@/lib/auth";
 import { adminHref, isAdminUiPath } from "@/lib/adminPath";
+import { BRAND_HOME_LABEL, BRAND_NAME } from "@/lib/brand";
 import { kitchensBrowseHref } from "@/lib/soloKitchen";
+import { listKitchenCarts } from "@/lib/multiCart";
 import type { Locale } from "@localmeals/i18n";
 
 function navClass(href: string, pathname: string) {
@@ -21,16 +24,22 @@ function navClass(href: string, pathname: string) {
 export function SiteHeader() {
   const { user, ready, logout } = useAuth();
   const { locale, setLocale, t } = useLocale();
-  const flags = useFeatureFlags();
   const pathname = usePathname() ?? "/";
+  const flags = useFeatureFlags();
+  const multiCartOn = flagOn(flags, "multi_kitchen_cart_enabled");
+  const [cartCount, setCartCount] = useState(0);
+  // Saved carts live in this browser; recount when the page changes.
+  useEffect(() => {
+    setCartCount(multiCartOn ? listKitchenCarts().reduce((n, c) => n + c.lines.length, 0) : 0);
+  }, [multiCartOn, pathname]);
   const router = useRouter();
   const browse = kitchensBrowseHref();
 
   return (
     <header className="site-header">
       <div className="site-header-inner">
-        <Link href="/" className="brand" aria-label="LocalMeals home">
-          LocalMeals
+        <Link href="/" className="brand" aria-label={BRAND_HOME_LABEL}>
+          {BRAND_NAME}
         </Link>
 
         <nav
@@ -65,6 +74,11 @@ export function SiteHeader() {
               <Link href="/orders" className={navClass("/orders", pathname)}>
                 {t("nav.orders")}
               </Link>
+              {cartCount > 0 ? (
+                <Link href="/cart" className={navClass("/cart", pathname)}>
+                  {t("growth.cartNav")} · {cartCount}
+                </Link>
+              ) : null}
               {flagOn(flags, "child_pays_enabled") ? (
                 <Link href="/family" className={navClass("/family", pathname)}>
                   {t("nav.family")}

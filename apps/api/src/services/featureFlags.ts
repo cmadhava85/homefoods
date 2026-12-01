@@ -1,3 +1,4 @@
+import { DomainError } from "@localmeals/domain";
 import { eq } from "drizzle-orm";
 import { adminActionLog, platformFeatureFlags, type Db } from "@localmeals/db";
 import {
@@ -11,6 +12,13 @@ import {
 let cache: { at: number; flags: FeatureFlagsMap } | null = null;
 const CACHE_MS = 5_000;
 
+/** Keys that must stay OFF for MVP-1 cook self-delivery / no reviews / no week discounts. */
+const MVP1_FORCE_OFF: ReadonlySet<FeatureFlagKey> = new Set([
+  "reviews_enabled",
+  "week_discount_enabled",
+  "partner_delivery_enabled",
+]);
+
 export async function ensureFeatureFlagRows(db: Db) {
   for (const def of FEATURE_FLAG_DEFS) {
     const existing = await db.query.platformFeatureFlags.findFirst({
@@ -23,6 +31,37 @@ export async function ensureFeatureFlagRows(db: Db) {
         label: def.label,
         description: def.description,
       });
+      continue;
+    }
+
+    const patch: {
+      label?: string;
+      description?: string;
+      enabled?: boolean;
+      updatedAt?: Date;
+      updatedBy?: string;
+    } = {};
+    if (existing.label !== def.label) patch.label = def.label;
+    if (existing.description !== def.description) patch.description = def.description;
+
+    // One-time MVP-1 align: old seeds defaulted reviews / week discounts ON. Flip OFF when
+    // the row was never Admin-toggled (updatedBy null). Admin can re-enable later by trend.
+    if (
+      MVP1_FORCE_OFF.has(def.key) &&
+      existing.enabled === true &&
+      (existing.updatedBy == null || existing.updatedBy === "system:mvp1-defaults")
+    ) {
+      patch.enabled = false;
+      patch.updatedAt = new Date();
+      patch.updatedBy = "system:mvp1-defaults";
+    }
+
+    if (Object.keys(patch).length > 0) {
+      await db
+        .update(platformFeatureFlags)
+        .set(patch)
+        .where(eq(platformFeatureFlags.key, def.key));
+      cache = null;
     }
   }
 }
@@ -72,7 +111,7 @@ export async function setFeatureFlag(
   input: { key: string; enabled: boolean; actor?: string },
 ) {
   const def = FEATURE_FLAG_DEFS.find((d) => d.key === input.key);
-  if (!def) throw new Error(`Unknown feature flag: ${input.key}`);
+  if (!def) throw DomainError.notFound(`Unknown feature flag: ${input.key}`);
   await ensureFeatureFlagRows(db);
   const actor = input.actor ?? "admin";
   await db

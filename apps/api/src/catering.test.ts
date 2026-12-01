@@ -162,6 +162,16 @@ describe("catering (MVP-3)", () => {
     assert.equal(booking.duePhase, "ADVANCE");
     assert.match(booking.paymentUrl, new RegExp(`/catering/bookings/${booking.publicId}\\?txn=mock_txn_${booking.publicId}-A1`));
 
+    const invalidPayment = await app.inject({
+      method: "POST",
+      url: `/admin/catering/bookings/${booking.publicId}/manual-payment`,
+      headers: adminHeaders,
+      payload: { reference: "   " },
+    });
+    assert.equal(invalidPayment.statusCode, 400, invalidPayment.body);
+    const unpaid = await db.query.cateringBookings.findFirst({ where: eq(cateringBookings.publicId, booking.publicId) });
+    assert.equal(unpaid?.status, "AWAITING_ADVANCE");
+
     // Cook must not see the address / mobile of an unpaid hold.
     const deskBefore = (await app.inject({ method: "GET", url: `/cooks/${SLUG}/catering`, headers: cookHeaders })).json();
     const held = deskBefore.bookings.find((x: { publicId: string }) => x.publicId === booking.publicId);
@@ -203,6 +213,16 @@ describe("catering (MVP-3)", () => {
     });
     assert.equal(done.statusCode, 200, done.body);
     assert.equal(done.json().booking.status, "COMPLETED");
+
+    const invalidPayout = await app.inject({
+      method: "POST",
+      url: `/admin/catering/bookings/${booking.publicId}/cook-paid`,
+      headers: adminHeaders,
+      payload: { utr: "    " },
+    });
+    assert.equal(invalidPayout.statusCode, 400, invalidPayout.body);
+    const notPaidOut = await db.query.cateringBookings.findFirst({ where: eq(cateringBookings.publicId, booking.publicId) });
+    assert.equal(notPaidOut?.cookPaidAt, null);
 
     const paidOut = await app.inject({
       method: "POST",

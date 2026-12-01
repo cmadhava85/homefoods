@@ -1,3 +1,4 @@
+import { DomainError } from "@localmeals/domain";
 import type { SessionUser } from "../services/auth.js";
 
 /** Fields safe to return when the caller only knows the publicId (pay / confirm pages). */
@@ -86,15 +87,46 @@ export function redactOrderForAudience<T extends Record<string, unknown>>(
   return base;
 }
 
+/** The family payer on someone else's order (Child Pays), not the person it is for. */
+export function isPayerOnlyViewer(
+  user: SessionUser | null,
+  order: { customerMobile: string; payerMobile?: string | null },
+): boolean {
+  return (
+    user?.role === "CUSTOMER" &&
+    order.payerMobile != null &&
+    user.mobile === order.payerMobile &&
+    user.mobile !== order.customerMobile
+  );
+}
+
+/**
+ * A family payer needs the amount, items, dates and status to pay and follow the order — not the
+ * recipient's address, pickup code, review, support tickets or the cook's personal number.
+ */
+export function redactForFamilyPayer<T extends Record<string, unknown>>(view: T): T {
+  const out: Record<string, unknown> = { ...view };
+  if ("deliveryTargetAddress" in out) {
+    out.hasDeliveryAddress = Boolean(out.deliveryTargetAddress);
+    out.deliveryTargetAddress = null;
+  }
+  for (const key of ["pickup", "review", "ticket", "cookContactMobile"]) {
+    if (key in out) out[key] = null;
+  }
+  if ("canReview" in out) out.canReview = false;
+  if ("hasReview" in out) out.hasReview = false;
+  return out as T;
+}
+
 /** Concern photo URLs must be our uploaded assets — blocks arbitrary URL injection. */
 export function assertSafeConcernPhotoUrl(photoUrl: string | null | undefined): string | null {
   if (photoUrl == null || photoUrl === "") return null;
   const trimmed = photoUrl.trim();
   if (!trimmed.startsWith("/uploads/concern-")) {
-    throw new Error("Invalid concern photo");
+    throw DomainError.badRequest("Invalid concern photo");
   }
   if (trimmed.includes("..") || trimmed.includes("//") || trimmed.length > 200) {
-    throw new Error("Invalid concern photo");
+    throw DomainError.badRequest("Invalid concern photo");
   }
   return trimmed;
 }

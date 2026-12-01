@@ -1,3 +1,4 @@
+import { DomainError } from "@localmeals/domain";
 import { createHash, createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import { and, eq, lt, sql } from "drizzle-orm";
 import { authOtps, authRevocations, cookProfiles, users, type Db } from "@localmeals/db";
@@ -160,7 +161,7 @@ async function assertOtpRequestAllowed(db: Db, key: string, role: AuthRole) {
   const rows = result as unknown as Array<{ hits: number }>;
   const hits = Number(Array.isArray(rows) ? rows[0]?.hits : 0) || 1;
   if (hits > OTP_REQUEST_MAX) {
-    throw new Error("Too many OTP requests — wait a few minutes and try again");
+    throw DomainError.tooManyRequests("Too many OTP requests — wait a few minutes and try again");
   }
 }
 
@@ -204,7 +205,7 @@ export async function requestOtp(
 ) {
   const mobile = normalizeMobile(input.mobile);
   if (!/^\+[1-9]\d{7,14}$/.test(mobile)) {
-    throw new Error("Enter a valid mobile with country code (e.g. +9198…)");
+    throw DomainError.badRequest("Enter a valid mobile with country code (e.g. +9198…)");
   }
 
   // Same response whether or not the number may sign in for this role — otherwise this endpoint
@@ -275,7 +276,7 @@ async function resolveUser(
   mobile: string,
 ): Promise<SessionUser> {
   if (role === "ADMIN") {
-    if (!adminMobiles().has(mobile)) throw new Error("Not an admin mobile");
+    if (!adminMobiles().has(mobile)) throw DomainError.forbidden("Not an admin mobile");
     return { mobile, role: "ADMIN", fullName: "Owner" };
   }
   if (role === "COOK") {
@@ -284,7 +285,7 @@ async function resolveUser(
     });
     if (!cook) throw new Error("Cook not found");
     if (cook.onboardingStatus !== "LIVE" || !cook.isActive) {
-      throw new Error(
+      throw DomainError.forbidden(
         "Kitchen not LIVE yet — LocalMeals will message you on WhatsApp when desk access is ready",
       );
     }
@@ -369,7 +370,7 @@ export async function verifyOtp(
         .where(and(eq(authOtps.mobileNumber, mobile), eq(authOtps.role, input.role)));
     }
     if (rec && rec.expiresAt.getTime() >= Date.now()) {
-      throw new Error("Too many invalid OTP attempts — request a new code");
+      throw DomainError.tooManyRequests("Too many invalid OTP attempts — request a new code");
     }
     throw new Error(
       mockOtpEnabled()
@@ -385,7 +386,7 @@ export async function verifyOtp(
       await db
         .delete(authOtps)
         .where(and(eq(authOtps.mobileNumber, mobile), eq(authOtps.role, input.role)));
-      throw new Error("Too many invalid OTP attempts — request a new code");
+      throw DomainError.tooManyRequests("Too many invalid OTP attempts — request a new code");
     }
     throw new Error("Invalid OTP");
   }
@@ -402,7 +403,7 @@ export async function verifyOtp(
     )
     .returning({ mobile: authOtps.mobileNumber });
   if (!consumed.length) {
-    throw new Error("OTP already used — tap Send OTP again");
+    throw DomainError.badRequest("OTP already used — tap Send OTP again");
   }
 
   const user = await resolveUser(db, input.role, mobile);

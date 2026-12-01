@@ -23,6 +23,7 @@ import {
   AdminAttentionQuery,
   AdminCookCommissionBody,
   AdminCookIdParams,
+  AdminApproveCookBody,
   AdminFeatureBody,
   AdminFeatureKeyParams,
   AdminIdParams,
@@ -224,10 +225,7 @@ app.post("/admin/settlements/run-eod", async (req, reply) => {
 app.post("/admin/outbox/:id/retry", async (req, reply) => {
   try {
     assertAuthed(req, ["ADMIN"]);
-    const id = Number((req.params as { id?: string }).id);
-    if (!Number.isFinite(id)) {
-      return reply.code(400).send({ error: "Invalid outbox id" });
-    }
+    const id = Number(AdminIdParams.parse(req.params).id);
     const { eq } = await import("drizzle-orm");
     const { outbox } = await import("@localmeals/db");
     const { logAdminAction } = await import("../services/admin.js");
@@ -266,7 +264,8 @@ app.post("/admin/cooks/:id/approve", async (req, reply) => {
   try {
     assertAuthed(req, ["ADMIN"]);
     const { id } = AdminCookIdParams.parse(req.params);
-    return await adminApproveCook(db, id);
+    const body = AdminApproveCookBody.parse(req.body ?? {});
+    return await adminApproveCook(db, id, body);
   } catch (e) {
     return sendCaughtError(reply, e);
   }

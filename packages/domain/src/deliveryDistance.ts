@@ -1,4 +1,5 @@
 import { isZeroDeliveryFulfillment } from "./fulfillment.js";
+import { isValidPinCode } from "./limits.js";
 
 /** Free cook-delivery band when `delivery_distance_limits_enabled` is on. */
 export const FREE_SELF_DELIVERY_KM = 3;
@@ -39,9 +40,8 @@ export const PIN_CENTROIDS: Record<string, LatLng> = {
 export const MAX_CLIENT_GPS_PIN_DRIFT_KM = 8;
 
 export function pinCentroid(pinCode: string | null | undefined): LatLng | null {
-  if (!pinCode) return null;
-  const pin = String(pinCode).replace(/\D/g, "").slice(0, 6);
-  return PIN_CENTROIDS[pin] ?? null;
+  if (!pinCode || !isValidPinCode(pinCode)) return null;
+  return PIN_CENTROIDS[pinCode] ?? null;
 }
 
 /**

@@ -1,3 +1,4 @@
+import { DomainError, indianMobileDigits, isValidIndianMobile } from "@localmeals/domain";
 import { eq } from "drizzle-orm";
 import { familyLinks, users, type Db } from "@localmeals/db";
 import { enqueueOutbox } from "./outboxEnqueue.js";
@@ -58,9 +59,12 @@ export async function requestFamilyLink(
     "Child Pays / Family is temporarily paused",
   );
   const seniorMobile = normalizeMobile(input.seniorMobile);
-  const payerMobile = normalizeMobile(input.payerMobile);
+  if (!isValidIndianMobile(input.payerMobile)) {
+    throw DomainError.badRequest("Enter a valid Indian mobile number");
+  }
+  const payerMobile = `+91${indianMobileDigits(input.payerMobile)}`;
   if (seniorMobile === payerMobile) {
-    throw new Error("Payer must be a different mobile number");
+    throw DomainError.badRequest("Payer must be a different mobile number");
   }
   await ensureUserRow(db, seniorMobile);
   await ensureUserRow(db, payerMobile);
@@ -113,10 +117,10 @@ export async function acceptFamilyLink(
   });
   if (!link) throw new Error("Invite not found");
   if (link.payerMobile !== payerMobile) {
-    throw new Error("Only the invited payer can accept this link");
+    throw DomainError.forbidden("Only the invited payer can accept this link");
   }
   if (link.status === "ACTIVE") return link;
-  if (link.status !== "PENDING") throw new Error(`Link is ${link.status}`);
+  if (link.status !== "PENDING") throw DomainError.conflict(`Link is ${link.status}`);
 
   const [updated] = await db
     .update(familyLinks)
@@ -136,7 +140,7 @@ export async function revokeFamilyLink(
   });
   if (!link) throw new Error("Link not found");
   if (link.seniorMobile !== me && link.payerMobile !== me) {
-    throw new Error("Not your family link");
+    throw DomainError.forbidden("Not your family link");
   }
   const [updated] = await db
     .update(familyLinks)
@@ -155,14 +159,14 @@ export async function assertActiveFamilyLink(
   const senior = normalizeMobile(seniorMobile);
   const payer = normalizeMobile(payerMobile);
   if (senior === payer) {
-    throw new Error("Choose a different mobile for Child Pays");
+    throw DomainError.badRequest("Choose a different mobile for Child Pays");
   }
   const link = await db.query.familyLinks.findFirst({
     where: (t, { eq: e, and: a }) =>
       a(e(t.seniorMobile, senior), e(t.payerMobile, payer), e(t.status, "ACTIVE")),
   });
   if (!link) {
-    throw new Error(
+    throw DomainError.badRequest(
       "No active family link — invite this number under Family and have them accept first",
     );
   }

@@ -1,5 +1,6 @@
 "use client";
 
+import { apiFetch, errorText } from "@/lib/http";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
@@ -9,7 +10,6 @@ import { useAuth } from "@/components/AuthProvider";
 import { CheckoutAddressPicker, type SavedAddress } from "@/components/CheckoutAddressPicker";
 import { FulfillmentChooser } from "@/components/FulfillmentChooser";
 import { useLocale } from "@/components/LocaleProvider";
-import { API_BASE } from "@/lib/api";
 import { authFetch, loginPath } from "@/lib/auth";
 import { cateringBookingHref, type CateringBooking, type CateringCombo } from "@/lib/catering";
 import { flagOn, useFeatureFlags } from "@/lib/features";
@@ -45,13 +45,22 @@ export default function KitchenPartyPage() {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [loadErr, setLoadErr] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [idempotencyKey] = useState(() => `web-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
 
   useEffect(() => {
-    fetch(`${API_BASE}/kitchens/${slug}/catering`)
+    setLoadErr(null);
+    apiFetch(`/kitchens/${slug}/catering`)
       .then(async (r) => {
-        if (!r.ok) return setOff(true);
-        const json = (await r.json()) as KitchenCatering;
+        // 404 means catering is off for this kitchen; anything else is a failure to retry.
+        if (r.status === 404) return setOff(true);
+        const raw = await r.json();
+        if (!r.ok || !Array.isArray(raw.combos)) {
+          setLoadErr(errorText(raw, t("error.generic")));
+          return;
+        }
+        const json = raw as KitchenCatering;
         setData(json);
         setEventDate(json.earliestEventDate);
         if (!json.fulfillment.cookDelivery && json.fulfillment.pickup) {
@@ -63,8 +72,9 @@ export default function KitchenPartyPage() {
           setPlates(first.minPlates);
         }
       })
-      .catch(() => setOff(true));
-  }, [slug]);
+      .catch(() => setLoadErr(t("error.generic")));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reload on slug or retry
+  }, [slug, loadAttempt]);
 
   useEffect(() => {
     if (!user || user.role !== "CUSTOMER") return;
@@ -104,6 +114,19 @@ export default function KitchenPartyPage() {
       </main>
     );
   }
+  if (!data && loadErr) {
+    return (
+      <main className="content-stage">
+        <h1>{t("cat.title")}</h1>
+        <p className="err" role="alert">
+          {loadErr}
+        </p>
+        <button type="button" className="btn" onClick={() => setLoadAttempt((n) => n + 1)}>
+          {t("common.retry")}
+        </button>
+      </main>
+    );
+  }
   if (!data) return <p className="muted">…</p>;
 
   const needAddress = needsCheckoutAddress(mode);
@@ -133,7 +156,7 @@ export default function KitchenPartyPage() {
         }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Booking failed");
+      if (!res.ok) throw new Error(json.error ?? t("error.generic"));
       const booking = json.booking as CateringBooking;
       if (booking.paymentUrl) window.location.href = booking.paymentUrl;
       else router.push(cateringBookingHref(booking.publicId));

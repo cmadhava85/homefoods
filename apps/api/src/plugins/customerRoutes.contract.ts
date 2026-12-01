@@ -1,3 +1,14 @@
+import {
+  ADDRESS_LINE_MAX,
+  ADDRESS_LINE_MIN,
+  COOK_REPLY_MAX,
+  FULL_NAME_MAX,
+  FULL_NAME_MIN,
+  REVIEW_COMMENT_MAX,
+  REVIEW_RATING_MAX,
+  REVIEW_RATING_MIN,
+  WEEK_DISCOUNT_PERCENT_MAX,
+} from "@localmeals/domain";
 import { z } from "zod";
 import { defineOperations } from "../openapi/registry.js";
 import {
@@ -9,6 +20,7 @@ import {
   IsoDate,
   IsoDateTime,
   MealType,
+  Mobile,
   OrderPublicId,
   OrderStatus,
   Paise,
@@ -25,7 +37,6 @@ import {
 // Request schemas (parsed by customerRoutes.ts)
 // ---------------------------------------------------------------------------
 
-const MobileInput = z.string().max(20).describe("Mobile number (normalised server-side)");
 const Channel = z.enum(["WEB_STOREFRONT", "WHATSAPP_BOT"]).describe("Ordering channel");
 /** Query-string meal: invalid values fall back to LUNCH in the handler. */
 const MealQuery = z.string().max(20).optional().describe("BREAKFAST | LUNCH | DINNER (default LUNCH)");
@@ -39,7 +50,13 @@ const LatLng = z
   .union([z.string().max(32), z.number().min(-180).max(180)])
   .optional()
   .nullable()
-  .describe("Device GPS coordinate (PIN-anchored server-side)");
+  .describe("Device GPS coordinate (area-anchored server-side)");
+const WeekDiscountPercent = z
+  .number()
+  .int()
+  .min(0)
+  .max(WEEK_DISCOUNT_PERCENT_MAX)
+  .describe(`Cook week-cart food discount % (0–${WEEK_DISCOUNT_PERCENT_MAX})`);
 
 export const SlugParams = z.object({ slug: Slug });
 export const PublicIdParams = z.object({ publicId: OrderPublicId });
@@ -47,7 +64,9 @@ export const CheckoutIdParams = z.object({ checkoutId: CheckoutId });
 export const IdParams = z.object({ id: IdParam });
 
 export const KitchensQuery = z.object({
-  pin: z.string().max(10).optional().describe("Filter by PIN code (blank = all)"),
+  pin: z
+    .preprocess((v) => (v === "" || v == null ? undefined : v), PinCode.optional())
+    .describe("Filter by area code (blank = all)"),
 });
 export const AdsQuery = z.object({ pin: PinCode });
 export const KitchenMenuQuery = z.object({
@@ -67,8 +86,8 @@ export const MyOrdersQuery = z.object({
 
 export const ProfilePatchBody = z
   .object({
-    fullName: z.string().min(2).max(80).optional(),
-    pinCode: z.string().min(6).max(6).optional(),
+    fullName: z.string().min(FULL_NAME_MIN).max(FULL_NAME_MAX).optional(),
+    pinCode: PinCode.optional(),
     preferredLanguage: z.enum(["en", "ta"]).optional(),
     leanWaStatus: z.boolean().optional(),
   })
@@ -77,9 +96,9 @@ export const ProfilePatchBody = z
 export const AddressCreateBody = z
   .object({
     label: z.enum(["HOME", "OFFICE", "OTHER"]),
-    line1: z.string().min(5).max(300),
-    line2: z.string().max(300).optional().nullable(),
-    pinCode: z.string().min(6).max(6),
+    line1: z.string().min(ADDRESS_LINE_MIN).max(ADDRESS_LINE_MAX),
+    line2: z.string().max(ADDRESS_LINE_MAX).optional().nullable(),
+    pinCode: PinCode,
     lat: LatLng,
     lng: LatLng,
     isDefault: z.boolean().optional(),
@@ -88,9 +107,9 @@ export const AddressCreateBody = z
 
 export const AddressPatchBody = z
   .object({
-    line1: z.string().min(5).max(300).optional(),
-    line2: z.string().max(300).optional().nullable(),
-    pinCode: z.string().min(6).max(6).optional(),
+    line1: z.string().min(ADDRESS_LINE_MIN).max(ADDRESS_LINE_MAX).optional(),
+    line2: z.string().max(ADDRESS_LINE_MAX).optional().nullable(),
+    pinCode: PinCode.optional(),
     lat: LatLng,
     lng: LatLng,
     isDefault: z.boolean().optional(),
@@ -98,20 +117,26 @@ export const AddressPatchBody = z
   .describe("Address fields to update");
 
 const OrderLineInput = {
-  customerMobile: MobileInput.describe("Ignored — the signed-in customer's mobile is used"),
-  cookSlug: z.string().max(50).describe("Kitchen slug"),
+  customerMobile: Mobile.describe("Ignored — the signed-in customer's mobile is used"),
+  cookSlug: Slug.describe("Kitchen slug"),
   menuItemId: Id,
   qty: Qty.default(1),
   spice: Spice.default("NORMAL"),
   channel: Channel.optional(),
   serviceDate: IsoDate.optional(),
   fulfillmentMode: FulfillmentMode.optional(),
-  payerMobile: MobileInput.optional().nullable().describe("Child Pays: active family payer"),
+  payerMobile: Mobile.optional().nullable().describe("Child Pays: active family payer"),
   addressId: Id.optional().nullable().describe("Saved address id (required for web delivery)"),
 };
 
 const CheckoutPayInput = {
   useCredit: z.boolean().optional().describe("Spend LocalMeals credit first (default true)"),
+  expectedCreditPaise: Paise.optional().describe(
+    "Credit shown at confirmation; never spend more, and return 409 if that amount is unavailable",
+  ),
+  expectedChargePaise: Paise.optional().describe(
+    "Amount to pay shown at confirmation (from the quote); return 409 if the checkout would charge a different amount",
+  ),
   paymentMethod: z
     .enum(["LINK", "UPI_QR"])
     .optional()
@@ -146,7 +171,7 @@ export const CreateOrderBatchBody = z
   .describe("Week cart: several service days, one payment");
 
 export const FamilyLinkBody = z
-  .object({ payerMobile: z.string().min(10).max(20).describe("Payer (child) mobile") })
+  .object({ payerMobile: Mobile.describe("Payer (child) mobile") })
   .describe("Invite a family payer");
 
 export const DeclineReasonBody = z
@@ -156,6 +181,17 @@ export const DeclineReasonBody = z
 export const FollowBody = z
   .object({ consent: z.boolean().optional().describe("Must be true to opt in to WhatsApp menu alerts") })
   .describe("Follow a kitchen");
+
+export const FavoriteDishBody = z
+  .object({
+    itemName: Text(100),
+    itemNameTa: Text(100).nullable().optional(),
+  })
+  .describe("Save a dish favorite by kitchen + item name");
+
+export const UnfavoriteDishBody = z
+  .object({ itemName: Text(100) })
+  .describe("Remove a dish favorite");
 
 export const ConcernBody = z
   .object({
@@ -175,8 +211,8 @@ export const ConcernBody = z
 
 export const ReviewBody = z
   .object({
-    rating: z.number().int().min(1).max(5),
-    comment: z.string().max(500).optional().nullable(),
+    rating: z.number().int().min(REVIEW_RATING_MIN).max(REVIEW_RATING_MAX),
+    comment: z.string().max(REVIEW_COMMENT_MAX).optional().nullable(),
   })
   .describe("Star rating + optional comment");
 
@@ -185,14 +221,20 @@ export const RefundBody = z
     mode: z.enum(["FULL", "FOOD_ONLY"]).default("FULL"),
     reason: z.string().min(3).max(300),
     ticketId: Id.optional(),
+    liability: z
+      .enum(["COOK", "PLATFORM"])
+      .default("COOK")
+      .describe(
+        "DELIVERED orders only: COOK = claw back the cook's payout; PLATFORM = goodwill / rider fault, cook keeps what they earned. PLATFORM on any other status is rejected (409)",
+      ),
   })
   .describe("Admin refund of one day-line");
 
 export const CookApplyBody = z
   .object({
-    mobile: z.string().min(10).max(20),
+    mobile: Mobile,
     kitchenName: z.string().min(3).max(100),
-    pinCode: z.string().min(6).max(6),
+    pinCode: PinCode,
     fssaiNumber: z.string().max(32).nullable().optional(),
     payoutUpiId: z.string().max(80).nullable().optional(),
     payoutAccountNote: z.string().max(500).nullable().optional(),
@@ -224,7 +266,7 @@ export const ChangeOrderAddressBody = z
 
 const MobileOut = z.string().max(20).describe("Mobile number");
 const Label = Text(120);
-const Percent = z.number().int().min(0).max(100);
+const Percent = WeekDiscountPercent;
 const Numeric = z.string().max(20).describe("Decimal (numeric column, serialised as string)");
 const LogisticsMode = z.enum(["SELF", "PARTNER"]);
 const PlatformChannel = z.enum(["VOICE_IVR", "WHATSAPP_BOT", "WEB_STOREFRONT", "SYSTEM_CRON", "ADMIN"]);
@@ -263,6 +305,9 @@ const PublicCook = z
     intakePausedDate: Text(10).nullable(),
     lateOrdersEnabled: z.boolean(),
     fulfillmentOffers: FulfillmentOffers,
+    photoUrl: Url.nullable(),
+    bio: Text(400).nullable(),
+    cuisineTags: z.array(Text(40)).max(5),
   })
   .describe("Customer-facing kitchen card (no cook mobile / payout details)");
 
@@ -392,12 +437,15 @@ const RedactedOrderBase = {
   createdAt: IsoDateTime,
   cancellable: z.boolean(),
   cancelRequestable: z.boolean(),
-  // Public (anonymous / non-owner) view:
-  hasDeliveryAddress: z.boolean().optional().describe("Public view only"),
+  // Public (anonymous / non-owner) and family-payer views:
+  hasDeliveryAddress: z.boolean().optional().describe("Public and family-payer views"),
   // Owner / staff view:
   customerMobile: MobileOut.optional().describe("Owner/staff view only"),
   payerMobile: MobileOut.nullable().optional().describe("Owner/staff view only"),
-  deliveryTargetAddress: Text(1000).optional().describe("Owner/staff view only"),
+  deliveryTargetAddress: Text(1000)
+    .nullable()
+    .optional()
+    .describe("Owner/staff view only; null for the family payer"),
 };
 
 const CheckoutOrderLine = z
@@ -414,6 +462,7 @@ const CancelPreview = z
     refundPaise: Paise.describe("Amount returned if cancelled now"),
     discountRemovedPaise: Paise.describe("Week discount taken back from the remaining days"),
     feeKeptPaise: Paise.describe("Platform fee moved onto a remaining day (not refunded)"),
+    convenienceFeeKeptPaise: Paise.describe("Gateway convenience fee — non-refundable on a customer cancel"),
     creditPartPaise: Paise.describe("Part of the refund that returns as credit regardless (credit was used)"),
     remainingDays: z.number().int().min(0).max(42),
   })
@@ -436,9 +485,9 @@ const OrderView = z
     review: z
       .object({
         id: Id,
-        rating: z.number().int().min(1).max(5),
-        comment: Text(500).nullable(),
-        cookReply: Text(1000).nullable(),
+        rating: z.number().int().min(REVIEW_RATING_MIN).max(REVIEW_RATING_MAX),
+        comment: Text(REVIEW_COMMENT_MAX).nullable(),
+        cookReply: Text(COOK_REPLY_MAX).nullable(),
       })
       .nullable(),
     paymentUrl: Url.optional().describe("Only while awaiting payment"),
@@ -558,6 +607,7 @@ const KitchenCard = PublicCook.extend({
   openStatusLabel: Label,
   mealType: z.literal("LUNCH"),
   coverImageUrl: Url.nullable(),
+  fromPricePaise: Paise.nullable().describe("Lowest available lunch plate on the next open day"),
   platesThisWeek: Count,
   reviews: ReviewSummary,
   sponsored: z.boolean(),
@@ -592,7 +642,7 @@ const MyOrder = z.object({
   totalPaise: Paise,
   serviceDate: IsoDate,
   mealType: MealType,
-  deliveryTargetAddress: Text(1000),
+  deliveryTargetAddress: Text(1000).nullable().describe("Null when you are only the family payer"),
   fulfillmentMode: Text(16),
   logisticsMode: LogisticsMode,
   kitchenDeliveryType: LogisticsMode,
@@ -628,13 +678,29 @@ const MyKitchen = z.object({
   kitchenName: Text(100),
   slugHandle: Slug,
   pinCode: Text(6),
+  photoUrl: Url.nullable().optional(),
+  cuisineTags: z.array(Text(40)).max(5).optional(),
   followed: z.boolean(),
+  favorited: z.boolean(),
   recent: z.boolean(),
   orderingOpen: z.boolean(),
   nextServiceDate: IsoDate.nullable(),
   openStatusLabel: Label,
   lunchCutoff: Label,
   deliveryWindow: Label,
+});
+
+const FavoriteKitchenCard = PublicCook.extend({
+  favoritedAt: IsoDateTime,
+});
+
+const FavoriteDishCard = z.object({
+  itemName: Text(100),
+  itemNameTa: Text(100).nullable(),
+  cookSlug: Slug,
+  kitchenName: Text(100),
+  photoUrl: Url.nullable(),
+  favoritedAt: IsoDateTime,
 });
 
 const TicketCategory = z.enum([
@@ -652,16 +718,53 @@ const TicketCategory = z.enum([
 const KITCHEN_404 = { 404: "Kitchen not found" } as const;
 const ORDER_CREATE_ERRORS = {
   404: "Kitchen, plate or address not found",
-  409: "Idempotency conflict (retry with the same Idempotency-Key)",
+  409: "Idempotency conflict, or the confirmed credit or amount to pay changed — review the quote again",
   502: "Payment gateway unavailable — order released, retry shortly",
 } as const;
+const ORDER_QUOTE_ERRORS = {
+  404: "Kitchen, plate or address not found",
+} as const;
+
+const CheckoutQuote = z
+  .object({
+    lines: z
+      .array(
+        z.object({
+          menuItemId: Id,
+          itemName: Text(100),
+          itemNameTa: Text(100).nullable(),
+          serviceDate: IsoDate,
+          mealType: MealType,
+          qty: Qty,
+          foodPaise: Paise.describe("Food before discount (price × qty)"),
+          foodDiscountPaise: Paise,
+          deliveryPaise: Paise,
+          platformFeePaise: Paise,
+          convenienceFeePaise: Paise,
+          creditAppliedPaise: Paise,
+          chargePaise: Paise,
+        }),
+      )
+      .max(42),
+    foodPaise: Paise,
+    foodDiscountPaise: Paise,
+    deliveryPaise: Paise,
+    platformFeePaise: Paise,
+    convenienceFeePaise: Paise,
+    creditAppliedPaise: Paise,
+    chargePaise: Paise.describe("Amount the payment gateway will charge"),
+    paymentMethod: z.enum(["LINK", "UPI_QR", "CREDIT"]),
+    feeBps: z.number().int().min(0).max(10_000).describe("Convenience fee rate in basis points"),
+    creditBalancePaise: Paise.describe("Spendable LocalMeals credit"),
+  })
+  .describe("Server-calculated checkout price; nothing is reserved or charged");
 
 export const customerOperations = defineOperations([
   {
     method: "get",
     path: "/kitchens",
     operationId: "listKitchens",
-    summary: "Live kitchens (optionally by PIN), sponsored then open first",
+    summary: "Live kitchens (optionally by area), sponsored then open first",
     tags: ["Kitchens"],
     access: "public",
     query: KitchensQuery,
@@ -783,7 +886,7 @@ export const customerOperations = defineOperations([
     method: "patch",
     path: "/me/profile",
     operationId: "updateMyProfile",
-    summary: "Update name, PIN, language or lean WhatsApp status",
+    summary: "Update name, area, language or lean WhatsApp status",
     tags: ["Account"],
     access: "customer",
     body: ProfilePatchBody,
@@ -819,6 +922,28 @@ export const customerOperations = defineOperations([
     params: IdParams,
     body: AddressPatchBody,
     response: Address,
+  },
+  {
+    method: "post",
+    path: "/orders/quote",
+    operationId: "quoteOrder",
+    summary: "Price a single-day order with the same rules as checkout, without creating it",
+    tags: ["Orders"],
+    access: "customer",
+    body: CreateOrderBody,
+    response: CheckoutQuote,
+    errors: ORDER_QUOTE_ERRORS,
+  },
+  {
+    method: "post",
+    path: "/orders/batch/quote",
+    operationId: "quoteOrderBatch",
+    summary: "Price a week-cart checkout with the same rules as checkout, without creating it",
+    tags: ["Orders"],
+    access: "customer",
+    body: CreateOrderBatchBody,
+    response: CheckoutQuote,
+    errors: ORDER_QUOTE_ERRORS,
   },
   {
     method: "post",
@@ -1004,6 +1129,76 @@ export const customerOperations = defineOperations([
   },
   {
     method: "get",
+    path: "/me/favorites",
+    operationId: "listFavorites",
+    summary: "Saved kitchens and dishes",
+    tags: ["Kitchens"],
+    access: "customer",
+    response: z.object({
+      kitchens: z.array(FavoriteKitchenCard).max(100),
+      dishes: z.array(FavoriteDishCard).max(200),
+    }),
+  },
+  {
+    method: "post",
+    path: "/me/kitchens/:slug/favorite",
+    operationId: "favoriteKitchen",
+    summary: "Save a kitchen for quick return (no WhatsApp consent)",
+    tags: ["Kitchens"],
+    access: "customer",
+    params: SlugParams,
+    body: NoBody,
+    response: z.object({ alreadyFavorite: z.boolean(), cook: CookRef }),
+  },
+  {
+    method: "post",
+    path: "/me/kitchens/:slug/unfavorite",
+    operationId: "unfavoriteKitchen",
+    summary: "Remove a kitchen from favorites",
+    tags: ["Kitchens"],
+    access: "customer",
+    params: SlugParams,
+    body: NoBody,
+    response: z.object({ cook: CookRef }),
+  },
+  {
+    method: "post",
+    path: "/me/kitchens/:slug/favorite-dish",
+    operationId: "favoriteDish",
+    summary: "Save a dish from a kitchen",
+    tags: ["Kitchens"],
+    access: "customer",
+    params: SlugParams,
+    body: FavoriteDishBody,
+    response: z.object({
+      alreadyFavorite: z.boolean(),
+      dish: z.object({
+        itemName: Text(100),
+        itemNameTa: Text(100).nullable(),
+        cookSlug: Slug,
+        kitchenName: Text(100),
+      }),
+    }),
+  },
+  {
+    method: "post",
+    path: "/me/kitchens/:slug/unfavorite-dish",
+    operationId: "unfavoriteDish",
+    summary: "Remove a saved dish",
+    tags: ["Kitchens"],
+    access: "customer",
+    params: SlugParams,
+    body: UnfavoriteDishBody,
+    response: z.object({
+      dish: z.object({
+        itemName: Text(100),
+        cookSlug: Slug,
+        kitchenName: Text(100),
+      }),
+    }),
+  },
+  {
+    method: "get",
     path: "/orders/:publicId",
     operationId: "getOrder",
     summary: "Order view (pay / confirm pages) — PII redacted unless owner / kitchen staff / admin",
@@ -1054,8 +1249,8 @@ export const customerOperations = defineOperations([
     response: z.object({
       id: Id,
       orderPublicId: OrderPublicId,
-      rating: z.number().int().min(1).max(5),
-      comment: Text(500).nullable(),
+      rating: z.number().int().min(REVIEW_RATING_MIN).max(REVIEW_RATING_MAX),
+      comment: Text(REVIEW_COMMENT_MAX).nullable(),
       createdAt: IsoDateTime,
     }),
     successStatus: 201,
@@ -1075,9 +1270,9 @@ export const customerOperations = defineOperations([
         .array(
           z.object({
             id: Id,
-            rating: z.number().int().min(1).max(5),
-            comment: Text(500).nullable(),
-            cookReply: Text(1000).nullable(),
+            rating: z.number().int().min(REVIEW_RATING_MIN).max(REVIEW_RATING_MAX),
+            comment: Text(REVIEW_COMMENT_MAX).nullable(),
+            cookReply: Text(COOK_REPLY_MAX).nullable(),
             cookRepliedAt: IsoDateTime.nullable(),
             createdAt: IsoDateTime,
             customerLabel: Text(20).describe("Masked mobile"),

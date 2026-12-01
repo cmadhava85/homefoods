@@ -65,7 +65,7 @@ export function ChangeOrderAddress({
     authFetch("/me/addresses")
       .then(async (r) => {
         const json = await r.json();
-        if (!r.ok) throw new Error(json.error ?? "Failed");
+        if (!r.ok) throw new Error(json.error ?? t("error.generic"));
         return (json.addresses as SavedAddress[]) ?? [];
       })
       .then((list) => {
@@ -96,7 +96,7 @@ export function ChangeOrderAddress({
         body: JSON.stringify({ addressId: Number(addressId) }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Failed");
+      if (!res.ok) throw new Error(json.error ?? t("error.generic"));
       setOk(t("confirmed.changeAddressOk"));
       setOpen(false);
       onUpdated?.(json.deliveryTargetAddress as string);

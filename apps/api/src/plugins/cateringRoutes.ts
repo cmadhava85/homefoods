@@ -20,6 +20,7 @@ import {
 import {
   adminMarkCateringCookPaid,
   adminRecordCateringPayment,
+  adminRetryCateringRefunds,
   cancelCateringBooking,
   completeCateringBooking,
   confirmCateringPayment,
@@ -225,6 +226,16 @@ export async function cateringRoutes(app: FastifyInstance, opts: { db: Db; auth:
       const { publicId } = BookingParams.parse(req.params);
       const body = CookPaidBody.parse(req.body ?? {});
       return await adminMarkCateringCookPaid(db, publicId, { ...body, actor: user.mobile });
+    } catch (e) {
+      return sendCaughtError(reply, e);
+    }
+  });
+
+  app.post("/admin/catering/bookings/:publicId/retry-refund", async (req, reply) => {
+    try {
+      const user = assertAuthed(req, ["ADMIN"]);
+      const { publicId } = BookingParams.parse(req.params);
+      return await adminRetryCateringRefunds(db, { publicId, actor: user.mobile });
     } catch (e) {
       return sendCaughtError(reply, e);
     }

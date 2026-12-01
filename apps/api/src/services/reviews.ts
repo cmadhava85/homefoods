@@ -1,3 +1,4 @@
+import { DomainError } from "@localmeals/domain";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { orders, ratingsReviews, type Db } from "@localmeals/db";
 import {
@@ -143,14 +144,14 @@ export async function createReviewForOrder(
   });
   if (!order) throw new Error("Order not found");
   if (order.customerMobile !== input.customerMobile) {
-    throw new Error("Only the customer who placed this order can review");
+    throw DomainError.forbidden("Only the customer who placed this order can review");
   }
   if (!isOrderReviewable(order.status)) {
-    throw new Error("You can review only after the order is delivered");
+    throw DomainError.badRequest("You can review only after the order is delivered");
   }
 
   const existing = await findReviewForOrder(db, order.id);
-  if (existing) throw new Error("You already reviewed this order");
+  if (existing) throw DomainError.conflict("You already reviewed this order");
 
   const [row] = await db
     .insert(ratingsReviews)
@@ -182,7 +183,7 @@ export async function replyToReview(
   });
   if (!cook) throw new Error("Kitchen not found");
   if (cook.mobileNumber !== input.cookMobile) {
-    throw new Error("Only this kitchen’s cook can reply");
+    throw DomainError.forbidden("Only this kitchen’s cook can reply");
   }
 
   const review = await db.query.ratingsReviews.findFirst({

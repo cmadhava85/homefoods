@@ -117,7 +117,7 @@ export async function createWaSession(input: WhatsAppInboundInput) {
         return {
           kind: "missing_label" as const,
           list,
-          error: "Save a real address first (Address Tower/flat PIN 600119)",
+          error: "Save a real address first (Address Tower/flat area 600119)",
         };
       }
       return { kind: "ok" as const, list, addressId: row.id, label };

@@ -158,5 +158,9 @@ describe("delivery distance", () => {
       pinCode: "600119",
     });
     assert.deepEqual(farGps, { lat: 12.901, lng: 80.227 });
+    assert.equal(
+      resolveAddressLatLng({ lat: "12.901", lng: "80.227", pinCode: "6001199" }),
+      null,
+    );
   });
 });

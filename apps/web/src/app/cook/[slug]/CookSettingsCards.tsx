@@ -1,8 +1,14 @@
 "use client";
 
+import { mealDeliveryBand, type MealPeriod } from "@localmeals/domain";
 import { useLocale } from "@/components/LocaleProvider";
 
+function hhmm(hour: number, minute: number) {
+  return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+}
+
 type CookSettingsCardsProps = {
+  mealType: MealPeriod;
   mealLabel: string;
   lunchCutoff?: string;
   deliveryWindow?: string;
@@ -46,6 +52,7 @@ type CookSettingsCardsProps = {
 };
 
 export function CookSettingsCards({
+  mealType,
   mealLabel,
   lunchCutoff,
   deliveryWindow,
@@ -88,6 +95,11 @@ export function CookSettingsCards({
   onRequestBoost,
 }: CookSettingsCardsProps) {
   const { t } = useLocale();
+  const band = mealDeliveryBand(mealType);
+  const bandLabel = `${hhmm(band.startHour, band.startMinute)}–${hhmm(band.endHour, band.endMinute)}`;
+  const deliveryHourMin = band.startHour;
+  const deliveryHourMax = band.endHour;
+  const cutoffHourMax = band.endHour;
 
   return (
     <>
@@ -108,7 +120,7 @@ export function CookSettingsCards({
                 <input
                   type="number"
                   min={0}
-                  max={23}
+                  max={cutoffHourMax}
                   value={String(hour).padStart(2, "0")}
                   onChange={(e) => onHourChange(Number(e.target.value))}
                   aria-label="Hour"
@@ -143,8 +155,8 @@ export function CookSettingsCards({
               <div className="cook-time-pair">
                 <input
                   type="number"
-                  min={0}
-                  max={23}
+                  min={deliveryHourMin}
+                  max={deliveryHourMax}
                   value={String(winStartH).padStart(2, "0")}
                   onChange={(e) => onWinStartHChange(Number(e.target.value))}
                   aria-label="Start hour"
@@ -165,8 +177,8 @@ export function CookSettingsCards({
               <div className="cook-time-pair">
                 <input
                   type="number"
-                  min={0}
-                  max={23}
+                  min={deliveryHourMin}
+                  max={deliveryHourMax}
                   value={String(winEndH).padStart(2, "0")}
                   onChange={(e) => onWinEndHChange(Number(e.target.value))}
                   aria-label="End hour"
@@ -191,6 +203,7 @@ export function CookSettingsCards({
             </button>
           </div>
         </div>
+        <p className="cook-pref-help">{t("cook.deliveryBandHelp", { band: bandLabel })}</p>
       </div>
 
       <div className="card cook-pref-card">
@@ -292,29 +305,29 @@ export function CookSettingsCards({
         </button>
       </div>
 
-      <div className="card cook-pref-card">
-        <div className="cook-pref-head">
-          <div>
-            <p className="cook-menu-kicker">{t("cook.partnerDelivery")}</p>
-            <strong>
-              {partnerActive
-                ? t("cook.partnerActive")
-                : deliveryType === "PARTNER"
-                  ? t("admin.deliveryPartner")
-                  : t("cook.selfDelivery")}
-            </strong>
+      {partnerPlatformOn ? (
+        <div className="card cook-pref-card">
+          <div className="cook-pref-head">
+            <div>
+              <p className="cook-menu-kicker">{t("cook.partnerDelivery")}</p>
+              <strong>
+                {partnerActive
+                  ? t("cook.partnerActive")
+                  : deliveryType === "PARTNER"
+                    ? t("admin.deliveryPartner")
+                    : t("cook.selfDelivery")}
+              </strong>
+            </div>
+            <span className={`chip ${partnerActive ? "tone-done" : "tone-neutral"}`}>
+              {partnerActive ? t("cook.on") : t("cook.off")}
+            </span>
           </div>
-          <span className={`chip ${partnerActive ? "tone-done" : "tone-neutral"}`}>
-            {partnerActive ? t("cook.on") : t("cook.off")}
-          </span>
+          <p className="cook-pref-help">{t("cook.partnerDeliveryHelp")}</p>
+          {deliveryType !== "PARTNER" ? (
+            <p className="cook-pref-banner">{t("cook.partnerSelfMode")}</p>
+          ) : null}
         </div>
-        <p className="cook-pref-help">{t("cook.partnerDeliveryHelp")}</p>
-        {!partnerPlatformOn ? (
-          <p className="cook-pref-banner">{t("cook.partnerNeedsFlag")}</p>
-        ) : deliveryType !== "PARTNER" ? (
-          <p className="cook-pref-banner">{t("cook.partnerSelfMode")}</p>
-        ) : null}
-      </div>
+      ) : null}
 
       {adsEnabled ? (
         <div className="card cook-pref-card">

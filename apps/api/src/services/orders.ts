@@ -57,11 +57,13 @@ import {
   type OrderState,
   lineTotalPaise,
   lineGatewayPaise,
+  refundAmountPaise,
   type PaymentMethod,
   platformFeePaiseForCheckoutLine,
 } from "@localmeals/domain";
 import { getPaymentProvider, UNPAID_HOLD_TTL_SEC } from "@localmeals/adapters";
 import { commissionBpsForCook, getPlatformPricing } from "./platformSettings.js";
+import { assertExpectedCharge, assertExpectedCredit } from "./credits.js";
 
 /**
  * Customer-facing kitchen card — never include cook personal mobile or payout rails.
@@ -85,9 +87,16 @@ export function publicCookDto(cook: {
   lateOrdersEnabled?: boolean | null;
   offerCookDelivery?: boolean | null;
   offerCustomerArrange?: boolean | null;
+  photoUrl?: string | null;
+  bio?: string | null;
+  cuisineTags?: string[] | null;
 }) {
   const offers = cookFulfillmentOffersFromRow(cook);
   const today = serviceDateISO();
+  const tags = (cook.cuisineTags ?? [])
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .slice(0, 5);
   return {
     id: cook.id,
     kitchenName: cook.kitchenName,
@@ -106,6 +115,9 @@ export function publicCookDto(cook: {
     intakePausedDate: cook.intakePausedDate ?? null,
     lateOrdersEnabled: cook.lateOrdersEnabled !== false,
     fulfillmentOffers: offers,
+    photoUrl: cook.photoUrl?.trim() || null,
+    bio: cook.bio?.trim() || null,
+    cuisineTags: tags,
   };
 }
 
@@ -306,7 +318,7 @@ function checkoutPublicId() {
  */
 export function httpIdempotencyKey(customerMobile: string, headerKey: string): string {
   const trimmed = headerKey.trim().slice(0, 128);
-  if (!trimmed) throw new Error("Idempotency-Key cannot be empty");
+  if (!trimmed) throw DomainError.badRequest("Idempotency-Key cannot be empty");
   return `hdr|${createHash("sha256")
     .update(`${customerMobile}|${trimmed}`)
     .digest("hex")
@@ -635,6 +647,16 @@ export async function listKitchens(db: Db, pinCode?: string) {
       limit: 200,
     });
     const platesThisWeek = weekOrders.reduce((n, o) => n + o.qty, 0);
+    const priceDate =
+      slot.nextServiceDate ?? (slot.orderingOpen ? serviceDateISO() : null);
+    let fromPricePaise: number | null = null;
+    if (priceDate) {
+      const dayMenus = menusForServiceDate(menus, priceDate, "LUNCH");
+      const prices = dayMenus
+        .map((m) => m.pricePaise)
+        .filter((p): p is number => Number.isFinite(p) && p > 0);
+      if (prices.length > 0) fromPricePaise = Math.min(...prices);
+    }
     out.push({
       ...publicCookDto(c),
       lunchCutoff: formatCutoffLabel(schedule.cutoff),
@@ -643,7 +665,8 @@ export async function listKitchens(db: Db, pinCode?: string) {
       nextServiceDate: slot.nextServiceDate,
       openStatusLabel: slot.statusLabel,
       mealType: "LUNCH" as const,
-      coverImageUrl: withPhoto?.imageUrl ?? null,
+      coverImageUrl: c.photoUrl?.trim() || withPhoto?.imageUrl || null,
+      fromPricePaise,
       platesThisWeek,
       reviews: reviews.public
         ? { average: reviews.average, count: reviews.count, public: true }
@@ -901,7 +924,7 @@ function assertMenuAppliesToDate(
 ) {
   if (menu.serviceDate != null) {
     if (menu.serviceDate !== serviceDate) {
-      throw new Error(
+      throw DomainError.badRequest(
         `${menu.itemName} is only on the menu for ${menu.serviceDate}, not ${serviceDate}`,
       );
     }
@@ -909,7 +932,7 @@ function assertMenuAppliesToDate(
   }
   const dow = dayOfWeekForServiceDate(serviceDate);
   if (menu.dayOfWeek == null || menu.dayOfWeek !== dow) {
-    throw new Error(
+    throw DomainError.badRequest(
       `${menu.itemName} is a weekly ${WEEKDAY_SHORT[menu.dayOfWeek ?? 0]} plate — pick that weekday`,
     );
   }
@@ -1024,7 +1047,7 @@ async function resolveCheckoutAddress(
     const address = await getAddressForUser(db, input.customerMobile, input.addressId);
     const line1 = (address.line1 ?? "").trim();
     if (!line1 || /^address on file/i.test(line1)) {
-      throw new Error("Choose a real delivery address (update Home/Office in My account)");
+      throw DomainError.badRequest("Choose a real delivery address (update Home/Office in My account)");
     }
     const line = address.line2 ? `${line1}, ${address.line2}` : line1;
     return {
@@ -1038,8 +1061,8 @@ async function resolveCheckoutAddress(
   if (input.channel === "WHATSAPP_BOT") {
     const line = (home.line1 ?? "").trim();
     if (!line || /^address on file/i.test(line)) {
-      throw new Error(
-        "Save your delivery address first — reply: Address Tower/flat/street PIN 600119",
+      throw DomainError.badRequest(
+        "Save your delivery address first — reply: Address Tower/flat/street area 600119",
       );
     }
     return {
@@ -1148,6 +1171,132 @@ function paymentGatewayError(err: unknown): DomainError {
 function isUniqueViolation(err: unknown) {
   const msg = err instanceof Error ? err.message : String(err ?? "");
   return /duplicate key|unique constraint/i.test(msg);
+}
+
+/** Replays and retries must match the credit and charge the customer confirmed. */
+function assertConfirmedCheckout(
+  input: { expectedCreditPaise?: number; expectedChargePaise?: number; useCredit?: boolean },
+  payerMobile: string | null,
+  lines: readonly (typeof orders.$inferSelect)[],
+) {
+  assertExpectedCredit(input.expectedCreditPaise, lines, !payerMobile && input.useCredit !== false);
+  assertExpectedCharge(
+    input.expectedChargePaise,
+    lines.reduce((sum, o) => sum + lineGatewayPaise(o), 0),
+  );
+}
+
+export type CheckoutQuoteLine = {
+  menuItemId: number;
+  itemName: string;
+  itemNameTa: string | null;
+  serviceDate: string;
+  mealType: MealPeriod;
+  qty: number;
+  /** Food before discount (price × qty). */
+  foodPaise: number;
+  foodDiscountPaise: number;
+  deliveryPaise: number;
+  platformFeePaise: number;
+  convenienceFeePaise: number;
+  creditAppliedPaise: number;
+  chargePaise: number;
+};
+
+export type CheckoutQuote = {
+  lines: CheckoutQuoteLine[];
+  foodPaise: number;
+  foodDiscountPaise: number;
+  deliveryPaise: number;
+  platformFeePaise: number;
+  convenienceFeePaise: number;
+  creditAppliedPaise: number;
+  chargePaise: number;
+  /** LINK / UPI_QR as chosen, or CREDIT when nothing goes through the gateway. */
+  paymentMethod: PaymentMethod;
+  feeBps: number;
+  /** Spendable credit (0 when credit is off or someone else pays). */
+  creditBalancePaise: number;
+};
+
+/** Collects a quote, then rolls back the order transaction. */
+type QuoteSink = { result?: CheckoutQuote };
+const QUOTE_ROLLBACK = Symbol("quote-rollback");
+
+function buildQuote(
+  lines: Array<Omit<CheckoutQuoteLine, "convenienceFeePaise" | "creditAppliedPaise" | "chargePaise">>,
+  pricing: {
+    priced: Array<{ convenienceFeePaise: number; creditAppliedPaise: number; gatewayPaise: number }>;
+    method: PaymentMethod;
+    feeBps: number;
+  },
+  creditBalancePaise: number,
+): CheckoutQuote {
+  const quoted = lines.map((line, i) => ({
+    ...line,
+    convenienceFeePaise: pricing.priced[i].convenienceFeePaise,
+    creditAppliedPaise: pricing.priced[i].creditAppliedPaise,
+    chargePaise: pricing.priced[i].gatewayPaise,
+  }));
+  const sum = (pick: (l: CheckoutQuoteLine) => number) => quoted.reduce((s, l) => s + pick(l), 0);
+  return {
+    lines: quoted,
+    foodPaise: sum((l) => l.foodPaise),
+    foodDiscountPaise: sum((l) => l.foodDiscountPaise),
+    deliveryPaise: sum((l) => l.deliveryPaise),
+    platformFeePaise: sum((l) => l.platformFeePaise),
+    convenienceFeePaise: sum((l) => l.convenienceFeePaise),
+    creditAppliedPaise: sum((l) => l.creditAppliedPaise),
+    chargePaise: sum((l) => l.chargePaise),
+    paymentMethod: pricing.method,
+    feeBps: pricing.feeBps,
+    creditBalancePaise,
+  };
+}
+
+async function runQuote(sink: QuoteSink, create: () => Promise<unknown>): Promise<CheckoutQuote> {
+  try {
+    await create();
+  } catch (err) {
+    if (err === QUOTE_ROLLBACK && sink.result) return sink.result;
+    throw err;
+  }
+  throw new Error("Quote did not reach pricing");
+}
+
+async function quoteCreditBalance(tx: DbOrTx, mobile: string) {
+  const { getFeatureFlags } = await import("./featureFlags.js");
+  const flags = await getFeatureFlags(tx as never);
+  if (flags.wallet_credit_enabled !== true) return 0;
+  const { creditBalancePaise } = await import("./credits.js");
+  return creditBalancePaise(tx, mobile);
+}
+
+/**
+ * Price a single-day order exactly as `createOrder` would (address, cut-off, stock, credit, fee),
+ * without creating it. The customer confirms this amount before the order is placed.
+ */
+export function quoteOrder(db: Db, input: Parameters<typeof createOrder>[1]) {
+  const sink: QuoteSink = {};
+  return runQuote(sink, () =>
+    createOrder(
+      db,
+      { ...input, clientIdempotencyKey: null, expectedCreditPaise: undefined, expectedChargePaise: undefined },
+      sink,
+    ),
+  );
+}
+
+/** Week-cart equivalent of `quoteOrder`. */
+export function quoteOrderBatch(db: Db, input: Parameters<typeof createOrderBatch>[1]) {
+  const sink: QuoteSink = {};
+  return runQuote(sink, () =>
+    createOrderBatch(
+      db,
+      { ...input, clientIdempotencyKey: null, expectedCreditPaise: undefined, expectedChargePaise: undefined },
+      sink,
+    ),
+  );
 }
 
 /** Replay an existing unpaid order (same Idempotency-Key) with its payment URL. */
@@ -1265,9 +1414,14 @@ export async function createOrder(
     clientIdempotencyKey?: string | null;
     /** Spend wallet credit first (default true when the flag is on). */
     useCredit?: boolean;
+    /** Credit amount shown to the customer before confirming. */
+    expectedCreditPaise?: number;
+    /** Gateway amount shown to the customer before confirming. */
+    expectedChargePaise?: number;
     /** UPI_QR only for PICKUP with upi_qr_pickup_enabled; otherwise LINK. */
     paymentMethod?: "LINK" | "UPI_QR";
   },
+  quoteSink?: QuoteSink,
 ) {
   const { assertFeatureEnabled } = await import("./featureFlags.js");
   await assertFeatureEnabled(
@@ -1354,6 +1508,8 @@ export async function createOrder(
   const pricingOpts = await checkoutPricingOptions(db, {
     // Child Pays bills another phone — the senior's credit is not spent on it.
     useCredit: payerMobile ? false : input.useCredit,
+    expectedCreditPaise: input.expectedCreditPaise,
+    expectedChargePaise: input.expectedChargePaise,
     paymentMethod: input.paymentMethod,
     fulfillmentMode,
   });
@@ -1379,35 +1535,17 @@ export async function createOrder(
       });
 
   let orderIdempotencyKey = idempotencyKey;
-  const existing = await db.query.orders.findFirst({
-    where: (t, { eq: e }) => e(t.idempotencyKey, orderIdempotencyKey),
-  });
+  const existing = quoteSink
+    ? undefined
+    : await db.query.orders.findFirst({
+        where: (t, { eq: e }) => e(t.idempotencyKey, orderIdempotencyKey),
+      });
   if (existing) {
     const reopen =
       existing.status === "AWAITING_PAYMENT" || existing.status === "PENDING_APPROVAL";
     if (reopen) {
-      bindTrace({
-        traceId: existing.traceId,
-        publicId: existing.publicId,
-        checkoutId: existing.checkoutId,
-        customerMobile: existing.customerMobile,
-        cookId: existing.cookId,
-        orderId: existing.id,
-        status: existing.status,
-        amountPaise: lineTotal(existing),
-        mealType: existing.mealType,
-        serviceDate: existing.serviceDate,
-      });
-      return {
-        ...existing,
-        paymentUrl: await resolveCustomerPaymentUrl(db, {
-          orderId: existing.id,
-          publicId: existing.publicId,
-          gatewayTxnId: existing.gatewayTxnId,
-          checkoutId: existing.checkoutId,
-        }),
-        gatewayTxnId: existing.gatewayTxnId,
-      };
+      assertConfirmedCheckout(input, payerMobile, [existing]);
+      return replayExistingOrder(db, existing);
     }
     // Same deterministic key but order already progressed — allow an additional order.
     orderIdempotencyKey = `${orderIdempotencyKey}|addl|${publicId()}`;
@@ -1440,6 +1578,27 @@ export async function createOrder(
       await assertMenuStock(tx, menu, serviceDate, input.qty);
       await lockCustomerCredit(tx, input.customerMobile);
       const pricing = await priceLinesForCustomer(tx, input.customerMobile, [amountPaise], pricingOpts);
+      if (quoteSink) {
+        quoteSink.result = buildQuote(
+          [
+            {
+              menuItemId: menu.id,
+              itemName: menu.itemName,
+              itemNameTa: menu.itemNameTa ?? null,
+              serviceDate,
+              mealType,
+              qty: input.qty,
+              foodPaise: menu.pricePaise * input.qty,
+              foodDiscountPaise: 0,
+              deliveryPaise,
+              platformFeePaise: feePaise,
+            },
+          ],
+          pricing,
+          payerMobile ? 0 : await quoteCreditBalance(tx, input.customerMobile),
+        );
+        throw QUOTE_ROLLBACK;
+      }
       const [row] = await tx
         .insert(orders)
         .values({
@@ -1473,11 +1632,15 @@ export async function createOrder(
       return row;
     });
   } catch (err) {
+    if (err === QUOTE_ROLLBACK) throw err;
     if (isUniqueViolation(err)) {
       const existing = await db.query.orders.findFirst({
         where: (t, { eq: e }) => e(t.idempotencyKey, orderIdempotencyKey),
       });
-      if (existing) return replayExistingOrder(db, existing);
+      if (existing) {
+        assertConfirmedCheckout(input, payerMobile, [existing]);
+        return replayExistingOrder(db, existing);
+      }
     }
     throw err;
   }
@@ -1979,6 +2142,10 @@ export async function createOrderBatch(
     clientIdempotencyKey?: string | null;
     /** Spend wallet credit first (default true when the flag is on). */
     useCredit?: boolean;
+    /** Credit amount shown to the customer before confirming. */
+    expectedCreditPaise?: number;
+    /** Gateway amount shown to the customer before confirming. */
+    expectedChargePaise?: number;
     /** UPI_QR only for PICKUP with upi_qr_pickup_enabled; otherwise LINK. */
     paymentMethod?: "LINK" | "UPI_QR";
     lines: Array<{
@@ -1988,12 +2155,13 @@ export async function createOrderBatch(
       spice: "NORMAL" | "LESS";
     }>;
   },
+  quoteSink?: QuoteSink,
 ) {
-  if (!input.lines.length) throw new Error("Add at least one day to the cart");
+  if (!input.lines.length) throw DomainError.badRequest("Add at least one day to the cart");
   // Up to 14 calendar days × breakfast/lunch/dinner.
-  if (input.lines.length > 42) throw new Error("Cart is limited to 42 plates");
+  if (input.lines.length > 42) throw DomainError.badRequest("Cart is limited to 42 plates");
   if (new Set(input.lines.map((l) => l.serviceDate)).size > 14) {
-    throw new Error("Cart is limited to 14 days");
+    throw DomainError.badRequest("Cart is limited to 14 days");
   }
 
   const { assertFeatureEnabled, getFeatureFlags } = await import("./featureFlags.js");
@@ -2051,6 +2219,7 @@ export async function createOrderBatch(
           where: (t, { eq: e }) => e(t.checkoutId, first.checkoutId!),
         });
         if (existingLines.length) {
+          assertConfirmedCheckout(input, payerMobile, existingLines);
           const totalPaise = existingLines.reduce((s, o) => s + lineTotal(o), 0);
           bindTrace({
             traceId: first.traceId,
@@ -2127,7 +2296,7 @@ export async function createOrderBatch(
     if (!menu || menu.cookId !== cook.id) {
       throw new Error(`Menu item ${line.menuItemId} not found for this kitchen`);
     }
-    if (!menu.isAvailable) throw new Error(`${menu.itemName} is not available`);
+    if (!menu.isAvailable) throw DomainError.badRequest(`${menu.itemName} is not available`);
     assertMenuAppliesToDate(menu, line.serviceDate);
 
     const mealType = (menu.mealType ?? "LUNCH") as MealPeriod;
@@ -2166,7 +2335,7 @@ export async function createOrderBatch(
   // Same calendar day + meal twice → reject (B+L+D same day is OK)
   const slots = drafts.map((p) => `${p.serviceDate}|${p.mealType}`);
   if (new Set(slots).size !== slots.length) {
-    throw new Error("Only one plate per meal on each day — remove the duplicate");
+    throw DomainError.badRequest("Only one plate per meal on each day — remove the duplicate");
   }
 
   const weekRule = normalizeWeekDiscountRule({
@@ -2255,7 +2424,7 @@ export async function createOrderBatch(
 
   // Idempotency: replay unpaid checkout when the same client key is retried.
   const existingByKey = new Map<string, NonNullable<Awaited<ReturnType<typeof db.query.orders.findFirst>>>>();
-  for (const p of prepared) {
+  for (const p of quoteSink ? [] : prepared) {
     const existing = await db.query.orders.findFirst({
       where: (t, { eq: e }) => e(t.idempotencyKey, p.idempotencyKey),
     });
@@ -2269,6 +2438,7 @@ export async function createOrderBatch(
       existingLines[0].checkoutId != null &&
       existingLines.every((o) => o.checkoutId === existingLines[0].checkoutId);
     if (allAwaiting && (sameCheckout || prepared.length === 1)) {
+      assertConfirmedCheckout(input, payerMobile, existingLines);
       const first = existingLines[0];
       const existingCheckoutId = first.checkoutId ?? first.publicId;
       const gatewayTxnId = first.gatewayTxnId;
@@ -2305,21 +2475,6 @@ export async function createOrderBatch(
     ? `${batchIdempotency}|addl|${publicId()}`
     : batchIdempotency;
 
-  // Abandoned unpaid lines from earlier attempts with these salted keys
-  for (const o of existingLines) {
-    if (o.status === "AWAITING_PAYMENT") {
-      await db
-        .update(orders)
-        .set({
-          status: "CANCELLED",
-          updatedAt: new Date(),
-          idempotencyKey: null,
-          gatewayTxnId: null,
-        })
-        .where(eq(orders.id, o.id));
-    }
-  }
-
   const pay = getPaymentProvider();
   const billMobile = payerMobile ?? input.customerMobile;
   const { checkoutPricingOptions, lockCustomerCredit, priceLinesForCustomer } = await import(
@@ -2327,6 +2482,8 @@ export async function createOrderBatch(
   );
   const pricingOpts = await checkoutPricingOptions(db, {
     useCredit: payerMobile ? false : input.useCredit,
+    expectedCreditPaise: input.expectedCreditPaise,
+    expectedChargePaise: input.expectedChargePaise,
     paymentMethod: input.paymentMethod,
     fulfillmentMode,
   });
@@ -2336,6 +2493,21 @@ export async function createOrderBatch(
   try {
     created = await db.transaction(async (tx) => {
       await lockCookCapacityRow(tx, cook.id);
+      for (const o of existingLines) {
+        if (o.status === "AWAITING_PAYMENT") {
+          const [cancelled] = await tx
+            .update(orders)
+            .set({
+              status: "CANCELLED",
+              updatedAt: new Date(),
+              idempotencyKey: null,
+              gatewayTxnId: null,
+            })
+            .where(and(eq(orders.id, o.id), eq(orders.status, "AWAITING_PAYMENT")))
+            .returning({ id: orders.id });
+          if (!cancelled) throw new DomainError("error.conflict", 409, "order_changed");
+        }
+      }
       for (const [serviceDate, qty] of qtyByDate) {
         await assertCapacity(tx, cook.id, serviceDate, qty);
       }
@@ -2349,6 +2521,25 @@ export async function createOrderBatch(
         prepared.map((p) => p.amountPaise),
         pricingOpts,
       );
+      if (quoteSink) {
+        quoteSink.result = buildQuote(
+          prepared.map((p) => ({
+            menuItemId: p.menu.id,
+            itemName: p.menu.itemName,
+            itemNameTa: p.menu.itemNameTa ?? null,
+            serviceDate: p.serviceDate,
+            mealType: p.mealType,
+            qty: p.qty,
+            foodPaise: p.menu.pricePaise * p.qty,
+            foodDiscountPaise: p.foodDiscountPaise,
+            deliveryPaise,
+            platformFeePaise: p.platformFeePaise,
+          })),
+          pricing,
+          payerMobile ? 0 : await quoteCreditBalance(tx, input.customerMobile),
+        );
+        throw QUOTE_ROLLBACK;
+      }
 
       const rows = [];
       for (const [i, p] of prepared.entries()) {
@@ -2391,6 +2582,7 @@ export async function createOrderBatch(
       return rows;
     });
   } catch (err) {
+    if (err === QUOTE_ROLLBACK) throw err;
     if (isUniqueViolation(err)) {
       const existing = await db.query.orders.findFirst({
         where: (t, { eq: e }) => e(t.idempotencyKey, prepared[0]?.idempotencyKey ?? ""),
@@ -2399,6 +2591,7 @@ export async function createOrderBatch(
         const lines = await db.query.orders.findMany({
           where: (t, { eq: e }) => e(t.checkoutId, existing.checkoutId!),
         });
+        assertConfirmedCheckout(input, payerMobile, lines);
         return {
           checkoutId: existing.checkoutId,
           publicId: existing.checkoutId,
@@ -2661,7 +2854,7 @@ async function assertCustomerCanCancelInstant(
       schedule.deliveryWindow,
     )
   ) {
-    throw new Error(
+    throw DomainError.conflict(
       `Cannot cancel after ${mealLabel(order.mealType as MealPeriod)} cut-off (${formatCutoffLabel(schedule.cutoff)}) — ask the kitchen (Request cancel) or contact support`,
     );
   }
@@ -2856,22 +3049,33 @@ export async function rebalanceCheckoutForLineCancel(tx: DbOrTx, orderId: number
 export async function previewLineCancel(db: Db, order: OrderRowT) {
   const paid = REBALANCE_ACTIVE.includes(order.status as OrderState) || order.status === "CANCEL_REQUESTED";
   if (!paid) {
-    return { refundPaise: 0, discountRemovedPaise: 0, feeKeptPaise: 0, creditPartPaise: 0, remainingDays: 0 };
+    return {
+      refundPaise: 0,
+      discountRemovedPaise: 0,
+      feeKeptPaise: 0,
+      convenienceFeeKeptPaise: 0,
+      creditPartPaise: 0,
+      remainingDays: 0,
+    };
   }
   const siblings = order.checkoutId
     ? await db.query.orders.findMany({ where: (t, { eq: e }) => e(t.checkoutId, order.checkoutId!) })
     : [order];
   const cook = await db.query.cookProfiles.findFirst({ where: (t, { eq: e }) => e(t.id, order.cookId) });
   const plan = planLineCancelRebalance(order, siblings, cook?.weekDiscountMinDays);
-  const refundPaise = lineTotalPaise({
-    ...order,
-    platformFeePaise: plan.feeMovePaise > 0 ? 0 : order.platformFeePaise,
-    foodDiscountPaise: (order.foodDiscountPaise ?? 0) + plan.clawDiscountPaise,
-  });
+  const refundPaise = refundAmountPaise(
+    {
+      ...order,
+      platformFeePaise: plan.feeMovePaise > 0 ? 0 : order.platformFeePaise,
+      foodDiscountPaise: (order.foodDiscountPaise ?? 0) + plan.clawDiscountPaise,
+    },
+    { mode: "FULL", customerInitiated: true },
+  );
   return {
     refundPaise,
     discountRemovedPaise: plan.clawDiscountPaise,
     feeKeptPaise: plan.feeMovePaise,
+    convenienceFeeKeptPaise: order.convenienceFeePaise ?? 0,
     creditPartPaise: Math.min(refundPaise, order.creditAppliedPaise ?? 0),
     remainingDays: new Set(
       siblings.filter((o) => o.id !== order.id && !CHECKOUT_TERMINAL.has(o.status)).map((o) => o.serviceDate),
@@ -3037,7 +3241,12 @@ export async function changeOrderDeliveryAddress(
 export async function cancelOrder(
   db: Db,
   publicId: string,
-  opts: { channel?: ActivityChannel; refundTo?: "SOURCE" | "CREDIT" } = {},
+  opts: {
+    channel?: ActivityChannel;
+    refundTo?: "SOURCE" | "CREDIT";
+    /** Who cancelled — only a customer's own cancel keeps the gateway convenience fee. */
+    initiatedBy?: "CUSTOMER" | "COOK" | "ADMIN";
+  } = {},
 ) {
   const activityChannel = opts.channel ?? "WEB_STOREFRONT";
   const order = await db.query.orders.findFirst({
@@ -3078,9 +3287,13 @@ export async function cancelOrder(
     const refunded = await refundOrder(db, {
       orderId: order.id,
       mode: "FULL",
-      reason: "Customer cancelled before cut-off",
+      reason:
+        (opts.initiatedBy ?? "CUSTOMER") === "CUSTOMER"
+          ? "Customer cancelled before cut-off"
+          : `${opts.initiatedBy === "COOK" ? "Kitchen" : "Admin"} cancelled before cut-off`,
       rebalanceCheckout: true,
       refundTo: opts.refundTo,
+      customerInitiated: (opts.initiatedBy ?? "CUSTOMER") === "CUSTOMER",
     });
     return {
       ...refunded,
@@ -3133,14 +3346,14 @@ export async function requestCancelOrder(
     };
   }
   if (order.status !== "PAID" && order.status !== "COOKING") {
-    throw new Error("Only paid orders waiting for the kitchen can request a cancel after cut-off");
+    throw DomainError.conflict("Only paid orders waiting for the kitchen can request a cancel after cut-off");
   }
   const cook = await db.query.cookProfiles.findFirst({
     where: (t, { eq: e }) => e(t.id, order.cookId),
   });
   if (!cook) throw new Error("Cook not found");
   if (!(await isOrderCancelRequestable(db, order, cook))) {
-    throw new Error("Use Cancel before cut-off — kitchen request is only after cut-off");
+    throw DomainError.conflict("Use Cancel before cut-off — kitchen request is only after cut-off");
   }
   assertTransition(order.status as OrderState, "CANCEL_REQUESTED");
 
@@ -3156,7 +3369,7 @@ export async function requestCancelOrder(
       )
       .returning();
     if (!updated) {
-      throw new Error("Order status changed — refresh and try again");
+      throw DomainError.conflict("Order status changed — refresh and try again");
     }
     await enqueueOutbox(tx, "CancelRequested", {
         orderId: order.id,
@@ -3213,7 +3426,7 @@ export async function acceptCancelRequest(
   });
   if (!order) throw new Error("Order not found");
   if (order.status !== "CANCEL_REQUESTED") {
-    throw new Error("No cancel request pending for this order");
+    throw DomainError.conflict("No cancel request pending for this order");
   }
   const { recordOrderActivity } = await import("./orderActivity.js");
   await recordOrderActivity(db, {
@@ -3230,6 +3443,7 @@ export async function acceptCancelRequest(
     mode: "FULL",
     reason: "Cook accepted customer cancel request after cut-off",
     rebalanceCheckout: true,
+    customerInitiated: true,
   });
 }
 
@@ -3246,7 +3460,7 @@ export async function declineCancelRequest(
   });
   if (!order) throw new Error("Order not found");
   if (order.status !== "CANCEL_REQUESTED") {
-    throw new Error("No cancel request pending for this order");
+    throw DomainError.conflict("No cancel request pending for this order");
   }
   const cook = await db.query.cookProfiles.findFirst({
     where: (t, { eq: e }) => e(t.id, order.cookId),
@@ -3338,7 +3552,11 @@ export async function listPendingCancelRequests(db: Db, cookSlug: string, date?:
 export async function cancelCheckout(
   db: Db,
   checkoutId: string,
-  opts: { channel?: ActivityChannel; refundTo?: "SOURCE" | "CREDIT" } = {},
+  opts: {
+    channel?: ActivityChannel;
+    refundTo?: "SOURCE" | "CREDIT";
+    initiatedBy?: "CUSTOMER" | "COOK" | "ADMIN";
+  } = {},
 ) {
   const rows = await db.query.orders.findMany({
     where: (t, { eq: e }) => e(t.checkoutId, checkoutId),
@@ -3582,7 +3800,7 @@ export async function approveLateOrder(db: Db, publicId: string) {
   });
   if (!order) throw new Error("Order not found");
   if (order.status !== "PENDING_APPROVAL") {
-    throw new Error(`Order is ${order.status}, not waiting for cook approval`);
+    throw DomainError.conflict(`Order is ${order.status}, not waiting for cook approval`);
   }
   assertTransition("PENDING_APPROVAL", "AWAITING_PAYMENT");
 
@@ -3748,7 +3966,7 @@ export async function declineLateOrder(db: Db, publicId: string, reason?: string
   });
   if (!order) throw new Error("Order not found");
   if (order.status !== "PENDING_APPROVAL") {
-    throw new Error(`Order is ${order.status}, not waiting for cook approval`);
+    throw DomainError.conflict(`Order is ${order.status}, not waiting for cook approval`);
   }
   assertTransition("PENDING_APPROVAL", "CANCELLED");
 
@@ -3822,6 +4040,19 @@ export async function transitionOrder(
     .set({ status: to, updatedAt: new Date(), ...extra })
     .where(eq(orders.id, orderId))
     .returning();
+
+  if (to === "DELIVERED" && fromStatus !== "DELIVERED") {
+    // Referral / loyalty credit (each behind its own flag). Never block the delivery itself.
+    try {
+      const { grantDeliveryRewards } = await import("./growth.js");
+      await grantDeliveryRewards(db, updated);
+    } catch (err) {
+      orderLog.warn(
+        { event: "rewards.grant_failed", orderId: order.id, err: err instanceof Error ? err.message : String(err) },
+        "delivery rewards failed — delivery recorded",
+      );
+    }
+  }
 
   // Kitchen / logistics path timing for ops timeline (Admin order activity).
   const { recordOrderActivity } = await import("./orderActivity.js");
@@ -4138,7 +4369,7 @@ export async function listOrdersForCustomer(
     const review = flags.get(o.id) ?? { canReview: false, hasReview: false };
     const isPayerOnly =
       o.payerMobile === customerMobile && o.customerMobile !== customerMobile;
-    const ticket = ticketByOrder.get(o.id) ?? null;
+    const ticket = isPayerOnly ? null : (ticketByOrder.get(o.id) ?? null);
     out.push({
       id: o.id,
       publicId: o.publicId,
@@ -4157,7 +4388,8 @@ export async function listOrdersForCustomer(
       totalPaise: lineTotal(o),
       serviceDate: o.serviceDate,
       mealType: o.mealType,
-      deliveryTargetAddress: o.deliveryTargetAddress,
+      // Family payer: pay and follow status without the recipient's address or pickup code.
+      deliveryTargetAddress: isPayerOnly ? null : o.deliveryTargetAddress,
       fulfillmentMode: (o.fulfillmentMode as FulfillmentMode) || "DELIVERY",
       logisticsMode: o.logisticsMode === "PARTNER" ? "PARTNER" : "SELF",
       kitchenDeliveryType: cook?.deliveryType === "PARTNER" ? "PARTNER" : "SELF",
@@ -4169,7 +4401,7 @@ export async function listOrdersForCustomer(
               ? `https://localmeals.local/track/${o.partnerShipmentId}`
               : null)
           : null,
-      pickup: pickupRevealForOrder(o),
+      pickup: isPayerOnly ? null : pickupRevealForOrder(o),
       deliveryWindow: cook
         ? formatDeliveryWindowLabel(
             (await scheduleForCook(db, cook, (o.mealType as MealPeriod) || "LUNCH")).deliveryWindow,

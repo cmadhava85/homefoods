@@ -8,7 +8,8 @@ test.describe("My orders", () => {
     await page.goto("/orders");
     await expect(page.getByRole("heading", { name: "My orders" })).toBeVisible({ timeout: 15_000 });
 
-    const openFilter = page.getByRole("button", { name: "Open" });
+    // Exact filter label ("Open" or "Open · N") — dev mode also has an "Open Next.js Dev Tools" button.
+    const openFilter = page.getByRole("button", { name: /^Open( · \d+)?$/ });
     if (await openFilter.isVisible().catch(() => false)) {
       await openFilter.click();
     }

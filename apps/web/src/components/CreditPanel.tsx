@@ -24,7 +24,12 @@ export function CreditPanel() {
     if (!on) return;
     authFetch("/me/credits")
       .then((r) => (r.ok ? r.json() : null))
-      .then((j) => setData(j))
+      // Only a well-formed balance is shown; anything else is treated as "no data".
+      .then((j) =>
+        setData(
+          j && typeof j.balancePaise === "number" && Array.isArray(j.entries) ? (j as Credits) : null,
+        ),
+      )
       .catch(() => setData(null));
   }, [on]);
 

@@ -797,6 +797,19 @@ export async function drainOutboxOnce(
         );
       }
 
+      if (row.eventName === "PaymentOpsAlert") {
+        const body = [
+          `Payment needs review: ${str(payload.reason)}`,
+          ...Object.entries(payload)
+            .filter(([k, v]) => k !== "reason" && !k.startsWith("_") && v != null)
+            .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(",") : str(v)}`),
+        ].join("\n");
+        for (const to of adminMobilesFromEnv()) {
+          await sendWa(logger, wa, { to, body });
+        }
+        logger.warn({ event: LogEvent.OUTBOX_PROCESSED, reason: payload.reason }, "PaymentOpsAlert");
+      }
+
       if (row.eventName === "CookPayoutWebhook") {
         logger.info({ event: LogEvent.OUTBOX_PROCESSED, kind: payload.kind, status: payload.status, settlementId: payload.settlementId }, "CookPayoutWebhook");
       }

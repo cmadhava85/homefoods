@@ -9,7 +9,7 @@ export default function PrivacyPage() {
     <>
       <h1>Privacy policy</h1>
       <p>
-        {legal.entityName} (&quot;we&quot;) is the Data Fiduciary for personal data processed through LocalMeals.
+        {legal.entityName} (&quot;we&quot;) is the Data Fiduciary for personal data processed through HomeSamayal.
         This notice is given under the Digital Personal Data Protection Act, 2023 (DPDP Act).
       </p>
 
@@ -27,7 +27,7 @@ export default function PrivacyPage() {
             <td>Sign-in (OTP), order updates on WhatsApp, support</td>
           </tr>
           <tr>
-            <td>Name, delivery addresses, PIN code, optional map pin</td>
+            <td>Name, delivery addresses, area code, optional map location</td>
             <td>Showing nearby kitchens, delivering your order</td>
           </tr>
           <tr>

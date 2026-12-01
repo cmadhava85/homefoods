@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { ADDRESS_LINE_MAX } from "@localmeals/domain";
 import { authFetch } from "@/lib/auth";
 import { useLocale } from "@/components/LocaleProvider";
 import { validateAddressLine, validatePin } from "@localmeals/i18n";
@@ -17,6 +18,13 @@ export type SavedAddress = {
 };
 
 type Label = "HOME" | "OFFICE" | "OTHER";
+
+function addressLabelKey(label: string): "address.home" | "address.office" | "address.other" | null {
+  if (label === "HOME") return "address.home";
+  if (label === "OFFICE") return "address.office";
+  if (label === "OTHER") return "address.other";
+  return null;
+}
 
 function readDeviceLocation(): Promise<{ lat: number; lng: number } | null> {
   if (typeof navigator === "undefined" || !navigator.geolocation) {
@@ -52,7 +60,8 @@ export function CheckoutAddressPicker({
   compact?: boolean;
 }) {
   const { t } = useLocale();
-  const [showAdd, setShowAdd] = useState(!compact && addresses.length === 0);
+  // Always open the form when the customer has no saved address yet.
+  const [showAdd, setShowAdd] = useState(addresses.length === 0);
   const [label, setLabel] = useState<Label>("HOME");
   const [line1, setLine1] = useState("");
   const [line2, setLine2] = useState("");
@@ -62,6 +71,10 @@ export function CheckoutAddressPicker({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [fieldErr, setFieldErr] = useState<{ line?: string; pin?: string }>({});
+
+  useEffect(() => {
+    if (addresses.length === 0) setShowAdd(true);
+  }, [addresses.length]);
 
   async function captureLocation() {
     setLocating(true);
@@ -87,7 +100,7 @@ export function CheckoutAddressPicker({
     setBusy(true);
     setErr(null);
     try {
-      // Prefer already-captured GPS; otherwise try once (deny = still save with PIN centre).
+      // Prefer already-captured GPS; otherwise try once (deny = still save with area centre).
       const geo = coords ?? (await readDeviceLocation());
       const res = await authFetch("/me/addresses", {
         method: "POST",
@@ -95,7 +108,7 @@ export function CheckoutAddressPicker({
           label,
           line1,
           line2: line2.trim() || null,
-          pinCode,
+          pinCode: pinCode.trim(),
           isDefault: addresses.length === 0,
           ...(geo ? { lat: geo.lat, lng: geo.lng } : {}),
         }),
@@ -118,30 +131,64 @@ export function CheckoutAddressPicker({
   return (
     <div className={`checkout-address${compact ? " is-compact" : ""}`}>
       {addresses.length > 0 ? (
-        <label className="checkout-address-label muted">
-          {t("address.deliverTo")}
-          {required ? " *" : ""}
-          <select
-            value={addressId}
-            onChange={(e) => onChange(e.target.value)}
-            required={required}
-          >
-            <option value="">{t("address.choose")}</option>
-            {addresses.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.label} — {a.line1}
-                {a.line2 ? ` · ${a.line2}` : ""}
-                {a.pinCode ? ` · ${a.pinCode}` : ""}
-              </option>
-            ))}
-          </select>
-        </label>
-      ) : !showAdd ? (
-        <div className="checkout-address-empty">
-          <span className="muted">
+        <fieldset className="checkout-address-list">
+          <legend className="checkout-address-legend">
             {t("address.deliverTo")}
             {required ? " *" : ""}
-          </span>
+          </legend>
+          <div className="checkout-address-options" role="radiogroup" aria-required={required || undefined}>
+            {addresses.map((a) => {
+              const selected = addressId === String(a.id);
+              return (
+                <label
+                  key={a.id}
+                  className={`checkout-address-option${selected ? " is-selected" : ""}`}
+                >
+                  <input
+                    type="radio"
+                    name="checkout-delivery-address"
+                    value={a.id}
+                    checked={selected}
+                    onChange={() => onChange(String(a.id))}
+                    required={required}
+                  />
+                  <span className="checkout-address-option-body">
+                    <span className="checkout-address-option-title">
+                      {(() => {
+                        const key = addressLabelKey(a.label);
+                        return key ? t(key) : a.label;
+                      })()}
+                      {a.isDefault ? (
+                        <span className="checkout-address-option-badge">{t("account.defaultBadge")}</span>
+                      ) : null}
+                    </span>
+                    <span className="checkout-address-option-line">{a.line1}</span>
+                    {a.line2 ? (
+                      <span className="checkout-address-option-line muted">{a.line2}</span>
+                    ) : null}
+                    {a.pinCode ? (
+                      <span className="checkout-address-option-area muted">
+                        {t("address.pin")} {a.pinCode}
+                      </span>
+                    ) : null}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+          {!addressId && required ? (
+            <p className="muted checkout-address-pick-hint">{t("address.choose")}</p>
+          ) : null}
+        </fieldset>
+      ) : !showAdd ? (
+        <div className="checkout-address-empty">
+          <div className="checkout-address-empty-copy">
+            <strong>
+              {t("address.deliverTo")}
+              {required ? " *" : ""}
+            </strong>
+            <p className="muted">{t("address.needOne")}</p>
+          </div>
           <button className="btn sm" type="button" onClick={() => setShowAdd(true)}>
             {t("address.add")}
           </button>
@@ -174,7 +221,8 @@ export function CheckoutAddressPicker({
                 id="checkout-pin"
                 type="text"
                 value={pinCode}
-                onChange={(e) => setPinCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                onChange={(e) => setPinCode(e.target.value)}
+                maxLength={20}
                 inputMode="numeric"
                 aria-invalid={Boolean(fieldErr.pin)}
                 aria-describedby={fieldErr.pin ? "checkout-pin-err" : undefined}
@@ -192,6 +240,7 @@ export function CheckoutAddressPicker({
               id="checkout-line1"
               type="text"
               value={line1}
+              maxLength={ADDRESS_LINE_MAX}
               onChange={(e) => setLine1(e.target.value)}
               aria-invalid={Boolean(fieldErr.line)}
               aria-describedby={fieldErr.line ? "checkout-line-err" : undefined}
@@ -208,6 +257,7 @@ export function CheckoutAddressPicker({
               id="checkout-line2"
               type="text"
               value={line2}
+              maxLength={ADDRESS_LINE_MAX}
               onChange={(e) => setLine2(e.target.value)}
               placeholder={t("address.line2Placeholder")}
             />
@@ -216,7 +266,11 @@ export function CheckoutAddressPicker({
             {t("address.locationHint")}
             {coords ? ` · ✓ ${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}` : ""}
           </p>
-          <div className="checkout-address-add-actions">
+          <div
+            className={`checkout-address-add-actions${
+              addresses.length === 0 ? " is-required" : ""
+            }`}
+          >
             <button
               className="btn sm secondary"
               type="button"
@@ -225,22 +279,24 @@ export function CheckoutAddressPicker({
             >
               {locating ? t("address.locating") : t("address.useLocation")}
             </button>
-            <button
-              className="btn sm secondary"
-              type="button"
-              onClick={() => {
-                setShowAdd(false);
-                setErr(null);
-                setFieldErr({});
-                setCoords(null);
-              }}
-            >
-              {t("address.cancel")}
-            </button>
+            {addresses.length > 0 ? (
+              <button
+                className="btn sm secondary"
+                type="button"
+                onClick={() => {
+                  setShowAdd(false);
+                  setErr(null);
+                  setFieldErr({});
+                  setCoords(null);
+                }}
+              >
+                {t("address.cancel")}
+              </button>
+            ) : null}
             <button
               className="btn sm"
               type="button"
-              disabled={busy || line1.trim().length < 5 || pinCode.length !== 6}
+              disabled={busy || line1.trim().length < 5}
               onClick={() => void saveNew()}
             >
               {busy ? t("address.saving") : t("address.save")}

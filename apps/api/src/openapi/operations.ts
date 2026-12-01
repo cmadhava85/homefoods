@@ -6,6 +6,7 @@ import { authOperations } from "../plugins/authRoutes.contract.js";
 import { cateringOperations } from "../plugins/cateringRoutes.contract.js";
 import { cookOperations } from "../plugins/cookRoutes.contract.js";
 import { customerOperations } from "../plugins/customerRoutes.contract.js";
+import { growthOperations } from "../plugins/growthRoutes.contract.js";
 import { internalOperations } from "../plugins/internalRoutes.contract.js";
 import { logisticsOperations } from "../plugins/logisticsWebhook.contract.js";
 import { metaOperations } from "../plugins/metaRoutes.contract.js";
@@ -21,6 +22,7 @@ export const allOperations: ApiOperation[] = [
   ...cookOperations,
   ...adminOperations,
   ...cateringOperations,
+  ...growthOperations,
   ...internalOperations,
   ...paymentOperations,
   ...whatsappOperations,

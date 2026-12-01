@@ -12,6 +12,14 @@ export class DomainError extends Error {
     this.code = code;
   }
 
+  static badRequest(message: string) {
+    return new DomainError(message, 400, "bad_request");
+  }
+
+  static tooManyRequests(message: string) {
+    return new DomainError(message, 429, "too_many_requests");
+  }
+
   static notFound(message = "Not found") {
     return new DomainError(message, 404, "not_found");
   }

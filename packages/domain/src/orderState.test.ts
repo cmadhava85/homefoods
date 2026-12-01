@@ -63,6 +63,7 @@ describe("order state machine", () => {
     assert.equal(canTransition("LOGISTICS_EXCEPTION", "REFUNDED"), true);
     assert.equal(canTransition("LOGISTICS_EXCEPTION", "DELIVERED"), true);
     assert.equal(canTransition("FAILED", "CANCELLED"), true);
+    assert.equal(canTransition("DELIVERED", "REFUNDED"), true);
   });
 
   it("blocks reverse, unknown from-state, and terminal mutations", () => {

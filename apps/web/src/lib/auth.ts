@@ -1,5 +1,5 @@
-import { API_BASE } from "./api";
 import { localeHeaders } from "./locale";
+import { apiFetch } from "./http";
 import { requestIdFromResponse, withRequestRef } from "./requestRef";
 
 export type AuthRole = "CUSTOMER" | "COOK" | "ADMIN";
@@ -18,17 +18,28 @@ const USER_KEY = "lm_user";
 /** Legacy Bearer token (migrated away; still sent if present). */
 const TOKEN_KEY = "lm_token";
 
-export function getToken(): string | null {
+/** Some browsers / webviews throw on any localStorage access; the cookie session still works. */
+function storage(): Storage | null {
   if (typeof window === "undefined") return null;
-  return localStorage.getItem(TOKEN_KEY);
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function getToken(): string | null {
+  try {
+    return storage()?.getItem(TOKEN_KEY) ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export function getStoredUser(): AuthUser | null {
-  if (typeof window === "undefined") return null;
-  const raw = localStorage.getItem(USER_KEY);
-  if (!raw) return null;
   try {
-    return JSON.parse(raw) as AuthUser;
+    const raw = storage()?.getItem(USER_KEY);
+    return raw ? (JSON.parse(raw) as AuthUser) : null;
   } catch {
     return null;
   }
@@ -36,13 +47,21 @@ export function getStoredUser(): AuthUser | null {
 
 export function setSession(_token: string | null, user: AuthUser) {
   // Prefer cookie session; drop any legacy Bearer token from localStorage.
-  localStorage.removeItem(TOKEN_KEY);
-  localStorage.setItem(USER_KEY, JSON.stringify(user));
+  try {
+    storage()?.removeItem(TOKEN_KEY);
+    storage()?.setItem(USER_KEY, JSON.stringify(user));
+  } catch {
+    /* storage blocked or full — the HttpOnly session cookie still signs the user in */
+  }
 }
 
 export function clearSession() {
-  localStorage.removeItem(TOKEN_KEY);
-  localStorage.removeItem(USER_KEY);
+  try {
+    storage()?.removeItem(TOKEN_KEY);
+    storage()?.removeItem(USER_KEY);
+  } catch {
+    /* storage blocked */
+  }
 }
 
 export async function authFetch(path: string, init: RequestInit = {}) {
@@ -57,15 +76,11 @@ export async function authFetch(path: string, init: RequestInit = {}) {
   ) {
     headers.set("Content-Type", "application/json");
   }
-  return fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers,
-    credentials: "include",
-  });
+  return apiFetch(path, { ...init, headers, credentials: "include" });
 }
 
 export async function requestOtp(mobile: string, role: AuthRole) {
-  const res = await fetch(`${API_BASE}/auth/otp/request`, {
+  const res = await apiFetch(`/auth/otp/request`, {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json", ...localeHeaders() },
@@ -81,7 +96,7 @@ export async function requestOtp(mobile: string, role: AuthRole) {
 }
 
 export async function verifyOtp(mobile: string, role: AuthRole, code: string) {
-  const res = await fetch(`${API_BASE}/auth/otp/verify`, {
+  const res = await apiFetch(`/auth/otp/verify`, {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json", ...localeHeaders() },
@@ -97,13 +112,19 @@ export async function verifyOtp(mobile: string, role: AuthRole, code: string) {
   return json.user as AuthUser;
 }
 
+/**
+ * Current session user. Signs out only when the API says the session is invalid (401/403); when the
+ * API is unreachable or failing, the cached user is kept so a network blip never logs anyone out.
+ */
 export async function fetchMe() {
   const res = await authFetch("/auth/me");
-  if (!res.ok) {
+  if (res.status === 401 || res.status === 403) {
     clearSession();
     return null;
   }
+  if (!res.ok) return getStoredUser();
   const json = await res.json();
+  if (!json?.user) return getStoredUser();
   setSession(null, json.user);
   return json.user as AuthUser;
 }

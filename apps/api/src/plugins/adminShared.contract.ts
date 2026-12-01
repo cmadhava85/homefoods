@@ -2,6 +2,7 @@
  * Response building blocks shared by the admin / internal / payment / webhook contracts.
  * Row schemas mirror packages/db/src/schema.ts (lengths + nullability); timestamps are ISO strings.
  */
+import { WEEK_DISCOUNT_PERCENT_MAX } from "@localmeals/domain";
 import { z } from "zod";
 import { Count, Id, IsoDate, IsoDateTime, MealType, OrderStatus, Paise, Spice, Text, Url, Uuid } from "../openapi/shared.js";
 
@@ -13,7 +14,12 @@ export const PaiseTotal = z.number().int().min(0).max(10_000_000_000_000).descri
 export const BigId = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).describe("Numeric id (bigserial)");
 const Hour = z.number().int().min(0).max(23);
 const Minute = z.number().int().min(0).max(59);
-const Percent = z.number().int().min(0).max(100);
+const Percent = z
+  .number()
+  .int()
+  .min(0)
+  .max(WEEK_DISCOUNT_PERCENT_MAX)
+  .describe(`Week-cart food discount % (0–${WEEK_DISCOUNT_PERCENT_MAX})`);
 /** Basis points (1% = 100). */
 export const Bps = z.number().int().min(0).max(10_000).describe("Basis points (1% = 100)");
 /** Postgres numeric(…) columns arrive as decimal strings. */
@@ -81,6 +87,9 @@ export const OrderRow = z
     status: OrderStatus,
     settlementHold: z.boolean(),
     settlementId: Id.nullable(),
+    refundLiability: z.enum(["COOK", "PLATFORM"]).nullable().optional(),
+    cookPayoutPaise: Paise.nullable().optional().describe("Cook payout still owed after a refund"),
+    settledPayoutPaise: Paise.nullable().optional().describe("What this line added to its cook settlement"),
     fulfillmentMode: Text(16),
     logisticsMode: LogisticsMode,
     partnerShipmentId: Text(100).nullable(),
@@ -132,7 +141,7 @@ export const CookProfileRow = z
     payoutUpiId: Text(80).nullable(),
     payoutAccountNote: Text(2000).nullable(),
     weekDiscountPercent: Percent,
-    weekDiscountMinDays: z.number().int().min(0).max(31),
+    weekDiscountMinDays: z.number().int().min(0).max(14),
     pickupLandmark: Text(2000).nullable(),
     pickupEnabled: z.boolean(),
     intakePausedDate: Text(10).nullable(),

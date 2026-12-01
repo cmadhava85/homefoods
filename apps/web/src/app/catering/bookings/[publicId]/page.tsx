@@ -49,7 +49,7 @@ function BookingInner() {
     try {
       const res = await authFetch(`/catering/bookings/${publicId}/pay`, { method: "POST", body: "{}" });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Payment link failed");
+      if (!res.ok) throw new Error(json.error ?? t("error.generic"));
       window.location.href = json.paymentUrl as string;
     } catch (e) {
       setErr((e as Error).message);
@@ -64,7 +64,7 @@ function BookingInner() {
     try {
       const res = await authFetch(`/catering/bookings/${publicId}/cancel`, { method: "POST", body: "{}" });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Cancel failed");
+      if (!res.ok) throw new Error(json.error ?? t("error.generic"));
       setBooking(json.booking as CateringBooking);
       setMsg(t("cat.cancelled"));
     } catch (e) {

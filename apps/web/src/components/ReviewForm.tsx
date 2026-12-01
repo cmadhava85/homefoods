@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import { REVIEW_COMMENT_MAX, REVIEW_RATING_MAX, REVIEW_RATING_MIN } from "@localmeals/domain";
 import { useLocale } from "@/components/LocaleProvider";
 import { authFetch } from "@/lib/auth";
 import { flagOn, useFeatureFlags } from "@/lib/features";
@@ -60,7 +61,10 @@ export function ReviewForm({ publicId, onDone, compact }: Props) {
     <form className={compact ? "review-form compact" : "review-form"} onSubmit={submit}>
       <p className="review-form-label">{t("review.rate")}</p>
       <div className="star-row" role="radiogroup" aria-label={t("review.stars")}>
-        {[1, 2, 3, 4, 5].map((n) => (
+        {Array.from(
+          { length: REVIEW_RATING_MAX - REVIEW_RATING_MIN + 1 },
+          (_, i) => REVIEW_RATING_MIN + i,
+        ).map((n) => (
           <button
             key={n}
             type="button"
@@ -78,7 +82,7 @@ export function ReviewForm({ publicId, onDone, compact }: Props) {
         <textarea
           value={comment}
           onChange={(e) => setComment(e.target.value)}
-          maxLength={500}
+          maxLength={REVIEW_COMMENT_MAX}
           rows={compact ? 2 : 3}
           placeholder={t("review.placeholder")}
         />

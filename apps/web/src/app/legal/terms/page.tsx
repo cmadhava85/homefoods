@@ -10,8 +10,8 @@ export default function TermsPage() {
     <>
       <h1>Terms of service</h1>
       <p>
-        These terms govern your use of LocalMeals (the website and WhatsApp ordering service) as a{" "}
-        <strong>customer</strong>, operated by {legal.entityName}, {legal.address} (&quot;LocalMeals&quot;,
+        These terms govern your use of HomeSamayal (the website and WhatsApp ordering service) as a{" "}
+        <strong>customer</strong>, operated by {legal.entityName}, {legal.address} (&quot;HomeSamayal&quot;,
         &quot;we&quot;). By placing an order or creating an account you agree to them.
       </p>
       <p>
@@ -19,12 +19,12 @@ export default function TermsPage() {
         <Link href="/legal/cook-terms">Cook terms</Link>.
       </p>
 
-      <h2>1. What LocalMeals is</h2>
+      <h2>1. What HomeSamayal is</h2>
       <p>
-        LocalMeals is a <strong>marketplace</strong>. Each cook lists, prepares, packs and — unless pickup or
+        HomeSamayal is a <strong>marketplace</strong>. Each cook lists, prepares, packs and — unless pickup or
         another fulfilment option is shown — delivers the meal. The cook is the <strong>seller of the food</strong>{" "}
         and is responsible for preparation, hygiene, ingredients, allergen information and their FSSAI registration
-        (shown on the kitchen page when LIVE). LocalMeals provides ordering, payment collection, notifications and
+        (shown on the kitchen page when LIVE). HomeSamayal provides ordering, payment collection, notifications and
         customer support — we are not the kitchen that cooks your meal.
       </p>
 
@@ -51,17 +51,20 @@ export default function TermsPage() {
         </li>
         <li>
           Food prices are set by the cook and shown before you pay. A <strong>platform fee once per checkout</strong>{" "}
-          (not once per day on a week cart) may apply — the amount is shown before you pay. Week-plan discounts (up to{" "}
-          {WEEK_DISCOUNT_PERCENT_MAX}%) are set by each cook when enabled.
+          (not once per day on a week cart) may apply — the amount on the kitchen page and at checkout is authoritative.
+          Cooks may offer a week-plan food discount (up to {WEEK_DISCOUNT_PERCENT_MAX}%) when you book enough{" "}
+          <strong>meal days in one checkout</strong> (not merely ordering days in advance). Delivery and the platform
+          fee are never discounted.
         </li>
         <li>
-          When enabled, a convenience fee covering payment processing (about {GATEWAY_FEE_BPS.LINK / 100}% for
-          UPI/card/netbanking links, {GATEWAY_FEE_BPS.UPI_QR / 100}% for UPI QR at pickup) is shown separately before
-          you pay. It is refunded together with the order.
+          When the payment convenience fee is enabled, a charge covering payment processing (about{" "}
+          {GATEWAY_FEE_BPS.LINK / 100}% for UPI/card/netbanking links, {GATEWAY_FEE_BPS.UPI_QR / 100}% for UPI QR at
+          pickup) is shown separately before you pay. If that fee is off for your checkout, you will not see it. It is
+          refunded together with the order when charged.
         </li>
         <li>
-          LocalMeals credit (from refunds you choose to take as credit) is applied automatically at checkout, has no
-          cash value outside LocalMeals, and can be refunded to your bank on request via support.
+          HomeSamayal credit (from refunds you choose to take as credit) is applied automatically at checkout, has no
+          cash value outside HomeSamayal, and can be refunded to your bank on request via support.
         </li>
         <li>Quantities are limited by each kitchen&apos;s daily capacity.</li>
         <li>
@@ -71,7 +74,7 @@ export default function TermsPage() {
 
       <h2>4. Payments</h2>
       <p>
-        Payments are processed by Razorpay (UPI, cards, net-banking). LocalMeals never sees or stores your card or
+        Payments are processed by Razorpay (UPI, cards, net-banking). HomeSamayal never sees or stores your card or
         UPI PIN. Cancellations and refunds follow the{" "}
         <Link href="/legal/refunds">Cancellation &amp; refund policy</Link>.
       </p>
@@ -88,7 +91,7 @@ export default function TermsPage() {
           partly, hold a kitchen&apos;s payout for that order, or pause the kitchen.
         </li>
         <li>
-          Ask LocalMeals for money fixes — do not demand cash refunds from the cook outside the app. Taste preference
+          Ask HomeSamayal for money fixes — do not demand cash refunds from the cook outside the app. Taste preference
           (&quot;didn&apos;t like it&quot;) is handled case by case; hygiene and food-safety issues are treated more
           seriously.
         </li>
@@ -103,7 +106,7 @@ export default function TermsPage() {
 
       <h2>7. Liability</h2>
       <p>
-        To the extent permitted by law, LocalMeals&apos; liability for any order is limited to the amount you paid for
+        To the extent permitted by law, HomeSamayal&apos; liability for any order is limited to the amount you paid for
         that order. Nothing in these terms limits your rights under the Consumer Protection Act, 2019.
       </p>
 

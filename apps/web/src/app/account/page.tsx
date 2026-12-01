@@ -4,10 +4,13 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { CreditPanel } from "@/components/CreditPanel";
 import { DeleteAccountPanel } from "@/components/DeleteAccountPanel";
+import { FavoritesPanel } from "@/components/FavoritesPanel";
+import { GrowthPanels } from "@/components/GrowthPanels";
 import { RequireAuth } from "@/components/RequireAuth";
 import { useAuth } from "@/components/AuthProvider";
 import { useLocale } from "@/components/LocaleProvider";
 import { authFetch, setSession, type AuthUser } from "@/lib/auth";
+import { ADDRESS_LINE_MAX, FULL_NAME_MAX } from "@localmeals/domain";
 import {
   validateAddressLine,
   validateFullName,
@@ -229,6 +232,8 @@ function AccountInner() {
         </p>
       ) : null}
 
+      <FavoritesPanel />
+
       <section className="account-panel" aria-labelledby="account-profile-heading">
         <div className="account-panel-head">
           <h2 id="account-profile-heading">{t("account.profile")}</h2>
@@ -241,6 +246,7 @@ function AccountInner() {
             <input
               type="text"
               value={fullName}
+              maxLength={FULL_NAME_MAX}
               onChange={(e) => setFullName(e.target.value)}
               placeholder={t("account.fullName")}
               autoComplete="name"
@@ -255,7 +261,8 @@ function AccountInner() {
               type="text"
               inputMode="numeric"
               value={pinCode}
-              onChange={(e) => setPinCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+              onChange={(e) => setPinCode(e.target.value)}
+              maxLength={20}
               placeholder="600119"
               autoComplete="postal-code"
               aria-invalid={Boolean(fieldErr.pin)}
@@ -272,7 +279,7 @@ function AccountInner() {
           <button
             className="btn"
             type="button"
-            disabled={busy || fullName.trim().length < 2 || pinCode.length !== 6}
+            disabled={busy || fullName.trim().length < 2}
             onClick={save}
           >
             {busy ? t("account.saving") : t("account.saveProfile")}
@@ -304,7 +311,9 @@ function AccountInner() {
                   </div>
                   <p className="account-address-line">{a.line1}</p>
                   {a.line2 ? <p className="account-address-line muted">{a.line2}</p> : null}
-                  <p className="account-address-pin">PIN {a.pinCode}</p>
+                  <p className="account-address-pin">
+                    {t("address.pin")} {a.pinCode}
+                  </p>
                 </div>
                 {!a.isDefault ? (
                   <button
@@ -351,6 +360,7 @@ function AccountInner() {
                 <input
                   type="text"
                   value={addrLine1}
+                  maxLength={ADDRESS_LINE_MAX}
                   onChange={(e) => setAddrLine1(e.target.value)}
                   placeholder={t("account.addressLinePlaceholder")}
                   autoComplete="street-address"
@@ -364,6 +374,7 @@ function AccountInner() {
                 <input
                   type="text"
                   value={addrLine2}
+                  maxLength={ADDRESS_LINE_MAX}
                   onChange={(e) => setAddrLine2(e.target.value)}
                   placeholder={t("address.line2Placeholder")}
                 />
@@ -374,7 +385,8 @@ function AccountInner() {
                   type="text"
                   inputMode="numeric"
                   value={addrPin}
-                  onChange={(e) => setAddrPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  onChange={(e) => setAddrPin(e.target.value)}
+                  maxLength={20}
                   placeholder="600119"
                   autoComplete="postal-code"
                 />
@@ -414,6 +426,8 @@ function AccountInner() {
           </div>
         )}
       </section>
+
+      <GrowthPanels />
 
       <CreditPanel />
 

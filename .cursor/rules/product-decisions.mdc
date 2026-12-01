@@ -7,11 +7,16 @@ alwaysApply: true
 
 Follow `docs/PRODUCT_DECISIONS.md`. Summary:
 
+## Features & logistics
+- Admin → Features enables capabilities by demand/trend
+- Defaults = customer + cook essentials only (ordering, pay, WA, EOD)
+- Cooks self-deliver (`SELF`); `partner_delivery_enabled` OFF — no rider fleet in MVP-1
+
 ## MVP-1 do not build
-- Public ratings/reviews
-- Multi-day / week discount engine
+- Public ratings/reviews (flag OFF)
+- Multi-day / week discount engine (flag OFF)
 - Cook platform surcharge (% or per-order fee)
-- Shadowfax / IVR
+- Shadowfax / IVR / partner delivery
 
 ## Monetization
 - Customer platform fee ₹7 once per checkout (not per day on week cart); cook gets 100% of food at launch

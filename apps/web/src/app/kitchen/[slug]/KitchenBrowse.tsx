@@ -4,7 +4,7 @@ import { uploadSrc } from "@/lib/uploadUrl";
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "@/components/AuthProvider";
 import {
   CheckoutAddressPicker,
@@ -23,13 +23,21 @@ import {
 import { resolveSelfDeliveryPaise } from "@/lib/deliveryDistance";
 import { isExternalPaymentUrl, payPageHref } from "@/lib/payments";
 import { isSoloKitchenMode } from "@/lib/soloKitchen";
+import { formatInrAmount } from "@/lib/money";
 import { friendlyServiceDate } from "@/lib/serviceDate";
+import { REVIEW_PUBLIC_MIN_COUNT } from "@localmeals/domain";
+import { listKitchenCarts, loadKitchenCart, saveKitchenCart } from "@/lib/multiCart";
+import { apiFetch, errorText, isNetworkError, isNetworkFailure, readJson } from "@/lib/http";
+import { RepeatPlanPicker } from "./RepeatPlanPicker";
 import { localizedDishName } from "@localmeals/i18n";
 import { OrderForm, type CartAddPayload } from "./OrderForm";
 import {
   ConfirmPayDialog,
+  type CheckoutQuote,
   type ConfirmPayChoice,
+  type ConfirmPayResult,
   type ConfirmPaySummary,
+  type QuoteChoice,
 } from "@/components/ConfirmPayDialog";
 
 type MealType = "BREAKFAST" | "LUNCH" | "DINNER";
@@ -62,11 +70,16 @@ export type KitchenWeekPayload = {
   cook: {
     kitchenName: string;
     slugHandle: string;
+    pinCode?: string;
     fssaiNumber: string | null;
+    fssaiVerifiedAt?: string | null;
     flatSelfDeliveryFee?: string | number;
     deliveryType?: string | null;
     lat?: string | number | null;
     lng?: string | number | null;
+    photoUrl?: string | null;
+    bio?: string | null;
+    cuisineTags?: string[];
   };
   mealType?: MealType;
   mealLabel?: string;
@@ -127,6 +140,10 @@ export function KitchenBrowse({
   const distanceLimitsOn = flagOn(flags, "delivery_distance_limits_enabled");
   const selfDeliveryFeeOn = flagOn(flags, "self_delivery_fee_enabled");
   const cateringOn = flagOn(flags, "catering_enabled");
+  const plansOn = flagOn(flags, "repeat_plans_enabled");
+  const multiCartOn = flagOn(flags, "multi_kitchen_cart_enabled");
+  const planParam = searchParams.get("plan");
+  const checkoutParam = searchParams.get("checkout") === "1";
 
   const mealParam = (searchParams.get("meal") ?? "").trim().toUpperCase();
   const afterDate = searchParams.get("after");
@@ -201,6 +218,17 @@ export function KitchenBrowse({
   const [following, setFollowing] = useState(false);
   const [cateringOpen, setCateringOpen] = useState(false);
   const [followBusy, setFollowBusy] = useState(false);
+  const [favorited, setFavorited] = useState(false);
+  const [vegOnly, setVegOnly] = useState(false);
+  /** Save / favourite failures: shown inline so the menu and cart stay on screen. */
+  const [actionErr, setActionErr] = useState<string | null>(null);
+  const [planNotice, setPlanNotice] = useState<{ unavailable: string[] } | null>(null);
+  const [planError, setPlanError] = useState<string | null>(null);
+  const [cartRestored, setCartRestored] = useState(false);
+  const [otherCarts, setOtherCarts] = useState(0);
+  const [favoriteBusy, setFavoriteBusy] = useState(false);
+  const [favoriteDishes, setFavoriteDishes] = useState<Set<string>>(new Set());
+  const [dishFavoriteBusy, setDishFavoriteBusy] = useState<string | null>(null);
   const [fulfillmentMode, setFulfillmentMode] = useState<FulfillmentMode>("DELIVERY");
   /** Days already covered by an active order for this kitchen + meal. */
   const [orderedDates, setOrderedDates] = useState<Set<string>>(new Set());
@@ -214,7 +242,7 @@ export function KitchenBrowse({
   useEffect(() => {
     let cancelled = false;
     setMealsLoaded(false);
-    fetch(`${API_BASE}/kitchens/${slug}/meals?days=7`)
+    apiFetch(`/kitchens/${slug}/meals?days=7`)
       .then(async (res) => {
         const json = await res.json();
         if (cancelled) return;
@@ -258,10 +286,12 @@ export function KitchenBrowse({
     let cancelled = false;
     setErr(null);
     setCartExpanded(false);
-    fetch(`${API_BASE}/kitchens/${slug}/week?days=7&meal=${mealType}`)
+    apiFetch(`/kitchens/${slug}/week?days=7&meal=${mealType}`)
       .then(async (res) => {
         const json = await res.json();
-        if (!res.ok) throw new Error(json.error ?? "Could not load menu");
+        if (!res.ok) throw new Error(json.error ?? t("error.generic"));
+        // A success page that is not our payload (captive Wi-Fi, proxy) must not crash the menu.
+        if (!Array.isArray(json.plan) || !json.cook) throw new Error(t("error.generic"));
         if (!cancelled) {
           setData(json as WeekPayload);
           if (!againMode) {
@@ -270,7 +300,7 @@ export function KitchenBrowse({
         }
       })
       .catch((e) => {
-        if (!cancelled) setErr(e instanceof Error ? e.message : "Failed");
+        if (!cancelled) setErr(e instanceof Error ? e.message : t("error.generic"));
       });
     return () => {
       cancelled = true;
@@ -301,7 +331,7 @@ export function KitchenBrowse({
 
   useEffect(() => {
     let cancelled = false;
-    fetch(`${API_BASE}/kitchens/${slug}/reviews`)
+    apiFetch(`/kitchens/${slug}/reviews`)
       .then(async (res) => {
         const json = await res.json();
         if (!res.ok) return;
@@ -350,10 +380,27 @@ export function KitchenBrowse({
       .then(async (r) => {
         const json = await r.json();
         if (!r.ok || cancelled) return;
-        const hit = ((json.kitchens as Array<{ slugHandle: string; followed?: boolean }>) ?? []).find(
-          (k) => k.slugHandle === slug && k.followed,
+        const hit = ((json.kitchens as Array<{
+          slugHandle: string;
+          followed?: boolean;
+          favorited?: boolean;
+        }>) ?? []).find((k) => k.slugHandle === slug);
+        setFollowing(Boolean(hit?.followed));
+        setFavorited(Boolean(hit?.favorited));
+      })
+      .catch(() => undefined);
+    authFetch("/me/favorites")
+      .then(async (r) => {
+        const json = await r.json();
+        if (!r.ok || cancelled) return;
+        const dishes = (json.dishes as Array<{ cookSlug: string; itemName: string }>) ?? [];
+        setFavoriteDishes(
+          new Set(
+            dishes.filter((d) => d.cookSlug === slug).map((d) => d.itemName.toLowerCase()),
+          ),
         );
-        setFollowing(Boolean(hit));
+        const kitchens = (json.kitchens as Array<{ slugHandle: string }>) ?? [];
+        if (kitchens.some((k) => k.slugHandle === slug)) setFavorited(true);
       })
       .catch(() => undefined);
     return () => {
@@ -399,7 +446,7 @@ export function KitchenBrowse({
   useEffect(() => {
     if (!cateringOn) return;
     let cancelled = false;
-    fetch(`${API_BASE}/kitchens/${slug}/catering`)
+    apiFetch(`/kitchens/${slug}/catering`)
       .then((r) => {
         if (!cancelled) setCateringOpen(r.ok);
       })
@@ -408,6 +455,60 @@ export function KitchenBrowse({
       cancelled = true;
     };
   }, [cateringOn, slug]);
+
+  async function toggleFavoriteKitchen() {
+    if (!user || user.role !== "CUSTOMER") {
+      router.push(loginPath("CUSTOMER", `/kitchen/${slug}`));
+      return;
+    }
+    setFavoriteBusy(true);
+    setActionErr(null);
+    try {
+      const path = favorited
+        ? `/me/kitchens/${slug}/unfavorite`
+        : `/me/kitchens/${slug}/favorite`;
+      const res = await authFetch(path, { method: "POST", body: "{}" });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? t("error.generic"));
+      setFavorited(!favorited);
+    } catch (e) {
+      setActionErr(e instanceof Error ? e.message : t("error.generic"));
+    } finally {
+      setFavoriteBusy(false);
+    }
+  }
+
+  async function toggleFavoriteDish(itemName: string, itemNameTa?: string | null) {
+    if (!user || user.role !== "CUSTOMER") {
+      router.push(loginPath("CUSTOMER", `/kitchen/${slug}`));
+      return;
+    }
+    const key = itemName.toLowerCase();
+    const on = favoriteDishes.has(key);
+    setDishFavoriteBusy(key);
+    setActionErr(null);
+    try {
+      const path = on
+        ? `/me/kitchens/${slug}/unfavorite-dish`
+        : `/me/kitchens/${slug}/favorite-dish`;
+      const res = await authFetch(path, {
+        method: "POST",
+        body: JSON.stringify(on ? { itemName } : { itemName, itemNameTa: itemNameTa ?? null }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? t("error.generic"));
+      setFavoriteDishes((prev) => {
+        const next = new Set(prev);
+        if (on) next.delete(key);
+        else next.add(key);
+        return next;
+      });
+    } catch (e) {
+      setActionErr(e instanceof Error ? e.message : t("error.generic"));
+    } finally {
+      setDishFavoriteBusy(null);
+    }
+  }
 
   async function toggleFollow() {
     if (!user || user.role !== "CUSTOMER") {
@@ -428,7 +529,7 @@ export function KitchenBrowse({
         body: following ? "{}" : JSON.stringify({ consent: true }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Could not update follow");
+      if (!res.ok) throw new Error(json.error ?? t("error.generic"));
       setFollowing(!following);
     } catch (e) {
       setCheckoutErr(e instanceof Error ? e.message : "Follow failed");
@@ -655,155 +756,219 @@ export function KitchenBrowse({
     setConfirmOpen(true);
   }
 
-  async function placeInstant(line: CartAddPayload, choice: ConfirmPayChoice) {
-    if (!user) return;
-    setCheckingOut(true);
-    setInstantErr(null);
-    try {
-      const res = await authFetch("/orders", {
-        method: "POST",
-        headers: { "Idempotency-Key": crypto.randomUUID() },
-        body: JSON.stringify({
-          customerMobile: user.mobile,
-          cookSlug: slug,
-          menuItemId: line.menuItemId,
-          qty: line.qty,
-          spice: line.spice,
-          serviceDate: line.serviceDate,
-          fulfillmentMode: effectiveFulfillment,
-          payerMobile: payerMobile || null,
-          addressId: needsAddress && addressId ? Number(addressId) : null,
-          useCredit: choice.useCredit,
-          paymentMethod: choice.paymentMethod,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Order failed");
-      setConfirmOpen(false);
-      setInstantLine(null);
-      if (json.status === "PAID" || json.status === "PENDING_APPROVAL" || payerMobile) {
-        router.push(`/order/confirmed/${json.publicId}`);
-        return;
-      }
-      if (isExternalPaymentUrl(json.paymentUrl)) {
-        window.location.href = json.paymentUrl as string;
-        return;
-      }
-      router.push(payPageHref(json.publicId, json.gatewayTxnId));
-    } catch (e) {
-      setConfirmOpen(false);
-      setInstantLine(null);
-      setInstantErr(e instanceof Error ? e.message : "Order failed");
-    } finally {
-      setCheckingOut(false);
-    }
-  }
-
-  async function placeCheckout(choice: ConfirmPayChoice) {
-    if (!user) return;
+  /** One request body for both the quote and the order, so they price the same checkout. */
+  function checkoutRequest(choice: QuoteChoice) {
+    const pay = {
+      customerMobile: user?.mobile ?? "",
+      cookSlug: slug,
+      payerMobile: payerMobile || null,
+      fulfillmentMode: effectiveFulfillment,
+      addressId: needsAddress && addressId ? Number(addressId) : null,
+      useCredit: choice.useCredit,
+      paymentMethod: choice.paymentMethod,
+    };
     if (instantLine) {
-      await placeInstant(instantLine, choice);
-      return;
-    }
-    setCheckingOut(true);
-    setCheckoutErr(null);
-    try {
-      const res = await authFetch("/orders/batch", {
-        method: "POST",
-        headers: { "Idempotency-Key": crypto.randomUUID() },
-        body: JSON.stringify({
-          customerMobile: user.mobile,
-          cookSlug: slug,
-          payerMobile: payerMobile || null,
-          fulfillmentMode: effectiveFulfillment,
-          addressId: needsAddress ? Number(addressId) : null,
-          useCredit: choice.useCredit,
-          paymentMethod: choice.paymentMethod,
-          lines: cart.map((c) => ({
-            menuItemId: c.menuItemId,
-            serviceDate: c.serviceDate,
-            qty: c.qty,
-            spice: c.spice,
-          })),
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Checkout failed");
-      setConfirmOpen(false);
-      setCart([]);
-      setAddressId("");
-      // Fully paid by LocalMeals credit — nothing to pay.
-      if (json.status === "PAID") {
-        router.push(`/order/confirmed/${json.checkoutId}`);
-        return;
-      }
-      // Child Pays: senior waits — payer gets the pay link / WA
-      if (payerMobile) {
-        router.push(`/order/confirmed/${json.checkoutId}`);
-        return;
-      }
-      if (isExternalPaymentUrl(json.paymentUrl)) {
-        window.location.href = json.paymentUrl as string;
-        return;
-      }
-      router.push(payPageHref(json.checkoutId, json.gatewayTxnId));
-    } catch (e) {
-      setConfirmOpen(false);
-      setCheckoutErr(e instanceof Error ? e.message : "Checkout failed");
-    } finally {
-      setCheckingOut(false);
-    }
-  }
-
-  const confirmSummary: ConfirmPaySummary = useMemo(() => {
-    if (instantLine) {
-      const food = instantLine.pricePaise * instantLine.qty;
       return {
-        rows: [
-          {
-            key: `${instantLine.serviceDate}-${instantLine.menuItemId}`,
-            label: `${instantLine.serviceDate} · ${instantLine.qty}× ${localizedDishName(locale, instantLine)}`,
-            amountPaise: food,
-          },
-        ],
-        lineBasesPaise: [food + deliveryPaise + platformFeePaise],
-        foodPaise: food,
-        discountPaise: 0,
-        deliveryPaise,
-        platformPaise: platformFeePaise,
-        fulfillmentMode: effectiveFulfillment,
-        cutoff: data?.cutoff ?? data?.lunchCutoff ?? null,
-        childPays: Boolean(payerMobile),
+        path: "/orders",
+        body: {
+          ...pay,
+          menuItemId: instantLine.menuItemId,
+          qty: instantLine.qty,
+          spice: instantLine.spice,
+          serviceDate: instantLine.serviceDate,
+        },
       };
     }
-    const pct = weekDiscountOn ? (weekRule?.percent ?? 0) : 0;
-    const platform = cart.length > 0 ? platformFeePaise : 0;
-    const sorted = [...cart].sort((a, b) => a.serviceDate.localeCompare(b.serviceDate));
     return {
-      rows: sorted.map((c, i) => ({
-        key: `${c.serviceDate}-${c.menuItemId}-${i}`,
-        label: `${c.serviceDate} · ${c.qty}× ${localizedDishName(locale, c)}`,
-        amountPaise: c.pricePaise * c.qty,
-      })),
-      lineBasesPaise: sorted.map((c, i) => {
-        const food = c.pricePaise * c.qty;
-        const discount = pct > 0 ? Math.floor((food * pct) / 100) : 0;
-        return food - discount + deliveryPaise + (i === 0 ? platform : 0);
-      }),
-      foodPaise: cartFoodPaise,
-      discountPaise: cartDiscountPaise,
-      deliveryPaise: cartDeliveryPaise,
-      platformPaise: platform,
-      fulfillmentMode: effectiveFulfillment,
-      cutoff: data?.cutoff ?? data?.lunchCutoff ?? null,
-      childPays: Boolean(payerMobile),
+      path: "/orders/batch",
+      body: {
+        ...pay,
+        lines: cart.map((c) => ({
+          menuItemId: c.menuItemId,
+          serviceDate: c.serviceDate,
+          qty: c.qty,
+          spice: c.spice,
+        })),
+      },
     };
-  }, [instantLine, locale, cart, weekDiscountOn, weekRule?.percent, deliveryPaise, cartFoodPaise, cartDiscountPaise, cartDeliveryPaise, effectiveFulfillment, data?.cutoff, data?.lunchCutoff, payerMobile, platformFeePaise]);
+  }
+
+  async function requestQuote(choice: QuoteChoice): Promise<CheckoutQuote> {
+    const { path, body } = checkoutRequest(choice);
+    let res: Response;
+    try {
+      res = await authFetch(`${path}/quote`, { method: "POST", body: JSON.stringify(body) });
+    } catch (e) {
+      throw new Error(isNetworkError(e) ? t("checkout.network") : t("confirm.quoteFailed"));
+    }
+    const json = await readJson(res);
+    if (!res.ok) throw new Error(errorText(json, t("confirm.quoteFailed")));
+    return json as unknown as CheckoutQuote;
+  }
+
+  /** Same request → same key, so a retry after a dropped connection replays instead of duplicating. */
+  const idempotencyKeys = useRef(new Map<string, string>());
+  useEffect(() => {
+    if (confirmOpen) idempotencyKeys.current.clear();
+  }, [confirmOpen]);
+  function idempotencyKeyFor(request: unknown) {
+    const fingerprint = JSON.stringify(request);
+    let key = idempotencyKeys.current.get(fingerprint);
+    if (!key) {
+      key = crypto.randomUUID();
+      idempotencyKeys.current.set(fingerprint, key);
+    }
+    return key;
+  }
+
+  /** Price change → re-quote in the dialog; dropped connection → retry the identical request. */
+  async function placeCheckout(choice: ConfirmPayChoice): Promise<ConfirmPayResult> {
+    if (!user) return;
+    const instant = instantLine;
+    const { path, body } = checkoutRequest(choice);
+    setCheckingOut(true);
+    setInstantErr(null);
+    setCheckoutErr(null);
+    const showErr = (message: string) => {
+      setConfirmOpen(false);
+      if (instant) {
+        setInstantLine(null);
+        setInstantErr(message);
+      } else {
+        setCheckoutErr(message);
+      }
+    };
+    const payload = {
+      ...body,
+      expectedCreditPaise: choice.expectedCreditPaise,
+      expectedChargePaise: choice.expectedChargePaise,
+    };
+    try {
+      let res: Response;
+      try {
+        res = await authFetch(path, {
+          method: "POST",
+          headers: { "Idempotency-Key": idempotencyKeyFor({ path, payload }) },
+          body: JSON.stringify(payload),
+        });
+      } catch (e) {
+        if (isNetworkError(e)) return { retry: t("checkout.networkRetry") };
+        throw e;
+      }
+      const json = await readJson(res);
+      if (isNetworkFailure(json)) return { retry: t("checkout.networkRetry") };
+      if (res.status === 409) return { requote: errorText(json, t("error.priceChanged")) };
+      // Gateway timeouts can hide a created order: keep the dialog and retry the same request.
+      if (res.status === 502 || res.status === 503 || res.status === 504) {
+        return { retry: errorText(json, t("checkout.networkRetry")) };
+      }
+      if (!res.ok) {
+        showErr(errorText(json, t("error.generic")));
+        return;
+      }
+      const created = json as {
+        status?: string;
+        publicId?: string;
+        checkoutId?: string;
+        paymentUrl?: string | null;
+        gatewayTxnId?: string | null;
+      };
+      const ref = instant ? created.publicId : created.checkoutId;
+      if (!ref) {
+        // A success status without an order id is not usable — let the customer check My orders.
+        showErr(t("error.generic"));
+        return;
+      }
+      setConfirmOpen(false);
+      if (instant) {
+        setInstantLine(null);
+        if (created.status === "PAID" || created.status === "PENDING_APPROVAL" || payerMobile) {
+          router.push(`/order/confirmed/${ref}`);
+          return;
+        }
+      } else {
+        setCart([]);
+        setAddressId("");
+        // Fully paid by HomeSamayal credit, or Child Pays (payer gets the link) — nothing to pay here.
+        if (created.status === "PAID" || payerMobile) {
+          router.push(`/order/confirmed/${ref}`);
+          return;
+        }
+      }
+      if (isExternalPaymentUrl(created.paymentUrl)) {
+        window.location.href = created.paymentUrl as string;
+        return;
+      }
+      router.push(payPageHref(ref, created.gatewayTxnId));
+    } catch (e) {
+      showErr(e instanceof Error ? e.message : t("error.generic"));
+    } finally {
+      setCheckingOut(false);
+    }
+  }
+
+  // Repeat plan: pre-fill next week's cart for review. Nothing is ordered until the customer pays.
+  useEffect(() => {
+    if (!plansOn || !planParam || user?.role !== "CUSTOMER") return;
+    let cancelled = false;
+    authFetch(`/me/repeat-plans/${encodeURIComponent(planParam)}/cart`)
+      .then(async (r) => {
+        const json = await readJson(r);
+        if (cancelled) return;
+        if (!r.ok) {
+          setPlanError(
+            r.status === 404 ? t("growth.planLoadFailed") : errorText(json, t("growth.planLoadFailed")),
+          );
+          return;
+        }
+        const meal = json.mealType as MealType;
+        const mealLabel = t(
+          meal === "BREAKFAST" ? "meal.breakfast" : meal === "DINNER" ? "meal.dinner" : "meal.lunch",
+        );
+        setCart((json.lines as unknown as CartAddPayload[]).map((l) => ({ ...l, mealType: meal, mealLabel })));
+        setPlanNotice({ unavailable: (json.unavailable as string[]) ?? [] });
+        setCartExpanded(true);
+      })
+      .catch((e) => {
+        if (!cancelled) setPlanError(isNetworkError(e) ? t("checkout.network") : t("growth.planLoadFailed"));
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- load once per plan link
+  }, [plansOn, planParam, user?.role]);
+
+  // Multi-kitchen cart: each kitchen's cart is kept in this browser and checked out separately.
+  useEffect(() => {
+    if (!multiCartOn || user?.role !== "CUSTOMER" || cartRestored) return;
+    // Restore even with ?plan=: if the plan loads it replaces this, and if it fails the cart survives.
+    const stored = loadKitchenCart(slug);
+    if (stored) {
+      setCart((prev) => (prev.length ? prev : (stored.lines as CartLine[])));
+      if (checkoutParam) setCartExpanded(true);
+    }
+    setOtherCarts(listKitchenCarts().filter((c) => c.slug !== slug).length);
+    setCartRestored(true);
+  }, [multiCartOn, user?.role, cartRestored, planParam, slug, checkoutParam]);
+
+  useEffect(() => {
+    if (!multiCartOn || !cartRestored || !data) return;
+    saveKitchenCart(slug, data.cook.kitchenName, cart);
+  }, [multiCartOn, cartRestored, cart, slug, data]);
+
+  const confirmSummary: ConfirmPaySummary = {
+    fulfillmentMode: effectiveFulfillment,
+    cutoff: data?.cutoff ?? data?.lunchCutoff ?? null,
+    childPays: Boolean(payerMobile),
+  };
 
   if (err) return <p className="err">{err}</p>;
-  if (!data || !day) return <p className="muted">Loading week’s menu…</p>;
+  if (!data || !day) return <p className="muted">{t("kitchen.loadingMenu")}</p>;
 
   const cutoff = data.cutoff ?? data.lunchCutoff ?? "08:00";
+  // Offer the filter only when the day has both kinds; every plate is marked veg or non-veg.
+  const mixedDiet = day.menus.some((m) => m.isVeg) && day.menus.some((m) => !m.isVeg);
+  const visibleMenus = mixedDiet && vegOnly ? day.menus.filter((m) => m.isVeg) : day.menus;
   const mealName =
     MEALS.find((m) => m.id === mealType)?.label ?? data.mealLabel ?? t("meal.lunch");
   const inCartForDay = cart.find(
@@ -850,72 +1015,140 @@ export function KitchenBrowse({
             setConfirmOpen(false);
             setInstantLine(null);
           }}
-          onConfirm={(choice) => void placeCheckout(choice)}
+          requestQuote={requestQuote}
+          onConfirm={placeCheckout}
         />
       ) : null}
       <header className="kitchen-hero">
         <div className="kitchen-hero-top">
-          <div className="kitchen-hero-titles">
-            <p className="kitchen-kicker">{t("kitchen.kicker")}</p>
-            <h1>{data.cook.kitchenName}</h1>
+          <div className="kitchen-hero-identity">
+            {imgSrc(data.cook.photoUrl) ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                className="kitchen-portrait"
+                src={imgSrc(data.cook.photoUrl) ?? undefined}
+                alt=""
+              />
+            ) : (
+              <span className="kitchen-portrait kitchen-portrait-fallback" aria-hidden>
+                {data.cook.kitchenName
+                  .trim()
+                  .split(/\s+/)
+                  .filter(Boolean)
+                  .slice(0, 2)
+                  .map((p) => p[0]?.toUpperCase() ?? "")
+                  .join("") || "?"}
+              </span>
+            )}
+            <div className="kitchen-hero-titles">
+              <p className="kitchen-kicker">{t("kitchen.kicker")}</p>
+              <h1>{data.cook.kitchenName}</h1>
+              {data.cook.cuisineTags && data.cook.cuisineTags.length > 0 ? (
+                <p className="kitchen-cuisine muted">{data.cook.cuisineTags.join(" · ")}</p>
+              ) : null}
+            </div>
           </div>
-          {followOn ? (
+          <div className="kitchen-hero-actions">
             <button
               type="button"
-              className={`btn sm kitchen-follow${following ? " on" : ""}`}
-              disabled={followBusy}
-              onClick={() => void toggleFollow()}
+              className={`btn sm kitchen-favorite${favorited ? " on" : ""}`}
+              disabled={favoriteBusy}
+              onClick={() => void toggleFavoriteKitchen()}
             >
-              {followBusy ? "…" : following ? t("common.following") : t("common.follow")}
+              {favoriteBusy ? "…" : favorited ? t("kitchen.saved") : t("kitchen.save")}
             </button>
-          ) : null}
+            {followOn ? (
+              <button
+                type="button"
+                className={`btn sm kitchen-follow${following ? " on" : ""}`}
+                disabled={followBusy}
+                onClick={() => void toggleFollow()}
+              >
+                {followBusy ? "…" : following ? t("common.following") : t("common.follow")}
+              </button>
+            ) : null}
+          </div>
         </div>
+
+        {data.cook.bio ? <p className="kitchen-bio">{data.cook.bio}</p> : null}
+
+        {actionErr ? (
+          <p className="err" role="alert">
+            {actionErr}
+          </p>
+        ) : null}
 
         <div className="kitchen-status-row">
           <span className={`chip kitchen-status-chip${data.orderingOpen ? " tone-go" : " tone-warn"}`}>
             {statusText}
           </span>
-          {reviewsOn && data.reviews?.public && data.reviews.average != null ? (
-            <span className="kitchen-rating">
-              ★ {data.reviews.average.toFixed(1)} · {data.reviews.count}
-            </span>
-          ) : (
-            <span className="kitchen-rating muted">{t("common.newKitchen")}</span>
-          )}
+          {reviewsOn ? (
+            data.reviews?.public && data.reviews.average != null ? (
+              <span className="kitchen-rating">
+                {t("kitchen.ratingShort", {
+                  avg: data.reviews.average.toFixed(1),
+                  count: data.reviews.count,
+                })}
+              </span>
+            ) : data.reviews && data.reviews.count > 0 ? (
+              <span className="kitchen-rating muted">
+                {t("kitchen.reviewsPending", {
+                  count: data.reviews.count,
+                  min: REVIEW_PUBLIC_MIN_COUNT,
+                })}
+              </span>
+            ) : (
+              <span className="kitchen-rating muted">{t("kitchen.noPublicReviews")}</span>
+            )
+          ) : null}
         </div>
 
-        <ul className="kitchen-facts meta-list" aria-label="Kitchen details">
-          <li>
-            <span className="kitchen-fact-inline-label">FSSAI</span>{" "}
-            {data.cook.fssaiNumber ?? "—"}
-          </li>
-          <li>
+        <div className="kitchen-order-essentials" aria-label={t("kitchen.detailsLabel")}>
+          <p className="kitchen-essential">
             <span className="kitchen-fact-inline-label">{t("kitchen.orderBy")}</span> {cutoff}
-          </li>
-          <li>
+          </p>
+          <p className="kitchen-essential">
             <span className="kitchen-fact-inline-label">{t("kitchen.window")}</span>{" "}
             {data.deliveryWindow ?? "12:00–13:00"}
-          </li>
-          <li>
-            <span className="kitchen-fact-inline-label">{t("kitchen.feeFact")}</span>{" "}
-            {t("kitchen.feeFactValue", {
-              amount: (platformFeePaise / 100).toFixed(0),
-            })}
-          </li>
-          {data.cook.deliveryType === "PARTNER" ? (
+          </p>
+        </div>
+        <details className="kitchen-facts-more">
+          <summary>{t("kitchen.detailsLabel")}</summary>
+          <ul className="kitchen-facts meta-list">
+            {data.cook.pinCode ? (
+              <li>
+                <span className="kitchen-fact-inline-label">{t("kitchen.serviceArea")}</span>{" "}
+                {t("kitchen.serviceAreaValue", { pin: data.cook.pinCode })}
+              </li>
+            ) : null}
             <li>
-              <span className="kitchen-fact-inline-label">{t("confirmed.partnerLogistics")}</span>{" "}
-              {t("confirmed.deliveredByPartner")}
+              <span className="kitchen-fact-inline-label">
+                {data.cook.fssaiVerifiedAt ? "FSSAI" : t("kitchen.fssaiUnverified")}
+              </span>{" "}
+              {data.cook.fssaiNumber ?? "—"}
+              {data.cook.fssaiVerifiedAt ? ` · ${t("kitchen.fssaiVerified")}` : ""}
             </li>
-          ) : null}
-        </ul>
-        <p className="kitchen-trust muted">
-          {t("kitchen.trustLead")}
-          {" · "}
-          <Link href="/legal/delivery">{t("kitchen.trustDelivery")}</Link>
-          {" · "}
-          <Link href="/legal/terms">{t("kitchen.trustTerms")}</Link>
-        </p>
+            <li>
+              <span className="kitchen-fact-inline-label">{t("kitchen.feeFact")}</span>{" "}
+              {t("kitchen.feeFactValue", {
+                amount: formatInrAmount(platformFeePaise),
+              })}
+            </li>
+            {data.cook.deliveryType === "PARTNER" ? (
+              <li>
+                <span className="kitchen-fact-inline-label">{t("confirmed.partnerLogistics")}</span>{" "}
+                {t("confirmed.deliveredByPartner")}
+              </li>
+            ) : null}
+          </ul>
+          <p className="kitchen-trust muted">
+            {t("kitchen.trustLead")}
+            {" · "}
+            <Link href="/legal/delivery">{t("kitchen.trustDelivery")}</Link>
+            {" · "}
+            <Link href="/legal/terms">{t("kitchen.trustTerms")}</Link>
+          </p>
+        </details>
 
         {!data.intakePaused &&
         !data.orderingOpen &&
@@ -960,6 +1193,30 @@ export function KitchenBrowse({
               pct: data.weekDiscount.percent,
               days: data.weekDiscount.minDays,
             })}
+          </p>
+        ) : null}
+
+        {plansOn && user?.role === "CUSTOMER" ? (
+          <RepeatPlanPicker slug={slug} mealType={mealType} mealLabel={mealName} />
+        ) : null}
+        {planError ? (
+          <p className="err" role="alert">
+            {planError}
+          </p>
+        ) : null}
+        {planNotice ? (
+          <p className="ok" role="status">
+            {t("growth.planReviewBanner")}
+            {planNotice.unavailable.length
+              ? ` ${t("growth.planUnavailable", {
+                  dates: planNotice.unavailable.map((d) => friendlyPlanDate(d)).join(", "),
+                })}`
+              : ""}
+          </p>
+        ) : null}
+        {multiCartOn && otherCarts > 0 ? (
+          <p className="muted">
+            {t("growth.cartOthers")} <Link href="/cart">{t("growth.cartSeeAll")}</Link>
           </p>
         ) : null}
 
@@ -1055,7 +1312,7 @@ export function KitchenBrowse({
         ) : null}
 
         {data.mealEnabled !== false ? (
-          <div className="day-strip" role="tablist" aria-label="Service days">
+          <div className="day-strip" role="tablist" aria-label={t("kitchen.daysLabel")}>
             {data.plan.map((d) => {
               const carted = cart.some(
                 (c) => c.serviceDate === d.serviceDate && c.mealType === mealType,
@@ -1174,13 +1431,24 @@ export function KitchenBrowse({
               </div>
             ) : null}
 
+            {mixedDiet ? (
+              <label className="kitchen-veg-filter">
+                <input
+                  type="checkbox"
+                  checked={vegOnly}
+                  onChange={(e) => setVegOnly(e.target.checked)}
+                />
+                {t("kitchen.vegOnly")}
+              </label>
+            ) : null}
+
             {day.menus.length === 0 ? (
               <div className="kitchen-empty compact">
                 <strong>{t("kitchen.noMealDay", { meal: mealName })}</strong>
                 <p className="muted">{t("kitchen.noMealDayHint")}</p>
               </div>
             ) : (
-              day.menus.map((m) => {
+              visibleMenus.map((m) => {
                 const src = imgSrc(m.imageUrl);
                 const dish = localizedDishName(locale, m);
                 const source =
@@ -1193,7 +1461,7 @@ export function KitchenBrowse({
                   <article
                     key={`${day.serviceDate}-${m.id}`}
                     className="plate-card"
-                    style={{ animationDelay: `${Math.min(day.menus.indexOf(m), 4) * 60}ms` }}
+                    style={{ animationDelay: `${Math.min(visibleMenus.indexOf(m), 4) * 60}ms` }}
                   >
                     {src ? (
                       <div className="plate-media">
@@ -1226,7 +1494,31 @@ export function KitchenBrowse({
                     <div className="plate-body">
                       <div className="plate-meta">
                         <div>
-                          <strong className="plate-name">{dish}</strong>
+                          <div className="plate-name-row">
+                            <strong className="plate-name">{dish}</strong>
+                            <button
+                              type="button"
+                              className={`btn sm secondary plate-favorite${
+                                favoriteDishes.has(m.itemName.toLowerCase()) ? " on" : ""
+                              }`}
+                              disabled={dishFavoriteBusy === m.itemName.toLowerCase()}
+                              aria-label={
+                                favoriteDishes.has(m.itemName.toLowerCase())
+                                  ? t("kitchen.unsaveDish")
+                                  : t("kitchen.saveDish")
+                              }
+                              onClick={() => void toggleFavoriteDish(m.itemName, m.itemNameTa)}
+                            >
+                              {favoriteDishes.has(m.itemName.toLowerCase()) ? "★" : "☆"}
+                            </button>
+                          </div>
+                          <p className="plate-when muted">
+                            {t("kitchen.plateWhen", {
+                              meal: mealName,
+                              date: friendlyPlanDate(day.serviceDate),
+                              cutoff,
+                            })}
+                          </p>
                           <p className="muted plate-sub">
                             {m.isVeg ? t("common.veg") : t("common.nonVeg")}
                             {source ? ` · ${source}` : ""}
@@ -1240,7 +1532,7 @@ export function KitchenBrowse({
                             <p className="plate-portion muted">{t("kitchen.portionDefault")}</p>
                           )}
                         </div>
-                        <strong className="plate-price">₹{(m.pricePaise / 100).toFixed(0)}</strong>
+                        <strong className="plate-price">₹{formatInrAmount(m.pricePaise)}</strong>
                       </div>
                       <OrderForm
                         cookSlug={slug}
@@ -1344,12 +1636,12 @@ export function KitchenBrowse({
                   </strong>
                   <span className="muted cart-dock-compact-hint">
                     {t("cart.compactTotalHint", {
-                      food: (cartFoodPaise / 100).toFixed(0),
-                      fee: (cartPlatformPaise / 100).toFixed(0),
+                      food: formatInrAmount(cartFoodPaise),
+                      fee: formatInrAmount(cartPlatformPaise),
                     })}
                   </span>
                 </span>
-                <strong className="cart-dock-total">₹{(cartTotalPaise / 100).toFixed(0)}</strong>
+                <strong className="cart-dock-total">₹{formatInrAmount(cartTotalPaise)}</strong>
               </button>
               <div className="cart-dock-compact-actions">
                 <button
@@ -1379,11 +1671,11 @@ export function KitchenBrowse({
                   </button>
                 </div>
                 <div style={{ textAlign: "right" }}>
-                  <strong className="cart-dock-total">₹{(cartTotalPaise / 100).toFixed(0)}</strong>
+                  <strong className="cart-dock-total">₹{formatInrAmount(cartTotalPaise)}</strong>
                   {cartDiscountPaise > 0 ? (
                     <>
                       <p className="ok" style={{ margin: "0.15rem 0 0", fontSize: "0.82rem" }}>
-                        {t("cart.weekOff", { amount: (cartDiscountPaise / 100).toFixed(0) })}
+                        {t("cart.weekOff", { amount: formatInrAmount(cartDiscountPaise) })}
                       </p>
                       <p className="muted" style={{ margin: "0.1rem 0 0", fontSize: "0.72rem" }}>
                         {t("cart.weekOffHelp")}
@@ -1434,7 +1726,7 @@ export function KitchenBrowse({
                           </span>
                         </div>
                         <div className="cart-dock-line-side">
-                          <span className="cart-dock-line-price">₹{(lineFood / 100).toFixed(0)}</span>
+                          <span className="cart-dock-line-price">₹{formatInrAmount(lineFood)}</span>
                           <button
                             type="button"
                             className="cart-dock-line-remove"
@@ -1480,10 +1772,10 @@ export function KitchenBrowse({
                 <li>
                   {cartDiscountPaise > 0
                     ? t("cart.foodOff", {
-                        amount: (cartFoodPaise / 100).toFixed(0),
-                        off: (cartDiscountPaise / 100).toFixed(0),
+                        amount: formatInrAmount(cartFoodPaise),
+                        off: formatInrAmount(cartDiscountPaise),
                       })
-                    : t("cart.food", { amount: (cartFoodPaise / 100).toFixed(0) })}
+                    : t("cart.food", { amount: formatInrAmount(cartFoodPaise) })}
                 </li>
                 <li>
                   {effectiveFulfillment === "PICKUP"
@@ -1493,7 +1785,7 @@ export function KitchenBrowse({
                       : deliveryQuote.band === "FREE"
                         ? t("cart.deliveryFree")
                         : t("cart.deliveryFee", {
-                            amount: (cartDeliveryPaise / 100).toFixed(0),
+                            amount: formatInrAmount(cartDeliveryPaise),
                           })}
                 </li>
                 {distanceLimitsOn && effectiveFulfillment === "DELIVERY" ? (
@@ -1508,7 +1800,14 @@ export function KitchenBrowse({
                 ) : null}
                 {cartPlatformPaise > 0 ? (
                   <li>
-                    {t("cart.platform", { amount: (cartPlatformPaise / 100).toFixed(0) })}
+                    {t("cart.platform", { amount: formatInrAmount(cartPlatformPaise) })}
+                  </li>
+                ) : null}
+                {data.deliveryWindow ? (
+                  <li className="muted">
+                    {effectiveFulfillment === "PICKUP"
+                      ? t("cart.pickupWindowHint", { window: data.deliveryWindow })
+                      : t("cart.windowHint", { window: data.deliveryWindow })}
                   </li>
                 ) : null}
               </ul>

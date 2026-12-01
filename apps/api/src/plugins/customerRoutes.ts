@@ -13,6 +13,8 @@ import {
   listPendingCancelRequests,
   createOrder,
   createOrderBatch,
+  quoteOrder,
+  quoteOrderBatch,
   declineLateOrder,
   getCheckoutById,
   getKitchenAdvanceMealOptions,
@@ -37,6 +39,13 @@ import {
   unfollowKitchen,
 } from "../services/kitchenFollow.js";
 import {
+  favoriteDish,
+  favoriteKitchen,
+  listFavorites,
+  unfavoriteDish,
+  unfavoriteKitchen,
+} from "../services/customerFavorites.js";
+import {
   createReviewForOrder,
   findReviewForOrder,
   listPublicKitchenReviews,
@@ -49,6 +58,8 @@ import { requireRole } from "../services/auth.js";
 import {
   assertSafeConcernPhotoUrl,
   orderAudience,
+  isPayerOnlyViewer,
+  redactForFamilyPayer,
   redactOrderForAudience,
 } from "../http/orderViews.js";
 import { MealType } from "../openapi/shared.js";
@@ -63,6 +74,7 @@ import {
   CreateOrderBody,
   DeclineReasonBody,
   FamilyLinkBody,
+  FavoriteDishBody,
   FollowBody,
   IdParams,
   KitchenMealsQuery,
@@ -78,6 +90,7 @@ import {
   RefundBody,
   ReviewBody,
   SlugParams,
+  UnfavoriteDishBody,
 } from "./customerRoutes.contract.js";
 
 export async function customerRoutes(
@@ -96,7 +109,7 @@ app.get("/kitchens", async (req) => {
 app.get("/ads", async (req, reply) => {
   const q = AdsQuery.safeParse(req.query ?? {});
   if (!q.success) {
-    return reply.code(400).send({ error: "pin must be 6 digits" });
+    return reply.code(400).send({ error: "Area code must be 6 digits" });
   }
   try {
     const { listActiveAdsForPin } = await import("../services/ads.js");
@@ -212,6 +225,34 @@ app.patch("/me/addresses/:id", async (req, reply) => {
     return sendCaughtError(reply, e);
   }
 });
+
+app.post(
+  "/orders/quote",
+  { config: { rateLimit: { max: 120, timeWindow: "1 minute" } } },
+  async (req, reply) => {
+    const body = CreateOrderBody.parse(req.body);
+    try {
+      const customerMobile = bindCustomerMobile(req, body.customerMobile);
+      return await quoteOrder(db, { ...body, customerMobile });
+    } catch (e) {
+      return sendCaughtError(reply, e);
+    }
+  },
+);
+
+app.post(
+  "/orders/batch/quote",
+  { config: { rateLimit: { max: 120, timeWindow: "1 minute" } } },
+  async (req, reply) => {
+    const body = CreateOrderBatchBody.parse(req.body);
+    try {
+      const customerMobile = bindCustomerMobile(req, body.customerMobile);
+      return await quoteOrderBatch(db, { ...body, customerMobile });
+    } catch (e) {
+      return sendCaughtError(reply, e);
+    }
+  },
+);
 
 app.post(
   "/orders",
@@ -346,8 +387,8 @@ app.get(
           customerMobile: checkout.customerMobile,
           payerMobile: checkout.payerMobile,
         }),
-    orders: checkout.orders.map((o) =>
-      redactOrderForAudience(o as unknown as Record<string, unknown>, audience, {
+    orders: checkout.orders.map((o) => {
+      const view = redactOrderForAudience(o as unknown as Record<string, unknown>, audience, {
         cancellable: o.cancellable,
         cancelRequestable: o.cancelRequestable,
         lineTotalPaise: o.lineTotalPaise,
@@ -357,8 +398,9 @@ app.get(
           o.logisticsMode === "PARTNER"
             ? partnerTrackingUrl(o.partnerShipmentId, o.partnerTrackingUrl)
             : null,
-      }),
-    ),
+      });
+      return isPayerOnlyViewer(session, o) ? redactForFamilyPayer(view) : view;
+    }),
   };
 });
 
@@ -468,6 +510,68 @@ app.post("/me/kitchens/:slug/unfollow", async (req, reply) => {
   }
 });
 
+app.get("/me/favorites", async (req, reply) => {
+  const user = currentUser(req);
+  if (!user || user.role !== "CUSTOMER") {
+    return reply.code(401).send({ error: "Sign in as customer" });
+  }
+  return await listFavorites(db, user.mobile);
+});
+
+app.post("/me/kitchens/:slug/favorite", async (req, reply) => {
+  const user = currentUser(req);
+  if (!user || user.role !== "CUSTOMER") {
+    return reply.code(401).send({ error: "Sign in as customer" });
+  }
+  const { slug } = SlugParams.parse(req.params);
+  try {
+    return await favoriteKitchen(db, user.mobile, slug);
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+app.post("/me/kitchens/:slug/unfavorite", async (req, reply) => {
+  const user = currentUser(req);
+  if (!user || user.role !== "CUSTOMER") {
+    return reply.code(401).send({ error: "Sign in as customer" });
+  }
+  const { slug } = SlugParams.parse(req.params);
+  try {
+    return await unfavoriteKitchen(db, user.mobile, slug);
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+app.post("/me/kitchens/:slug/favorite-dish", async (req, reply) => {
+  const user = currentUser(req);
+  if (!user || user.role !== "CUSTOMER") {
+    return reply.code(401).send({ error: "Sign in as customer" });
+  }
+  const { slug } = SlugParams.parse(req.params);
+  const body = FavoriteDishBody.parse(req.body ?? {});
+  try {
+    return await favoriteDish(db, user.mobile, slug, body);
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+app.post("/me/kitchens/:slug/unfavorite-dish", async (req, reply) => {
+  const user = currentUser(req);
+  if (!user || user.role !== "CUSTOMER") {
+    return reply.code(401).send({ error: "Sign in as customer" });
+  }
+  const { slug } = SlugParams.parse(req.params);
+  const body = UnfavoriteDishBody.parse(req.body ?? {});
+  try {
+    return await unfavoriteDish(db, user.mobile, slug, body.itemName);
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
 app.get(
   "/orders/:publicId",
   { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } },
@@ -546,11 +650,12 @@ app.get(
     qrImageUrl: pendingPay ? await resolvePaymentQrUrl(db, order.gatewayTxnId) : null,
     refund: audience === "public" ? null : await refundSummaryForOrder(db, order.id),
   };
-  return redactOrderForAudience(
+  const view = redactOrderForAudience(
     order as unknown as Record<string, unknown>,
     audience,
     extras,
   );
+  return isPayerOnlyViewer(session, order) ? redactForFamilyPayer(view) : view;
 });
 
 
@@ -675,7 +780,10 @@ app.post("/orders/:publicId/cancel", async (req, reply) => {
       if (!cook || cook.slugHandle !== user.cookSlug) throw new Error("Not your kitchen");
     }
     const { refundTo } = CancelBody.parse(req.body ?? {});
-    return await cancelOrder(db, publicId, { refundTo });
+    return await cancelOrder(db, publicId, {
+      refundTo,
+      initiatedBy: user.role as "CUSTOMER" | "COOK" | "ADMIN",
+    });
   } catch (e) {
     return sendCaughtError(reply, e);
   }
@@ -708,7 +816,10 @@ app.post("/checkouts/:checkoutId/cancel", async (req, reply) => {
       if (checkout.cookSlug !== user.cookSlug) throw new Error("Not your kitchen");
     }
     const { refundTo } = CancelBody.parse(req.body ?? {});
-    return await cancelCheckout(db, checkoutId, { refundTo });
+    return await cancelCheckout(db, checkoutId, {
+      refundTo,
+      initiatedBy: user.role as "CUSTOMER" | "COOK" | "ADMIN",
+    });
   } catch (e) {
     return sendCaughtError(reply, e);
   }

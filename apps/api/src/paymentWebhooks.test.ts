@@ -131,13 +131,16 @@ describe("payment webhooks + confirm-return", () => {
       assert.equal(audit.length, 1);
     });
 
-    it("rejects a capture whose amount does not match the order", async () => {
+    it("acks a capture whose amount does not match, never marks it paid, and alerts ops", async () => {
       const o = await placeOrder();
-      await assert.rejects(
-        handlePaymentWebhook(db, ev({ kind: "PAYMENT_CAPTURED", gatewayTxnId: o.gatewayTxnId!, amountPaise: 1 })),
-        /does not match/,
-      );
+      const r = (await handlePaymentWebhook(
+        db,
+        ev({ kind: "PAYMENT_CAPTURED", gatewayTxnId: o.gatewayTxnId!, paymentId: `${RUN}pay_short`, amountPaise: 1 }),
+      )) as { ok: boolean; reason?: string };
+      assert.equal(r.ok, true);
+      assert.equal(r.reason, "amount_mismatch");
       assert.equal((await reload(o.id)).status, "AWAITING_PAYMENT");
+      assert.equal((await outboxFor("PaymentOpsAlert", "paymentId", `${RUN}pay_short`)).length, 1);
     });
   });
 
@@ -203,6 +206,66 @@ describe("payment webhooks + confirm-return", () => {
       assert.equal((await reload(o.id)).status, "AWAITING_PAYMENT");
     });
 
+    it("our own refund's webhook only flips its REFUND row — no duplicate row, no extra order changes", async () => {
+      const o = await paidOrder();
+      const [own] = await db
+        .insert(payments)
+        .values({
+          orderId: o.id,
+          kind: "REFUND",
+          amountPaise: 4000,
+          status: "PENDING",
+          gatewayTxnId: `${RUN}rfnd_own_${o.id}`,
+          idempotencyKey: `lm_${o.id}_FOOD_ONLY`,
+        })
+        .returning();
+      const r = (await handlePaymentWebhook(
+        db,
+        ev({ kind: "REFUND_PROCESSED", event: "refund.processed", gatewayTxnId: o.gatewayTxnId!, refundReceipt: `lm_${o.id}_FOOD_ONLY`, refundId: `${RUN}rfnd_own_${o.id}`, amountPaise: 4000 }),
+      )) as { source?: string };
+      assert.equal(r.source, "own_refund");
+      const rows = await db.select().from(payments).where(and(eq(payments.orderId, o.id), eq(payments.kind, "REFUND")));
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].id, own.id);
+      assert.equal(rows[0].status, "REFUNDED");
+      assertPaidLike((await reload(o.id)).status);
+    });
+
+    it("a partial dashboard refund on a shared week payment never refunds every sibling day", async () => {
+      const a = await paidOrder();
+      const b = await paidOrder();
+      const shared = `${RUN}plink_week_${a.id}`;
+      await db.update(orders).set({ gatewayTxnId: shared }).where(sql`${orders.id} in (${a.id}, ${b.id})`);
+
+      const ambiguous = (await handlePaymentWebhook(
+        db,
+        ev({ kind: "REFUND_PROCESSED", gatewayTxnId: shared, refundId: `${RUN}rfnd_part_${a.id}`, amountPaise: 1000 }),
+      )) as { matched: number; ambiguous?: boolean };
+      assert.equal(ambiguous.matched, 0);
+      assert.equal(ambiguous.ambiguous, true);
+      assertPaidLike((await reload(a.id)).status);
+      assertPaidLike((await reload(b.id)).status);
+      assert.equal((await outboxFor("PaymentOpsAlert", "refundId", `${RUN}rfnd_part_${a.id}`)).length, 1);
+
+      const pinned = (await handlePaymentWebhook(
+        db,
+        ev({ kind: "REFUND_PROCESSED", gatewayTxnId: shared, orderPublicId: b.publicId, refundId: `${RUN}rfnd_pin_${b.id}`, amountPaise: 1000 }),
+      )) as { matched: number };
+      assert.equal(pinned.matched, 1);
+      assert.equal((await reload(b.id)).status, "REFUNDED");
+      assertPaidLike((await reload(a.id)).status);
+    });
+
+    it("refund.created that is still pending waits for refund.processed", async () => {
+      const o = await paidOrder();
+      const r = (await handlePaymentWebhook(
+        db,
+        ev({ kind: "REFUND_PROCESSED", event: "refund.created", status: "pending", gatewayTxnId: o.gatewayTxnId!, refundId: `${RUN}rfnd_pend_${o.id}` }),
+      )) as { pending?: boolean };
+      assert.equal(r.pending, true);
+      assertPaidLike((await reload(o.id)).status);
+    });
+
     it("refund failed raises an ops event", async () => {
       await handlePaymentWebhook(db, ev({ kind: "REFUND_FAILED", refundId: RUN + "rfnd_fail", orderPublicId: "LM-X" }));
       assert.equal((await outboxFor("OrderRefundFailed", "refundId", RUN + "rfnd_fail")).length, 1);
@@ -262,6 +325,61 @@ describe("payment webhooks + confirm-return", () => {
       const b = await settlementRow(`pout_${Date.now()}`);
       await handlePaymentWebhook(db, ev({ kind: "PAYOUT_PROCESSED", payoutId: b.gatewayBatchId! }));
       assert.equal((await db.query.settlements.findFirst({ where: eq(settlements.id, b.id) }))!.status, "PAYOUT_PROCESSED");
+    });
+  });
+
+  describe("money safety: bounced transfers and disputes", () => {
+    it("a failed Route transfer reopens exactly the bounced amount once, even if redelivered", async () => {
+      const trf = `${RUN}trf_bounce_${Date.now()}`;
+      let date = "";
+      for (let i = 0; i < 50 && !date; i++) {
+        const d = `2017-${String(Math.floor(Math.random() * 12) + 1).padStart(2, "0")}-${String(Math.floor(Math.random() * 27) + 1).padStart(2, "0")}`;
+        const taken = await db.query.settlements.findFirst({
+          where: and(eq(settlements.cookId, cookId), eq(settlements.businessDate, d)),
+        });
+        if (!taken) date = d;
+      }
+      const [s] = await db
+        .insert(settlements)
+        .values({ cookId, businessDate: date, grossPaise: 10000, feesPaise: 0, clawbackPaise: 0, netPaise: 10000, paidPaise: 10000, orderCount: 1, gatewayBatchId: trf, status: "COMPLETED" })
+        .returning();
+      const e = ev({ kind: "TRANSFER_FAILED", transferId: trf, amountPaise: 10000 });
+      await handlePaymentWebhook(db, e);
+      await handlePaymentWebhook(db, e);
+      const row = (await db.query.settlements.findFirst({ where: eq(settlements.id, s.id) }))!;
+      assert.equal(row.status, "TRANSFER_FAILED");
+      assert.equal(row.paidPaise, 0);
+      const ledger = await db.select().from(cookLedger).where(eq(cookLedger.settlementId, s.id));
+      assert.equal(ledger.length, 1);
+
+      // A linked-account payout failure does not reopen: the money already left the platform.
+      const p = `${RUN}pout_keep_${Date.now()}`;
+      await db.update(settlements).set({ paidPaise: 10000, gatewayBatchId: p }).where(eq(settlements.id, s.id));
+      await handlePaymentWebhook(db, ev({ kind: "PAYOUT_FAILED", payoutId: p, amountPaise: 10000 }));
+      assert.equal((await db.query.settlements.findFirst({ where: eq(settlements.id, s.id) }))!.paidPaise, 10000);
+    });
+
+    it("a dispute holds unsettled lines of that payment and releases only its own holds when won", async () => {
+      const a = await paidOrder();
+      const b = await paidOrder();
+      await db.update(orders).set({ status: "DELIVERED" }).where(eq(orders.id, a.id));
+      await db.update(orders).set({ status: "DELIVERED", settlementHold: true }).where(eq(orders.id, b.id));
+      const shared = `${RUN}plink_disp_${a.id}`;
+      await db.update(orders).set({ gatewayTxnId: shared }).where(sql`${orders.id} in (${a.id}, ${b.id})`);
+      const disputeId = `${RUN}disp_${a.id}`;
+
+      const opened = (await handlePaymentWebhook(
+        db,
+        ev({ kind: "DISPUTE", event: "payment.dispute.created", status: "created", disputeId, gatewayTxnId: shared, amountPaise: 9000 }),
+      )) as { held: number };
+      assert.equal(opened.held, 1);
+      assert.equal((await reload(a.id)).settlementHold, true);
+      assert.equal((await outboxFor("PaymentOpsAlert", "disputeId", disputeId)).length, 1);
+
+      await handlePaymentWebhook(db, ev({ kind: "DISPUTE", event: "payment.dispute.won", status: "won", disputeId, gatewayTxnId: shared }));
+      assert.equal((await reload(a.id)).settlementHold, false);
+      // b was already held (e.g. a ticket) — the dispute must not release it.
+      assert.equal((await reload(b.id)).settlementHold, true);
     });
   });
 

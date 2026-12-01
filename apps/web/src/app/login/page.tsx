@@ -63,12 +63,22 @@ function LoginForm() {
     }
   }, [logout, switchAccount, user]);
 
+  const [localDemo, setLocalDemo] = useState(false);
   const [mobile, setMobile] = useState("");
   const [code, setCode] = useState("");
   const [hint, setHint] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [fieldErr, setFieldErr] = useState<{ mobile?: string; otp?: string }>({});
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const host = window.location.hostname;
+    const local = host === "localhost" || host === "127.0.0.1";
+    setLocalDemo(local);
+    if (!local) return;
+    setCode((c) => c || "123456");
+    setHint(t("login.devHint"));
+  }, [t]);
 
   function validateFields() {
     const mobileKey = validateMobile(mobile);
@@ -154,6 +164,10 @@ function LoginForm() {
           {t("login.mobile")}
         </label>
         <input
+          type="tel"
+          inputMode="tel"
+          autoComplete="tel"
+          maxLength={20}
           value={mobile}
           onChange={(e) => setMobile(e.target.value)}
           placeholder="+91…"
@@ -169,8 +183,13 @@ function LoginForm() {
           {t("login.otp")}
         </label>
         <input
+          type="text"
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          maxLength={8}
+          pattern="\d{4,8}"
           value={code}
-          onChange={(e) => setCode(e.target.value)}
+          onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 8))}
           placeholder="6-digit code"
           style={{ width: "100%" }}
           disabled={busy}
@@ -179,18 +198,19 @@ function LoginForm() {
         {fieldErr.otp ? <p className="err" style={{ marginTop: 4 }}>{fieldErr.otp}</p> : null}
       </div>
 
+      {localDemo ? (
+        <p className="muted" style={{ marginTop: "0.85rem" }}>
+          {role === "COOK"
+            ? "Local cook: +919876543210 · OTP 123456"
+            : role === "ADMIN"
+              ? "Local admin: +919900000001 · OTP 123456"
+              : "Local customer: +919840111111 · OTP 123456"}
+        </p>
+      ) : null}
       {hint ? <p className="ok" style={{ marginTop: "0.75rem" }}>{hint}</p> : null}
       {err ? <p className="err" style={{ marginTop: "0.75rem" }}>{err}</p> : null}
 
       <div className="actions">
-        <button
-          className="btn"
-          type="button"
-          disabled={busy || !mobile.trim() || !code.trim()}
-          onClick={confirm}
-        >
-          {busy ? t("login.checking") : t("login.signIn")}
-        </button>
         <button
           className="btn secondary"
           type="button"
@@ -198,6 +218,14 @@ function LoginForm() {
           onClick={sendOtp}
         >
           {t("login.sendOtp")}
+        </button>
+        <button
+          className="btn"
+          type="button"
+          disabled={busy || !mobile.trim() || !code.trim()}
+          onClick={confirm}
+        >
+          {busy ? t("login.checking") : t("login.signIn")}
         </button>
       </div>
 

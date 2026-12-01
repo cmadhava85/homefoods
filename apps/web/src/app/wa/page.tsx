@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { useLocale } from "@/components/LocaleProvider";
+import { BRAND_NAME } from "@/lib/brand";
 
 /** Always same-origin proxy so mock /wa never hits staging (HMAC required there). */
 const WA_API_BASE = "/lm-api";
@@ -251,7 +252,7 @@ export default function WhatsAppSimPage() {
       <div className="wa-frame">
         <div className="wa-top" style={{ display: "flex", justifyContent: "space-between", gap: "0.5rem", alignItems: "center" }}>
           <div>
-            LocalMeals
+            {BRAND_NAME}
             <small>{personaLabel}</small>
           </div>
           <input

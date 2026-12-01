@@ -1,7 +1,26 @@
 import { z } from "zod";
-import { MAX_COOK_COMMISSION_BPS, MAX_PLATFORM_FEE_PAISE } from "@localmeals/domain";
+import {
+  FEATURE_FLAG_DEFS,
+  MAX_COOK_COMMISSION_BPS,
+  MAX_PLATFORM_FEE_PAISE,
+} from "@localmeals/domain";
 import { defineOperations } from "../openapi/registry.js";
-import { Count, Id, IdParam, IsoDate, MealType, OrderStatus, Paise, PinCode, Spice, Text, Uuid } from "../openapi/shared.js";
+import {
+  Count,
+  Id,
+  IdParam,
+  IsoDate,
+  MealType,
+  Mobile,
+  OrderStatus,
+  Paise,
+  PinCode,
+  Slug,
+  Spice,
+  Text,
+  Url,
+  Uuid,
+} from "../openapi/shared.js";
 import {
   AdCampaign,
   AdStatus,
@@ -25,10 +44,10 @@ import {
 // ---- Requests ----
 
 export const AdminOrdersQuery = z.object({
-  mobile: z.string().max(20).optional().describe("Customer or payer mobile"),
-  cookSlug: z.string().max(50).optional().describe("Kitchen slug"),
-  serviceDate: z.string().max(20).optional().describe("YYYY-MM-DD"),
-  status: z.string().max(40).optional().describe("Order status"),
+  mobile: Mobile.optional().describe("Customer or payer mobile"),
+  cookSlug: Slug.optional().describe("Kitchen slug"),
+  serviceDate: IsoDate.optional().describe("YYYY-MM-DD"),
+  status: OrderStatus.optional().describe("Order status"),
   limit: z.coerce.number().int().min(1).max(100).optional().describe("Max rows (default 40)"),
 });
 export const AdminAttentionQuery = z.object({
@@ -43,6 +62,14 @@ export const AdminOrderKeyParams = z.object({
 });
 export const AdminIdParams = z.object({ id: IdParam });
 export const AdminCookIdParams = z.object({ id: Uuid.describe("Cook id") });
+export const AdminApproveCookBody = z
+  .object({
+    fssaiChecked: z
+      .boolean()
+      .optional()
+      .describe("Admin confirms the FSSAI registration was checked (required unless already recorded)"),
+  })
+  .describe("Approval confirmation");
 export const AdminTicketPatchBody = z
   .object({ category: TicketCategory.optional(), status: TicketStatus.optional() })
   .describe("Fields to change (at least one)");
@@ -57,7 +84,7 @@ export const AdminPayoutDetailsBody = z
   })
   .describe("Cook payout / pickup details");
 export const AdminSettlementsQuery = z.object({
-  filter: z.string().max(10).optional().describe("open (default) | all"),
+  filter: z.enum(["open", "all"]).optional().describe("open (default) | all"),
 });
 export const AdminManualPayBody = z
   .object({
@@ -92,8 +119,14 @@ export const AdminTurnoverQuery = z.object({
   to: IsoDate.optional().describe("custom period end"),
   cookId: Uuid.optional(),
 });
+const FeatureFlagKeyEnum = z.enum(
+  FEATURE_FLAG_DEFS.map((d) => d.key) as [
+    (typeof FEATURE_FLAG_DEFS)[number]["key"],
+    ...(typeof FEATURE_FLAG_DEFS)[number]["key"][],
+  ],
+);
 export const AdminFeatureKeyParams = z.object({
-  key: z.string().min(1).max(64).regex(/^[a-z0-9_]+$/).describe("Feature flag key"),
+  key: FeatureFlagKeyEnum.describe("Feature flag key"),
 });
 export const AdminFeatureBody = z.object({ enabled: z.boolean() }).describe("Toggle a feature flag");
 export const AdminPricingBody = z
@@ -106,6 +139,9 @@ export const AdminPricingBody = z
       .max(MAX_COOK_COMMISSION_BPS)
       .optional()
       .describe("Default cook commission on food (basis points)"),
+  })
+  .refine((b) => b.platformFeePaise !== undefined || b.cookCommissionBps !== undefined, {
+    message: "platformFeePaise or cookCommissionBps required",
   })
   .describe("Platform pricing (at least one field)");
 export const AdminCookCommissionBody = z
@@ -130,14 +166,21 @@ export const AdminAdUpsertBody = z
     status: AdStatus,
     pinCode: PinCode,
     cookId: Uuid.nullable().optional(),
-    title: z.string().min(2).max(120),
+    title: z.string().trim().min(2).max(120),
     body: z.string().max(500).nullable().optional(),
-    ctaUrl: z.string().max(500).nullable().optional(),
-    imageUrl: z.string().max(500).nullable().optional(),
+    ctaUrl: Url.nullable().optional(),
+    imageUrl: Url.nullable().optional(),
     priority: z.number().int().min(0).max(100).optional(),
     startsAt: z.string().max(40).datetime().nullable().optional(),
     endsAt: z.string().max(40).datetime().nullable().optional(),
   })
+  .refine(
+    (campaign) =>
+      campaign.startsAt == null ||
+      campaign.endsAt == null ||
+      new Date(campaign.endsAt).getTime() > new Date(campaign.startsAt).getTime(),
+    { message: "endsAt must be after startsAt" },
+  )
   .describe("Create or update an ad campaign");
 export const AdminAdStatusBody = z.object({ status: AdStatus }).describe("New campaign status");
 
@@ -421,7 +464,13 @@ export const adminOperations = defineOperations([
     summary: "List support tickets (newest first)",
     tags: Tags,
     access: "admin",
-    response: z.array(SupportTicketRow).max(100_000),
+    response: z
+      .array(
+        SupportTicketRow.extend({
+          orderStatus: OrderStatus.nullable().describe("Linked order status (fault choice only when DELIVERED)"),
+        }),
+      )
+      .max(100_000),
   },
   {
     method: "get",
@@ -590,11 +639,11 @@ export const adminOperations = defineOperations([
     method: "post",
     path: "/admin/cooks/:id/approve",
     operationId: "adminApproveCook",
-    summary: "Approve a kitchen LIVE (requires FSSAI + payout details); WhatsApps the cook",
+    summary: "Approve a kitchen LIVE (requires FSSAI + payout details and a recorded FSSAI check); WhatsApps the cook",
     tags: Tags,
     access: "admin",
     params: AdminCookIdParams,
-    body: z.object({}).describe("No body fields"),
+    body: AdminApproveCookBody,
     response: CookProfileRow,
   },
   {
@@ -662,7 +711,7 @@ export const adminOperations = defineOperations([
     method: "get",
     path: "/admin/ads",
     operationId: "adminListAdCampaigns",
-    summary: "Ad campaigns (optionally for one PIN code)",
+    summary: "Ad campaigns (optionally for one area code)",
     tags: Tags,
     access: "admin",
     query: AdminAdsQuery,

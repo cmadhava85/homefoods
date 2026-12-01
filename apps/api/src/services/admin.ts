@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import {
   adminActionLog,
   cookLedger,
@@ -12,30 +12,35 @@ import {
 import { enqueueOutbox } from "./outboxEnqueue.js";
 import {
   assertTransition,
+  cookPayoutAfterRefund,
+  DomainError,
+  isFeatureEnabled,
   isLikelyUpiVpa,
-  lineFoodNetPaise,
-  lineTotalPaise,
+  refundAmountPaise,
+  refundLiabilityChoosable,
   type OrderState,
+  type RefundLiability,
 } from "@localmeals/domain";
 import { getPaymentProvider, getWhatsAppProvider, isMockPayments } from "@localmeals/adapters";
 import { pauseCook } from "./cookOps.js";
 import { currentRequestActor } from "../http/requestActor.js";
-
-const OPEN_SETTLEMENT_STATUSES = [
-  "AWAITING_MANUAL_PAY",
-  "MISSING_PAYOUT_ACCOUNT",
-  "TRANSFER_FAILED",
-  "PENDING_TRANSFER",
-  "TRANSFER_INITIATED",
-] as const;
+import { getFeatureFlags } from "./featureFlags.js";
 
 export async function listTickets(db: Db) {
   const rows = await db.query.supportTickets.findMany({
     orderBy: (t, { desc }) => [desc(t.createdAt)],
   });
+  const orderIds = [...new Set(rows.map((r) => r.orderId).filter((id): id is number => id != null))];
+  const statusRows = orderIds.length
+    ? await db.select({ id: orders.id, status: orders.status }).from(orders).where(inArray(orders.id, orderIds))
+    : [];
+  const statusById = new Map(statusRows.map((o) => [o.id, o.status]));
   const now = Date.now();
   // OPEN tickets past SLA first, then newest.
-  return [...rows].sort((a, b) => {
+  return rows.map((r) => ({
+    ...r,
+    orderStatus: r.orderId != null ? (statusById.get(r.orderId) ?? null) : null,
+  })).sort((a, b) => {
     const aBreached =
       a.status === "OPEN" && a.slaDueAt != null && a.slaDueAt.getTime() < now ? 1 : 0;
     const bBreached =
@@ -152,6 +157,7 @@ export async function refundOrderByPublicId(
     mode: "FULL" | "FOOD_ONLY";
     reason: string;
     ticketId?: number;
+    liability?: RefundLiability;
   },
 ) {
   const order = await db.query.orders.findFirst({
@@ -184,8 +190,17 @@ export async function refundOrder(
     rebalanceCheckout?: boolean;
     /** CREDIT = instant LocalMeals credit (no gateway call/fee). Credit-paid parts always return as credit. */
     refundTo?: "SOURCE" | "CREDIT";
+    /**
+     * Only for refunds of DELIVERED lines (rejected otherwise):
+     * COOK (default): the cook loses the refunded part of their payout (clawed back if already settled).
+     * PLATFORM: goodwill / platform or rider fault — the cook keeps what they earned for the delivered food.
+     */
+    liability?: RefundLiability;
+    /** Customer chose to cancel: the gateway convenience fee is non-refundable. */
+    customerInitiated?: boolean;
   },
 ) {
+  const liability: RefundLiability = input.liability ?? "COOK";
   const pay = getPaymentProvider();
   const receipt = `lm_${input.orderId}_${input.mode}`;
 
@@ -200,6 +215,14 @@ export async function refundOrder(
       return { kind: "already" as const, order };
     }
     assertTransition(order.status as OrderState, "REFUNDED");
+    const fromStatus = order.status;
+    if (liability === "PLATFORM" && !refundLiabilityChoosable(fromStatus)) {
+      throw new DomainError(
+        "Platform fault can only be chosen when refunding a delivered order",
+        409,
+        "refund_liability_not_delivered",
+      );
+    }
 
     const existingRefund = await tx.query.payments.findFirst({
       where: (t, { eq: e, and: a }) =>
@@ -214,10 +237,11 @@ export async function refundOrder(
       }))!;
     }
 
-    const amountPaise =
-      input.mode === "FULL"
-        ? lineTotalPaise(order)
-        : lineFoodNetPaise(order);
+    const amountPaise = refundAmountPaise(order, {
+      mode: input.mode,
+      customerInitiated: input.customerInitiated,
+    });
+    const cookPayoutPaise = cookPayoutAfterRefund(order, { fromStatus, mode: input.mode, liability });
     const toCredit =
       input.refundTo === "CREDIT"
         ? amountPaise
@@ -234,10 +258,10 @@ export async function refundOrder(
             status: "PENDING",
             amountPaise,
             createdAt: new Date(),
-            rawPayload: { mode: input.mode, reason: input.reason, retry: true },
+            rawPayload: { mode: input.mode, reason: input.reason, retry: true, toCreditPaise: toCredit },
           })
           .where(eq(payments.id, existingRefund.id));
-        return { kind: "claimed" as const, order, amountPaise, toCredit };
+        return { kind: "claimed" as const, order, amountPaise, toCredit, cookPayoutPaise };
       }
       // REFUNDED (finalize pending) or a fresh in-flight claim — don't call the gateway again.
       return { kind: "already" as const, order };
@@ -249,16 +273,16 @@ export async function refundOrder(
       amountPaise,
       status: "PENDING",
       gatewayTxnId: `pending_refund_${order.id}_${input.mode}`,
-      rawPayload: { mode: input.mode, reason: input.reason, toCreditPaise: toCredit },
+      rawPayload: { mode: input.mode, reason: input.reason, toCreditPaise: toCredit, liability },
       idempotencyKey: receipt,
     });
 
-    return { kind: "claimed" as const, order, amountPaise, toCredit };
+    return { kind: "claimed" as const, order, amountPaise, toCredit, cookPayoutPaise };
   });
 
   if (claimed.kind === "already") return claimed.order;
 
-  const { order, amountPaise, toCredit } = claimed;
+  const { order, amountPaise, toCredit, cookPayoutPaise } = claimed;
   const gatewayPaise = amountPaise - toCredit;
   const charge = await resolveChargePayment(db, order);
   const chargePayload = (charge?.rawPayload ?? {}) as { razorpayPaymentId?: string };
@@ -319,7 +343,10 @@ export async function refundOrder(
       .update(orders)
       .set({
         status: "REFUNDED",
-        settlementHold: true,
+        // A line that still owes the cook stays settleable (unless already held for review).
+        settlementHold: cookPayoutPaise > 0 ? order.settlementHold : true,
+        refundLiability: liability,
+        cookPayoutPaise,
         updatedAt: new Date(),
       })
       .where(and(eq(orders.id, order.id), sql`${orders.status} <> 'REFUNDED'`))
@@ -338,6 +365,8 @@ export async function refundOrder(
           gatewayStatus,
           toCreditPaise: toCredit,
           gatewayPaise,
+          liability,
+          cookPayoutPaise,
         },
       })
       .where(and(eq(payments.orderId, order.id), eq(payments.idempotencyKey, receipt)));
@@ -381,6 +410,9 @@ export async function refundOrder(
 
   await logAdmin(db, `REFUND_${input.mode}`, "order", String(order.id), input.reason, {
     ticketId: input.ticketId,
+    liability,
+    amountPaise,
+    cookPayoutPaise,
   });
 
   const { recordOrderActivity } = await import("./orderActivity.js");
@@ -399,6 +431,8 @@ export async function refundOrder(
       ticketId: input.ticketId ?? null,
       fromStatus: order.status,
       gatewayStatus,
+      liability,
+      cookPayoutPaise,
     },
   });
 
@@ -423,10 +457,17 @@ export async function listCooks(db: Db) {
   return listCooksForAdmin(db);
 }
 
-export async function adminApproveCook(db: Db, cookId: string) {
+export async function adminApproveCook(
+  db: Db,
+  cookId: string,
+  opts: { fssaiChecked?: boolean } = {},
+) {
   const { adminApproveCookLive } = await import("./cookApply.js");
-  const updated = await adminApproveCookLive(db, cookId);
-  await logAdmin(db, "APPROVE_COOK_LIVE", "cook", cookId);
+  const updated = await adminApproveCookLive(db, cookId, opts);
+  await logAdmin(db, "APPROVE_COOK_LIVE", "cook", cookId, undefined, {
+    fssaiChecked: opts.fssaiChecked === true,
+    fssaiVerifiedAt: updated.fssaiVerifiedAt?.toISOString() ?? null,
+  });
   return updated;
 }
 
@@ -459,7 +500,7 @@ export async function adminSetCookPayoutDetails(
   if (input.payoutUpiId !== undefined) {
     const trimmed = input.payoutUpiId?.trim() || null;
     if (trimmed && !isLikelyUpiVpa(trimmed)) {
-      throw new Error("UPI ID looks invalid — use name@handle (e.g. cook@oksbi)");
+      throw DomainError.badRequest("UPI ID looks invalid — use name@handle (e.g. cook@oksbi)");
     }
     patch.payoutUpiId = trimmed;
   }
@@ -469,7 +510,7 @@ export async function adminSetCookPayoutDetails(
   if (input.payoutBeneficiaryRef !== undefined) {
     const trimmed = input.payoutBeneficiaryRef?.trim() || null;
     if (trimmed && !trimmed.startsWith("acc_") && !trimmed.startsWith("rzp_acc_")) {
-      throw new Error("Payout account must be a Razorpay linked account id (acc_…)");
+      throw DomainError.badRequest("Payout account must be a Razorpay linked account id (acc_…)");
     }
     patch.payoutBeneficiaryRef = trimmed;
   }
@@ -480,6 +521,14 @@ export async function adminSetCookPayoutDetails(
     patch.pickupEnabled = Boolean(input.pickupEnabled);
   }
   if (input.deliveryType !== undefined) {
+    if (input.deliveryType === "PARTNER") {
+      const flags = await getFeatureFlags(db);
+      if (!isFeatureEnabled(flags, "partner_delivery_enabled")) {
+        throw DomainError.badRequest(
+          "Partner delivery is off — cooks self-deliver. Enable partner_delivery_enabled in Admin → Features first.",
+        );
+      }
+    }
     patch.deliveryType = input.deliveryType;
   }
 
@@ -515,15 +564,7 @@ export async function listSettlementsForAdmin(
 
   const filtered =
     filter === "open"
-      ? rows
-          .filter(
-            (s) =>
-              !s.manualPaidAt &&
-              s.status !== "MANUAL_PAID" &&
-              (OPEN_SETTLEMENT_STATUSES as readonly string[]).includes(s.status) &&
-              s.netPaise > s.paidPaise,
-          )
-          .slice(0, limit)
+      ? rows.filter((s) => s.netPaise > s.paidPaise).slice(0, limit)
       : rows.slice(0, limit);
 
   const cookIds = [...new Set(filtered.map((s) => s.cookId))];
@@ -552,11 +593,8 @@ export async function listSettlementsForAdmin(
   return filtered.map((s) => {
     const cook = byCook.get(s.cookId);
     const duePaise = Math.max(0, s.netPaise - s.paidPaise);
-    const needsManualPay =
-      !s.manualPaidAt &&
-      s.status !== "MANUAL_PAID" &&
-      (OPEN_SETTLEMENT_STATUSES as readonly string[]).includes(s.status) &&
-      duePaise > 0;
+    // paidPaise counts Route + manual money, so anything still due (incl. bounced transfers) needs paying.
+    const needsManualPay = duePaise > 0;
     const biz = new Date(`${s.businessDate}T00:00:00`);
     const ageDays = Math.max(
       0,
@@ -599,7 +637,7 @@ export async function adminMarkSettlementManualPaid(
   input: { utr: string; note?: string },
 ) {
   const utr = input.utr.trim();
-  if (utr.length < 4) throw new Error("Enter UTR / UPI reference (min 4 characters)");
+  if (utr.length < 4) throw DomainError.badRequest("Enter UTR / UPI reference (min 4 characters)");
   const note = input.note?.trim() || null;
 
   // Row lock: a double click, two admin tabs, or an EOD catch-up landing mid-request must not
@@ -610,14 +648,13 @@ export async function adminMarkSettlementManualPaid(
       where: (t, { eq: e }) => e(t.id, settlementId),
     });
     if (!settlement) throw new Error("Settlement not found");
-    if (settlement.manualPaidAt || settlement.status === "MANUAL_PAID") {
+    const paidNowPaise = Math.max(0, settlement.netPaise - settlement.paidPaise);
+    if (paidNowPaise <= 0 && settlement.status === "COMPLETED" && settlement.gatewayBatchId?.startsWith("trf_")) {
+      throw DomainError.conflict("Already settled via Razorpay Route — no manual mark needed");
+    }
+    if (paidNowPaise <= 0) {
       return { settlement, paidNowPaise: 0 };
     }
-    if (settlement.status === "COMPLETED" && settlement.gatewayBatchId?.startsWith("trf_")) {
-      throw new Error("Already settled via Razorpay Route — no manual mark needed");
-    }
-
-    const paidNowPaise = Math.max(0, settlement.netPaise - settlement.paidPaise);
     const [updated] = await tx
       .update(settlements)
       .set({
@@ -777,14 +814,14 @@ export async function createCookTicket(
 ) {
   const summary = input.summary.trim();
   if (summary.length < 10) {
-    throw new Error("Please describe the issue (at least a short sentence)");
+    throw DomainError.badRequest("Please describe the issue (at least a short sentence)");
   }
   if (summary.length > 2000) {
-    throw new Error("Issue is too long");
+    throw DomainError.badRequest("Issue is too long");
   }
   const category = input.category ?? "COOK_OPS";
   if (!TICKET_CATEGORIES.includes(category)) {
-    throw new Error("Invalid category");
+    throw DomainError.badRequest("Invalid category");
   }
 
   const ticket = await createTicketFromHelp(db, {
@@ -817,6 +854,14 @@ const CONCERN_OK_STATUSES = new Set([
   "REFUNDED",
 ]);
 
+/** Unpaid or uncertain payments: the customer may only report a payment problem. */
+const PAYMENT_CONCERN_STATUSES = new Set([
+  "AWAITING_PAYMENT",
+  "CONFIRMING_PAYMENT",
+  "FAILED",
+  "CANCELLED",
+]);
+
 /**
  * Customer web concern on a specific order → support ticket for Admin.
  */
@@ -832,13 +877,13 @@ export async function createOrderConcern(
 ) {
   const summary = input.summary.trim();
   if (summary.length < 10) {
-    throw new Error("Please describe the issue (at least a short sentence)");
+    throw DomainError.badRequest("Please describe the issue (at least a short sentence)");
   }
   if (summary.length > 2000) {
-    throw new Error("Concern is too long");
+    throw DomainError.badRequest("Concern is too long");
   }
   if (!TICKET_CATEGORIES.includes(input.category)) {
-    throw new Error("Invalid concern category");
+    throw DomainError.badRequest("Invalid concern category");
   }
 
   const order = await db.query.orders.findFirst({
@@ -848,8 +893,16 @@ export async function createOrderConcern(
   if (order.customerMobile !== input.customerMobile) {
     throw new Error("Not your order");
   }
-  if (!CONCERN_OK_STATUSES.has(order.status)) {
-    throw new Error("You can raise a concern after the order is paid");
+  const paymentOnly = PAYMENT_CONCERN_STATUSES.has(order.status);
+  if (paymentOnly && input.category !== "PAYMENT") {
+    throw new DomainError(
+      "For an unpaid order you can only report a payment problem",
+      400,
+      "payment_concern_only",
+    );
+  }
+  if (!paymentOnly && !CONCERN_OK_STATUSES.has(order.status)) {
+    throw DomainError.badRequest("You can raise a concern after the order is paid");
   }
 
   const open = await db.query.supportTickets.findFirst({
@@ -857,7 +910,7 @@ export async function createOrderConcern(
       a(e(t.orderId, order.id), e(t.status, "OPEN"), e(t.customerMobile, input.customerMobile)),
   });
   if (open) {
-    throw new Error(`You already have open ticket #${open.id} for this order`);
+    throw DomainError.conflict(`You already have open ticket #${open.id} for this order`);
   }
 
   const ticket = await createTicketFromHelp(db, {
@@ -876,8 +929,8 @@ export async function createOrderConcern(
     photoUrl: ticket.photoUrl,
   });
 
-  // Cook heads-up (ops still owns refund / hold)
-  if (order.cookId) {
+  // Cook heads-up (ops still owns refund / hold). Payment problems on unpaid orders are ops-only.
+  if (order.cookId && !paymentOnly) {
     const cook = await db.query.cookProfiles.findFirst({
       where: (t, { eq: e }) => e(t.id, order.cookId),
     });
@@ -927,7 +980,7 @@ export async function adminUpdateTicket(
   } = {};
   if (input.category) {
     if (!TICKET_CATEGORIES.includes(input.category)) {
-      throw new Error("Invalid category");
+      throw DomainError.badRequest("Invalid category");
     }
     patch.category = input.category;
   }

@@ -1,8 +1,8 @@
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { cookLedger, orders, settlements, type Db } from "@localmeals/db";
 import { LogEvent, createServiceLogger, newTraceId } from "@localmeals/observability";
 import { enqueueOutbox } from "./outboxEnqueue.js";
-import { commissionPaise, lineFoodNetPaise, serviceDateISO } from "@localmeals/domain";
+import { serviceDateISO, settlementLineAmounts } from "@localmeals/domain";
 import {
   getPaymentProvider,
   getWhatsAppProvider,
@@ -12,26 +12,15 @@ import {
 
 const log = createServiceLogger("localmeals-api");
 
-function foodNetPaise(o: {
-  foodPaise: number;
-  qty: number;
-  foodDiscountPaise?: number | null;
-}) {
-  return lineFoodNetPaise(o);
-}
-
-/** Platform commission on a line, from the rate snapshotted when the order was placed. */
-function lineCommissionPaise(o: {
-  foodPaise: number;
-  qty: number;
-  foodDiscountPaise?: number | null;
-  commissionBps?: number | null;
-}) {
-  return commissionPaise(foodNetPaise(o), o.commissionBps ?? 0);
-}
+/** DELIVERED lines, plus REFUNDED lines where the refund left the cook a payout (PLATFORM fault / delivery fee). */
+const settleableLine = or(
+  eq(orders.status, "DELIVERED"),
+  and(eq(orders.status, "REFUNDED"), sql`coalesce(${orders.cookPayoutPaise}, 0) > 0`),
+);
 
 /**
- * Settle unsettled DELIVERED orders with serviceDate ≤ businessDate.
+ * Settle unsettled DELIVERED orders (and refunded lines that still owe the cook) with serviceDate ≤ businessDate.
+ * Cook earns food net − commission, plus the delivery fee when they delivered it themselves.
  * Dinner/late deliveries after an earlier same-day run append onto the existing batch.
  */
 export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) {
@@ -43,12 +32,7 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
   );
   const delivered = await db.query.orders.findMany({
     where: (t, { eq: e, and: a, isNull: n, lte: l }) =>
-      a(
-        l(t.serviceDate, businessDate),
-        e(t.status, "DELIVERED"),
-        e(t.settlementHold, false),
-        n(t.settlementId),
-      ),
+      a(l(t.serviceDate, businessDate), settleableLine, e(t.settlementHold, false), n(t.settlementId)),
   });
 
   const byCookDate = new Map<string, typeof delivered>();
@@ -65,7 +49,7 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
 
   for (const [key, cookOrders] of byCookDate) {
     const [cookId, settleDate] = key.split("|");
-    if (cookOrders.reduce((n, o) => n + foodNetPaise(o), 0) <= 0) {
+    if (cookOrders.reduce((n, o) => n + settlementLineAmounts(o).netPaise, 0) <= 0) {
       skipped.push({ cookId, businessDate: settleDate, reason: "zero_net" });
       continue;
     }
@@ -110,7 +94,7 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
               cookOrders.map((o) => o.id),
             ),
             isNull(orders.settlementId),
-            eq(orders.status, "DELIVERED"),
+            settleableLine,
             eq(orders.settlementHold, false),
           ),
         )
@@ -119,9 +103,19 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
         if (row.orderCount === 0) await tx.delete(settlements).where(eq(settlements.id, row.id));
         return null;
       }
-      const claimedGross = claimedOrders.reduce((n, o) => n + foodNetPaise(o), 0);
-      const claimedFees = claimedOrders.reduce((n, o) => n + lineCommissionPaise(o), 0);
-      const claimedNet = claimedGross - claimedFees;
+      let claimedGross = 0;
+      let claimedFees = 0;
+      let claimedNet = 0;
+      for (const o of claimedOrders) {
+        const line = settlementLineAmounts(o);
+        claimedGross += line.grossPaise;
+        claimedFees += line.feesPaise;
+        claimedNet += line.netPaise;
+        await tx
+          .update(orders)
+          .set({ settledPayoutPaise: line.netPaise })
+          .where(eq(orders.id, o.id));
+      }
       const [updated] = await tx
         .update(settlements)
         .set({
@@ -240,6 +234,9 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
     // On append keep the first transfer's id (later transfers carry notes.settlementId for webhooks).
     // A catch-up onto a manually paid day reopens it; paidPaise keeps what was already paid so
     // Admin only sees (and pays) the difference.
+    // Route money already sent (or in flight) counts as paid, so Admin never re-pays it by hand.
+    const routePaidPaise =
+      transferPaise > 0 && (status === "COMPLETED" || status === "TRANSFER_INITIATED") ? transferPaise : 0;
     const settledInFull = sql`(${settlements.paidPaise} > 0 and ${settlements.paidPaise} >= greatest(0, ${settlements.netPaise} - ${clawbackPaise}))`;
     const [batch] = await db
       .update(settlements)
@@ -250,6 +247,7 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
             ? sql`case when ${settledInFull} then 'MANUAL_PAID' else 'AWAITING_MANUAL_PAY' end`
             : status,
         clawbackPaise: sql`${settlements.clawbackPaise} + ${clawbackPaise}`,
+        paidPaise: sql`${settlements.paidPaise} + ${routePaidPaise}`,
         netPaise: sql`greatest(0, ${settlements.netPaise} - ${clawbackPaise})`,
         ...(status === "AWAITING_MANUAL_PAY"
           ? {

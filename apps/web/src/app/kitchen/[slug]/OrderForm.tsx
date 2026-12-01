@@ -8,6 +8,7 @@ import { useLocale } from "@/components/LocaleProvider";
 import { authFetch, loginPath } from "@/lib/auth";
 import { needsCheckoutAddress, type FulfillmentMode } from "@/lib/fulfillment";
 import { isExternalPaymentUrl, payPageHref } from "@/lib/payments";
+import { ORDER_QTY_MAX, ORDER_QTY_MIN } from "@localmeals/domain";
 import { localizedDishName } from "@localmeals/i18n";
 
 export type CartAddPayload = {
@@ -128,7 +129,7 @@ export function OrderForm({
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "Failed");
+      if (!res.ok) throw new Error(data.error ?? t("error.generic"));
 
       if (!orderingOpen || data.status === "PENDING_APPROVAL") {
         router.push(`/order/confirmed/${data.publicId}`);
@@ -140,7 +141,7 @@ export function OrderForm({
       }
       router.push(payPageHref(data.publicId, data.gatewayTxnId));
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed");
+      setError(e instanceof Error ? e.message : t("error.generic"));
     } finally {
       setLoading(false);
     }
@@ -223,7 +224,7 @@ export function OrderForm({
                 className="qty-stepper-btn"
                 aria-label="−"
                 disabled={qty <= 1}
-                onClick={() => setQty((q) => Math.max(1, q - 1))}
+                onClick={() => setQty((q) => Math.max(ORDER_QTY_MIN, q - 1))}
               >
                 −
               </button>
@@ -234,7 +235,7 @@ export function OrderForm({
                 type="button"
                 className="qty-stepper-btn"
                 aria-label="+"
-                onClick={() => setQty((q) => Math.min(20, q + 1))}
+                onClick={() => setQty((q) => Math.min(ORDER_QTY_MAX, q + 1))}
               >
                 +
               </button>

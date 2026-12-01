@@ -23,7 +23,7 @@ export function DeleteAccountPanel() {
         body: JSON.stringify({ confirm: "DELETE" }),
       });
       const json = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(json.error ?? res.statusText);
+      if (!res.ok) throw new Error(json.error ?? t("error.generic"));
       clearSession();
       setUser(null);
       window.alert(t("account.deleteDone"));

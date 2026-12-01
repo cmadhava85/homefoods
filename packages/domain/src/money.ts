@@ -80,6 +80,97 @@ export function lineGatewayPaise(o: OrderLineAmounts): number {
   return Math.max(0, lineTotalPaise(o) - (o.creditAppliedPaise ?? 0));
 }
 
+/** Who bears a refund: COOK (payout lost / clawed back) or PLATFORM (cook keeps earned payout). */
+export type RefundLiability = "COOK" | "PLATFORM";
+export type RefundMode = "FULL" | "FOOD_ONLY";
+
+export type CookPayoutLine = Pick<
+  OrderLineAmounts,
+  "foodPaise" | "qty" | "foodDiscountPaise" | "deliveryPaise"
+> & {
+  commissionBps?: number | null;
+  fulfillmentMode?: string | null;
+  logisticsMode?: string | null;
+};
+
+/** The cook delivered it themselves → the customer's delivery fee is the cook's (no commission). */
+export function cookDeliveryPayoutPaise(
+  o: Pick<CookPayoutLine, "deliveryPaise" | "fulfillmentMode" | "logisticsMode">,
+): number {
+  const fulfillment = o.fulfillmentMode ?? "DELIVERY";
+  if (fulfillment !== "DELIVERY" || o.logisticsMode === "PARTNER") return 0;
+  return Math.max(0, o.deliveryPaise);
+}
+
+/** Cook earnings for a delivered line: food net − commission + self-delivery fee. */
+export function cookLinePayout(o: CookPayoutLine) {
+  const foodNetPaise = lineFoodNetPaise(o);
+  const commission = commissionPaise(foodNetPaise, o.commissionBps ?? 0);
+  const deliveryPayoutPaise = cookDeliveryPayoutPaise(o);
+  return {
+    foodNetPaise,
+    commissionPaise: commission,
+    deliveryPayoutPaise,
+    grossPaise: foodNetPaise + deliveryPayoutPaise,
+    netPaise: foodNetPaise - commission + deliveryPayoutPaise,
+  };
+}
+
+/** The fault choice (COOK vs PLATFORM) applies only to refunds of DELIVERED lines. */
+export function refundLiabilityChoosable(fromStatus: string): boolean {
+  return fromStatus === "DELIVERED";
+}
+
+/**
+ * What the cook still earns after a refund (net of commission).
+ * - Not delivered → 0 (the fault choice only exists for delivered lines; PLATFORM is treated as COOK).
+ * - DELIVERED, PLATFORM fault → food − commission + self-delivery fee (platform absorbs the refund).
+ * - DELIVERED, COOK fault: FULL → 0; FOOD_ONLY → the self-delivery fee only.
+ */
+export function cookPayoutAfterRefund(
+  o: CookPayoutLine,
+  input: { fromStatus: string; mode: RefundMode; liability: RefundLiability },
+): number {
+  if (!refundLiabilityChoosable(input.fromStatus)) return 0;
+  const p = cookLinePayout(o);
+  if (input.liability === "PLATFORM") return p.foodNetPaise - p.commissionPaise + p.deliveryPayoutPaise;
+  return input.mode === "FOOD_ONLY" ? p.deliveryPayoutPaise : 0;
+}
+
+/**
+ * Amounts a line adds to an EOD settlement. DELIVERED → full payout; REFUNDED → only what the
+ * refund left the cook (`cookPayoutPaise`), with commission only when the food was kept (PLATFORM).
+ */
+export function settlementLineAmounts(
+  o: CookPayoutLine & {
+    status: string;
+    refundLiability?: string | null;
+    cookPayoutPaise?: number | null;
+  },
+): { grossPaise: number; feesPaise: number; netPaise: number } {
+  if (o.status === "DELIVERED") {
+    const p = cookLinePayout(o);
+    return { grossPaise: p.grossPaise, feesPaise: p.commissionPaise, netPaise: p.netPaise };
+  }
+  const kept = Math.max(0, o.cookPayoutPaise ?? 0);
+  if (o.status !== "REFUNDED" || kept <= 0) return { grossPaise: 0, feesPaise: 0, netPaise: 0 };
+  const fees = o.refundLiability === "PLATFORM" ? cookLinePayout(o).commissionPaise : 0;
+  return { grossPaise: kept + fees, feesPaise: fees, netPaise: kept };
+}
+
+/**
+ * Customer refund for a line. A customer-initiated cancel keeps the gateway convenience fee
+ * (Razorpay does not return its fee); cook / platform-fault refunds return it.
+ */
+export function refundAmountPaise(
+  o: OrderLineAmounts,
+  input: { mode: RefundMode; customerInitiated?: boolean },
+): number {
+  if (input.mode === "FOOD_ONLY") return lineFoodNetPaise(o);
+  const keepFee = input.customerInitiated ? (o.convenienceFeePaise ?? 0) : 0;
+  return Math.max(0, lineTotalPaise(o) - keepFee);
+}
+
 export type PaymentMethod = "LINK" | "UPI_QR" | "CREDIT";
 
 /**

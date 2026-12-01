@@ -1,10 +1,18 @@
 "use client";
 
+import { apiFetch } from "@/lib/http";
 import Link from "next/link";
 import { useState } from "react";
-import { isLikelyUpiVpa } from "@localmeals/domain";
+import {
+  isLikelyUpiVpa,
+  isValidFssaiNumber,
+  isValidIndianMobile,
+  isValidPinCode,
+  KITCHEN_NAME_MAX,
+  KITCHEN_NAME_MIN,
+} from "@localmeals/domain";
 import { useLocale } from "@/components/LocaleProvider";
-import { API_BASE } from "@/lib/api";
+import { BRAND_NAME } from "@/lib/brand";
 import { localeHeaders } from "@/lib/locale";
 
 type ApplyResult = {
@@ -51,12 +59,11 @@ export default function CookOnboardPage() {
 
   function validateLocal(): boolean {
     const next: typeof fieldErr = {};
-    const digits = mobile.replace(/\D/g, "");
-    if (digits.length < 10) next.mobile = t("login.mobileInvalid");
-    if (kitchenName.trim().length < 3) next.kitchen = t("onboard.kitchenShort");
-    if (!/^\d{6}$/.test(pinCode.trim())) next.pin = t("account.pinInvalid");
+    if (!isValidIndianMobile(mobile)) next.mobile = t("login.mobileInvalid");
+    if (kitchenName.trim().length < KITCHEN_NAME_MIN) next.kitchen = t("onboard.kitchenShort");
+    if (!isValidPinCode(pinCode.trim())) next.pin = t("account.pinInvalid");
     const fssai = fssaiNumber.replace(/\s+/g, "").trim();
-    if (fssai && !/^\d{14}$/.test(fssai)) next.fssai = t("onboard.fssaiInvalid");
+    if (fssai && !isValidFssaiNumber(fssai)) next.fssai = t("onboard.fssaiInvalid");
     const upi = payoutUpiId.trim();
     const bank = payoutAccountNote.trim();
     if (!upi && !bank) next.payout = t("onboard.payoutRequired");
@@ -78,14 +85,14 @@ export default function CookOnboardPage() {
     setBusy(true);
     setErr(null);
     try {
-      const res = await fetch(`${API_BASE}/cooks/apply`, {
+      const res = await apiFetch(`/cooks/apply`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json", ...localeHeaders() },
         body: JSON.stringify({
           mobile,
           kitchenName,
-          pinCode,
+          pinCode: pinCode.trim(),
           fssaiNumber: fssaiNumber.trim() || null,
           payoutUpiId: payoutUpiId.trim() || null,
           payoutAccountNote: payoutAccountNote.trim() || null,
@@ -107,7 +114,7 @@ export default function CookOnboardPage() {
     return (
       <main className="onboard-page">
         <div className="onboard-shell onboard-done">
-          <p className="onboard-brand">LocalMeals</p>
+          <p className="onboard-brand">{BRAND_NAME}</p>
           <p className="chip tone-go">{t("onboard.chipDone")}</p>
           <h1>{t("onboard.thanksTitle")}</h1>
           <p className="onboard-lead">{done.message || t("onboard.thanksBody")}</p>
@@ -132,7 +139,7 @@ export default function CookOnboardPage() {
     <main className="onboard-page">
       <div className="onboard-shell">
         <header className="onboard-hero">
-          <p className="onboard-brand">LocalMeals</p>
+          <p className="onboard-brand">{BRAND_NAME}</p>
           <p className="chip">{t("onboard.chip")}</p>
           <h1>{t("onboard.title")}</h1>
           <p className="onboard-lead">{t("onboard.blurb")}</p>
@@ -154,6 +161,7 @@ export default function CookOnboardPage() {
                 placeholder="+91…"
                 autoComplete="tel"
                 inputMode="tel"
+                maxLength={20}
                 required
                 disabled={busy}
                 aria-invalid={Boolean(fieldErr.mobile)}
@@ -166,6 +174,7 @@ export default function CookOnboardPage() {
                 value={kitchenName}
                 onChange={(e) => setKitchenName(e.target.value)}
                 placeholder={t("onboard.kitchenPlaceholder")}
+                maxLength={KITCHEN_NAME_MAX}
                 required
                 disabled={busy}
                 aria-invalid={Boolean(fieldErr.kitchen)}
@@ -177,9 +186,9 @@ export default function CookOnboardPage() {
                 <span>{t("onboard.pin")}</span>
                 <input
                   value={pinCode}
-                  onChange={(e) => setPinCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  onChange={(e) => setPinCode(e.target.value)}
                   inputMode="numeric"
-                  maxLength={6}
+                  maxLength={20}
                   required
                   disabled={busy}
                   aria-invalid={Boolean(fieldErr.pin)}
@@ -190,10 +199,10 @@ export default function CookOnboardPage() {
                 <span>{t("onboard.fssai")}</span>
                 <input
                   value={fssaiNumber}
-                  onChange={(e) => setFssaiNumber(e.target.value.replace(/\D/g, "").slice(0, 14))}
+                  onChange={(e) => setFssaiNumber(e.target.value)}
                   placeholder={t("onboard.fssaiPlaceholder")}
                   inputMode="numeric"
-                  maxLength={14}
+                  maxLength={32}
                   disabled={busy}
                   aria-invalid={Boolean(fieldErr.fssai)}
                 />
@@ -233,6 +242,7 @@ export default function CookOnboardPage() {
                 placeholder="name@upi"
                 autoComplete="off"
                 inputMode="email"
+                maxLength={80}
                 spellCheck={false}
                 disabled={busy}
                 aria-invalid={Boolean(fieldErr.upi || fieldErr.payout)}
@@ -252,6 +262,7 @@ export default function CookOnboardPage() {
                 value={payoutAccountNote}
                 onChange={(e) => setPayoutAccountNote(e.target.value)}
                 placeholder={t("onboard.bankPlaceholder")}
+                maxLength={500}
                 disabled={busy}
                 aria-invalid={Boolean(fieldErr.payout)}
               />
@@ -267,6 +278,7 @@ export default function CookOnboardPage() {
                 value={pickupLandmark}
                 onChange={(e) => setPickupLandmark(e.target.value)}
                 placeholder={t("onboard.landmarkPlaceholder")}
+                maxLength={300}
                 disabled={busy}
               />
             </label>

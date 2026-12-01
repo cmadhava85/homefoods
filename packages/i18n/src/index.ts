@@ -40,6 +40,10 @@ const enValueToKey: Map<string, MsgKey> = (() => {
     ["Choose a delivery address from your saved list", "error.chooseAddressList"],
     ["Enter a valid Indian mobile number", "error.mobileInvalid"],
     ["PIN code must be 6 digits", "error.pinInvalid"],
+    ["Area code must be 6 digits", "error.pinInvalid"],
+    ["pin must be 6 digits", "error.pinInvalid"],
+    ["Enter a 6-digit PIN code", "home.pinInvalid"],
+    ["Enter a 6-digit area code", "home.pinInvalid"],
     ["Enter your name (at least 2 characters)", "error.nameShort"],
     ["Nothing to update", "error.nothingToUpdate"],
     ["Customer not found", "error.customerNotFound"],
@@ -140,10 +144,17 @@ export function localizeError(locale: Locale, raw: string): string {
   return msg;
 }
 
+/** Keep in sync with `@localmeals/domain` limits (i18n stays dependency-free). */
+function indianMobileDigits(raw: string): string {
+  const digits = raw.replace(/\D/g, "");
+  if (digits.length === 12 && digits.startsWith("91")) return digits.slice(2);
+  if (digits.length === 11 && digits.startsWith("0")) return digits.slice(1);
+  return digits;
+}
+
 export function validateMobile(value: string): MsgKey | null {
-  const digits = value.replace(/\D/g, "");
   if (!value.trim()) return "login.mobileRequired";
-  if (digits.length < 10) return "login.mobileInvalid";
+  if (!/^[6-9]\d{9}$/.test(indianMobileDigits(value))) return "login.mobileInvalid";
   return null;
 }
 
@@ -159,7 +170,7 @@ export function validateFullName(value: string): MsgKey | null {
 }
 
 export function validatePin(value: string): MsgKey | null {
-  if (!/^\d{6}$/.test(value.replace(/\D/g, "").slice(0, 6))) return "account.pinInvalid";
+  if (!/^\d{6}$/.test(value.trim())) return "account.pinInvalid";
   return null;
 }
 

@@ -1,3 +1,4 @@
+import { DomainError } from "@localmeals/domain";
 import { and, eq } from "drizzle-orm";
 import { addresses, users, type Db } from "@localmeals/db";
 import { resolveAddressLatLng } from "@localmeals/domain";
@@ -13,8 +14,8 @@ function normalizeMobile(mobile: string) {
 }
 
 function normalizePin(pin: string) {
-  const p = pin.replace(/\D/g, "").slice(0, 6);
-  if (p.length !== 6) throw new Error("PIN code must be 6 digits");
+  const p = pin.trim();
+  if (!/^\d{6}$/.test(p)) throw DomainError.badRequest("Area code must be 6 digits");
   return p;
 }
 
@@ -68,7 +69,7 @@ export async function getAddressByLabel(db: Db, mobile: string, label: AddressLa
     where: (t, { eq: e, and: a }) => a(e(t.userMobile, userMobile), e(t.label, label)),
   });
   if (!row) {
-    throw new Error(
+    throw DomainError.badRequest(
       `No ${label.toLowerCase()} address saved. Reply: Save ${label} <your full address>`,
     );
   }
@@ -103,7 +104,7 @@ export async function createAddress(
     where: (t, { eq: e, and: a }) => a(e(t.userMobile, userMobile), e(t.label, label)),
   });
   if (existing) {
-    throw new Error(
+    throw DomainError.conflict(
       `You already have a ${label.toLowerCase()} address — pick it at checkout or revoke and re-add later`,
     );
   }

@@ -9,6 +9,8 @@ export type CookEarnings = {
     foodPaise: number;
     deliveredPlates: number;
     deliveredFoodPaise: number;
+    /** Self-delivery fees on delivered plates — paid in full, no commission. */
+    deliveredDeliveryPaise?: number;
     heldPlates: number;
     /** Commission on today's plates, from each order's snapshot rate. */
     commissionPaise?: number;

@@ -13,6 +13,7 @@ Per-table schedule for LocalMeals (DPDP purpose limitation, tax/bookkeeping, Raz
 | `auth_revocations` | **8 d** | Session revoke window | Hard delete |
 | `wa_checkout_sessions` | At `expires_at` | Checkout hygiene | Hard delete |
 | `rate_limit_buckets` | When expired | Abuse control | Hard delete |
+| `repeat_plans` / `area_waitlist` / `referral_codes` / `referrals` | Until the customer deletes them or their account | Customer-requested features (P2 flags) | Customer can delete plans / leave the waitlist; rows cascade on account deletion |
 | GCS concern photos (`uploads`) | Nearline 30 d / delete **180 d** | Evidence then minimise | Bucket lifecycle (`uploads_*_days`) |
 | Menu photos (public bucket) | Keep while live | Product | Manual / cook lifecycle |
 | Cloud Logging `_Default` | **30 d** (GCP default) | Ops | Copy via log sink → GCS **180 d** (`log_archive_enabled`) |

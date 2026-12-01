@@ -5,6 +5,12 @@ import {
   buildIdempotencyKey,
   commissionPaise,
   convenienceFeePaise,
+  cookDeliveryPayoutPaise,
+  cookLinePayout,
+  cookPayoutAfterRefund,
+  refundLiabilityChoosable,
+  refundAmountPaise,
+  settlementLineAmounts,
   effectiveCommissionBps,
   lineGatewayPaise,
   lineTotalPaise,
@@ -129,5 +135,92 @@ describe("convenience fee + credit", () => {
     assert.equal(lineTotalPaise(line), 8800);
     assert.equal(lineGatewayPaise(line), 8500);
     assert.equal(lineGatewayPaise({ ...line, creditAppliedPaise: 9999 }), 0);
+  });
+});
+
+describe("cook payout, refunds and settlement", () => {
+  // 2 × ₹120, ₹20 week discount, ₹30 self-delivery, ₹7 platform, ₹6 convenience, 10% commission.
+  const line = {
+    foodPaise: 12000,
+    qty: 2,
+    foodDiscountPaise: 2000,
+    deliveryPaise: 3000,
+    platformFeePaise: 700,
+    convenienceFeePaise: 600,
+    commissionBps: 1000,
+  };
+
+  it("pays the delivery fee to the cook only when they delivered it themselves", () => {
+    assert.equal(cookDeliveryPayoutPaise(line), 3000);
+    assert.equal(cookDeliveryPayoutPaise({ ...line, logisticsMode: "SELF" }), 3000);
+    assert.equal(cookDeliveryPayoutPaise({ ...line, logisticsMode: "PARTNER" }), 0);
+    assert.equal(cookDeliveryPayoutPaise({ ...line, fulfillmentMode: "PICKUP" }), 0);
+  });
+
+  it("charges commission on food only and conserves every paisa of a delivered line", () => {
+    const p = cookLinePayout(line);
+    assert.deepEqual(p, {
+      foodNetPaise: 22000,
+      commissionPaise: 2200,
+      deliveryPayoutPaise: 3000,
+      grossPaise: 25000,
+      netPaise: 22800,
+    });
+    const platformKeeps = p.commissionPaise + line.platformFeePaise + line.convenienceFeePaise;
+    assert.equal(p.netPaise + platformKeeps, lineTotalPaise(line));
+
+    const partner = { ...line, logisticsMode: "PARTNER" };
+    const pp = cookLinePayout(partner);
+    // Platform holds the delivery fee to pay the partner.
+    assert.equal(pp.netPaise + pp.commissionPaise + 3000 + 700 + 600, lineTotalPaise(partner));
+  });
+
+  it("keeps the convenience fee only on customer-initiated full refunds", () => {
+    assert.equal(refundAmountPaise(line, { mode: "FULL" }), lineTotalPaise(line));
+    assert.equal(refundAmountPaise(line, { mode: "FULL", customerInitiated: true }), lineTotalPaise(line) - 600);
+    assert.equal(refundAmountPaise(line, { mode: "FOOD_ONLY" }), 22000);
+  });
+
+  it("decides the cook payout after a refund by stage, mode and fault", () => {
+    const at = (fromStatus: string, mode: "FULL" | "FOOD_ONLY", liability: "COOK" | "PLATFORM") =>
+      cookPayoutAfterRefund(line, { fromStatus, mode, liability });
+    // Not cooked yet → nothing to pay whoever is at fault.
+    assert.equal(at("PAID", "FULL", "PLATFORM"), 0);
+    assert.equal(at("CANCEL_REQUESTED", "FULL", "PLATFORM"), 0);
+    // Cook fault.
+    assert.equal(at("COOKING", "FULL", "COOK"), 0);
+    assert.equal(at("DELIVERED", "FULL", "COOK"), 0);
+    assert.equal(at("DELIVERED", "FOOD_ONLY", "COOK"), 3000);
+    assert.equal(at("DISPATCHED", "FOOD_ONLY", "COOK"), 0);
+    // Fault choice exists only once DELIVERED; PLATFORM before that pays nothing.
+    assert.equal(at("COOKING", "FULL", "PLATFORM"), 0);
+    assert.equal(at("DISPATCHED", "FOOD_ONLY", "PLATFORM"), 0);
+    assert.equal(refundLiabilityChoosable("DISPATCHED"), false);
+    assert.equal(refundLiabilityChoosable("DELIVERED"), true);
+    // Platform fault on a delivered line → keeps food − commission + delivery fee.
+    assert.equal(at("DELIVERED", "FULL", "PLATFORM"), 22800);
+    assert.equal(at("DELIVERED", "FOOD_ONLY", "PLATFORM"), 22800);
+  });
+
+  it("settles refunded lines only for what the refund left the cook", () => {
+    assert.deepEqual(settlementLineAmounts({ ...line, status: "DELIVERED" }), {
+      grossPaise: 25000,
+      feesPaise: 2200,
+      netPaise: 22800,
+    });
+    assert.deepEqual(
+      settlementLineAmounts({ ...line, status: "REFUNDED", refundLiability: "PLATFORM", cookPayoutPaise: 19800 }),
+      { grossPaise: 22000, feesPaise: 2200, netPaise: 19800 },
+    );
+    assert.deepEqual(
+      settlementLineAmounts({ ...line, status: "REFUNDED", refundLiability: "COOK", cookPayoutPaise: 3000 }),
+      { grossPaise: 3000, feesPaise: 0, netPaise: 3000 },
+    );
+    assert.deepEqual(settlementLineAmounts({ ...line, status: "REFUNDED", cookPayoutPaise: 0 }), {
+      grossPaise: 0,
+      feesPaise: 0,
+      netPaise: 0,
+    });
+    assert.deepEqual(settlementLineAmounts({ ...line, status: "CANCELLED" }), { grossPaise: 0, feesPaise: 0, netPaise: 0 });
   });
 });
