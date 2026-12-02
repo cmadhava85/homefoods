@@ -133,6 +133,60 @@ variable "mock_whatsapp" {
   default     = true
 }
 
+variable "mock_logistics" {
+  type        = bool
+  description = "Use the in-memory logistics provider for local/staging demonstrations"
+  default     = false
+}
+
+variable "logistics_provider" {
+  type        = string
+  description = "unconfigured, shadowfax, or http"
+  default     = "unconfigured"
+}
+
+variable "logistics_api_base_url" {
+  type        = string
+  description = "Base URL for a custom logistics gateway"
+  default     = ""
+}
+
+variable "logistics_quote_path" {
+  type        = string
+  description = "Custom gateway quote endpoint"
+  default     = "/v1/quotes"
+}
+
+variable "logistics_create_path" {
+  type        = string
+  description = "Custom gateway shipment-creation endpoint"
+  default     = "/v1/shipments"
+}
+
+variable "logistics_get_path" {
+  type        = string
+  description = "Custom gateway shipment-status endpoint"
+  default     = "/v1/shipments"
+}
+
+variable "logistics_cancel_path" {
+  type        = string
+  description = "Custom gateway shipment-cancellation endpoint"
+  default     = "/v1/shipments"
+}
+
+variable "shadowfax_base_url" {
+  type        = string
+  description = "Optional Shadowfax base URL; leave empty for environment defaults"
+  default     = ""
+}
+
+variable "shadowfax_default_city" {
+  type        = string
+  description = "Default city used in Shadowfax order payloads"
+  default     = "Chennai"
+}
+
 variable "mock_auth" {
   type        = bool
   description = "When false, phone OTP is enforced (dev OTP disabled)"

@@ -74,7 +74,9 @@ export function CancelOrderButton({
 
   const week = Boolean(checkoutId);
   const skipDay = Boolean(dayLabel) && !week;
-  const asRequest = Boolean(cancelRequestable) && !cancellable;
+  const cancelAfterCutoffOn = flagOn(flags, "cancel_after_cutoff_enabled");
+  const asRequest =
+    cancelAfterCutoffOn && Boolean(cancelRequestable) && !cancellable;
   if (!cancellable && !asRequest) return null;
   const offerRefundChoice = Boolean(paid) && !asRequest && flagOn(flags, "wallet_credit_enabled");
 

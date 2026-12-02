@@ -177,6 +177,16 @@ jobs:
           HIDE_ONBOARD="${{ vars.HIDE_COOK_ONBOARD }}"
           MENU_BASE=""
           if [ "${{ vars.MENU_IMAGES_PUBLIC }}" = "true" ]; then MENU_BASE="https://storage.googleapis.com/${PROJECT_ID}-localmeals-menu-public"; fi
+          # LEGAL_STRICT only when support/legal repo vars are set — empty vars would fail every web image.
+          LEGAL_STRICT=""
+          if [ -n "${{ vars.NEXT_PUBLIC_SUPPORT_EMAIL }}" ] && [ -n "${{ vars.NEXT_PUBLIC_SUPPORT_PHONE }}" ] \
+            && [ -n "${{ vars.NEXT_PUBLIC_LEGAL_ENTITY_NAME }}" ] && [ -n "${{ vars.NEXT_PUBLIC_LEGAL_ADDRESS }}" ] \
+            && [ -n "${{ vars.NEXT_PUBLIC_GRIEVANCE_OFFICER_NAME }}" ] && [ -n "${{ vars.NEXT_PUBLIC_GRIEVANCE_OFFICER_EMAIL }}" ] \
+            && [ -n "${{ vars.NEXT_PUBLIC_LEGAL_EFFECTIVE_DATE }}" ]; then
+            LEGAL_STRICT=true
+          else
+            echo "::warning::Legal/support GitHub Actions variables incomplete — building web without LEGAL_STRICT. Set NEXT_PUBLIC_LEGAL_* / SUPPORT_* / GRIEVANCE_* repo vars (see docs/PENDING.md)."
+          fi
           docker build --platform=linux/amd64 -f apps/web/Dockerfile \
             --build-arg "NEXT_PUBLIC_API_URL=${{ steps.public_api.outputs.url }}" \
             --build-arg "NEXT_PUBLIC_SOLO_KITCHEN_SLUG=${SOLO_SLUG}" \
@@ -190,7 +200,7 @@ jobs:
             --build-arg "NEXT_PUBLIC_SUPPORT_PHONE=${{ vars.NEXT_PUBLIC_SUPPORT_PHONE }}" \
             --build-arg "NEXT_PUBLIC_GRIEVANCE_OFFICER_NAME=${{ vars.NEXT_PUBLIC_GRIEVANCE_OFFICER_NAME }}" \
             --build-arg "NEXT_PUBLIC_GRIEVANCE_OFFICER_EMAIL=${{ vars.NEXT_PUBLIC_GRIEVANCE_OFFICER_EMAIL }}" \
-            --build-arg "LEGAL_STRICT=true" \
+            --build-arg "LEGAL_STRICT=${LEGAL_STRICT}" \
             -t "${REGISTRY}/web:${{ steps.meta.outputs.tag }}" \
             -t "${REGISTRY}/web:latest" .
           docker push "${REGISTRY}/web:${{ steps.meta.outputs.tag }}"
@@ -227,6 +237,15 @@ jobs:
           MOCK_WHATSAPP="${{ vars.MOCK_WHATSAPP || 'false' }}"
           MOCK_AUTH="${{ vars.MOCK_AUTH || 'false' }}"
           AUTH_ENFORCE="${{ vars.AUTH_ENFORCE || 'true' }}"
+          LOGISTICS_PROVIDER="${{ vars.LOGISTICS_PROVIDER || 'unconfigured' }}"
+          MOCK_LOGISTICS="${{ vars.MOCK_LOGISTICS || 'false' }}"
+          SHADOWFAX_BASE_URL="${{ vars.SHADOWFAX_BASE_URL }}"
+          SHADOWFAX_DEFAULT_CITY="${{ vars.SHADOWFAX_DEFAULT_CITY }}"
+          LOGISTICS_API_BASE_URL="${{ vars.LOGISTICS_API_BASE_URL }}"
+          LOGISTICS_QUOTE_PATH="${{ vars.LOGISTICS_QUOTE_PATH }}"
+          LOGISTICS_CREATE_PATH="${{ vars.LOGISTICS_CREATE_PATH }}"
+          LOGISTICS_GET_PATH="${{ vars.LOGISTICS_GET_PATH }}"
+          LOGISTICS_CANCEL_PATH="${{ vars.LOGISTICS_CANCEL_PATH }}"
           APP_ENV="${{ vars.APP_ENV || 'production' }}"
           LOG_LEVEL="${{ vars.LOG_LEVEL || 'info' }}"
           DB_POOL_MAX="${{ vars.DB_POOL_MAX_API || '5' }}"
@@ -239,7 +258,7 @@ jobs:
           # --update-env-vars merges; does not wipe keys set outside this list (e.g. manual ops).
           # Sticky danger keys (clear after one-off use): INTERNAL_OIDC_STUB, ALLOW_SCHEMA_BEHIND,
           # MOCK_PAYMENTS=true leftovers — see RUNBOOK §4 "Sticky Cloud Run env".
-          ENV_VARS="NODE_ENV=production,APP_ENV=${APP_ENV},LOG_LEVEL=${LOG_LEVEL},DB_POOL_MAX=${DB_POOL_MAX},MOCK_PAYMENTS=${MOCK_PAYMENTS},MOCK_WHATSAPP=${MOCK_WHATSAPP},MOCK_AUTH=${MOCK_AUTH},AUTH_ENFORCE=${AUTH_ENFORCE},WHATSAPP_API_VERSION=v21.0,GCS_UPLOADS_BUCKET=${UPLOADS_BUCKET},GCS_PUBLIC_MENU_BUCKET=${MENU_BUCKET}"
+          ENV_VARS="NODE_ENV=production,APP_ENV=${APP_ENV},LOG_LEVEL=${LOG_LEVEL},DB_POOL_MAX=${DB_POOL_MAX},MOCK_PAYMENTS=${MOCK_PAYMENTS},MOCK_WHATSAPP=${MOCK_WHATSAPP},MOCK_AUTH=${MOCK_AUTH},AUTH_ENFORCE=${AUTH_ENFORCE},MOCK_LOGISTICS=${MOCK_LOGISTICS},LOGISTICS_PROVIDER=${LOGISTICS_PROVIDER},SHADOWFAX_BASE_URL=${SHADOWFAX_BASE_URL},SHADOWFAX_DEFAULT_CITY=${SHADOWFAX_DEFAULT_CITY},LOGISTICS_API_BASE_URL=${LOGISTICS_API_BASE_URL},LOGISTICS_QUOTE_PATH=${LOGISTICS_QUOTE_PATH},LOGISTICS_CREATE_PATH=${LOGISTICS_CREATE_PATH},LOGISTICS_GET_PATH=${LOGISTICS_GET_PATH},LOGISTICS_CANCEL_PATH=${LOGISTICS_CANCEL_PATH},WHATSAPP_API_VERSION=v21.0,GCS_UPLOADS_BUCKET=${UPLOADS_BUCKET},GCS_PUBLIC_MENU_BUCKET=${MENU_BUCKET}"
           if [ -n "$WEB_ORIGIN" ]; then
             ENV_VARS="${ENV_VARS},WEB_ORIGIN=${WEB_ORIGIN}"
           fi
@@ -270,7 +289,7 @@ jobs:
             --add-cloudsql-instances="${SQL_INSTANCE}" \
             --update-env-vars="${ENV_VARS}" \
             ${REMOVE_ENV} \
-            --set-secrets="DATABASE_URL=DATABASE_URL:latest,INTERNAL_JOB_TOKEN=INTERNAL_JOB_TOKEN:latest,AUTH_SECRET=AUTH_SECRET:latest,ADMIN_MOBILES=ADMIN_MOBILES:latest,RAZORPAY_KEY_ID=RAZORPAY_KEY_ID:latest,RAZORPAY_KEY_SECRET=RAZORPAY_KEY_SECRET:latest,RAZORPAY_WEBHOOK_SECRET=RAZORPAY_WEBHOOK_SECRET:latest,WHATSAPP_VERIFY_TOKEN=WHATSAPP_VERIFY_TOKEN:latest,WHATSAPP_ACCESS_TOKEN=WHATSAPP_ACCESS_TOKEN:latest,WHATSAPP_APP_SECRET=WHATSAPP_APP_SECRET:latest,WHATSAPP_PHONE_NUMBER_ID=WHATSAPP_PHONE_NUMBER_ID:latest" \
+            --set-secrets="DATABASE_URL=DATABASE_URL:latest,INTERNAL_JOB_TOKEN=INTERNAL_JOB_TOKEN:latest,AUTH_SECRET=AUTH_SECRET:latest,ADMIN_MOBILES=ADMIN_MOBILES:latest,RAZORPAY_KEY_ID=RAZORPAY_KEY_ID:latest,RAZORPAY_KEY_SECRET=RAZORPAY_KEY_SECRET:latest,RAZORPAY_WEBHOOK_SECRET=RAZORPAY_WEBHOOK_SECRET:latest,WHATSAPP_VERIFY_TOKEN=WHATSAPP_VERIFY_TOKEN:latest,WHATSAPP_ACCESS_TOKEN=WHATSAPP_ACCESS_TOKEN:latest,WHATSAPP_APP_SECRET=WHATSAPP_APP_SECRET:latest,WHATSAPP_PHONE_NUMBER_ID=WHATSAPP_PHONE_NUMBER_ID:latest,LOGISTICS_API_KEY=LOGISTICS_API_KEY:latest,LOGISTICS_WEBHOOK_SECRET=LOGISTICS_WEBHOOK_SECRET:latest,LOGISTICS_WEBHOOK_HMAC_SECRET=LOGISTICS_WEBHOOK_HMAC_SECRET:latest,SHADOWFAX_CLIENT_CODE=SHADOWFAX_CLIENT_CODE:latest,SHADOWFAX_API_TOKEN=SHADOWFAX_API_TOKEN:latest,SHADOWFAX_CLIENT_ID=SHADOWFAX_CLIENT_ID:latest,SHADOWFAX_CLIENT_SECRET=SHADOWFAX_CLIENT_SECRET:latest" \
             --startup-probe=httpGet.path=/ready,httpGet.port=8080,initialDelaySeconds=2,timeoutSeconds=3,periodSeconds=5,failureThreshold=24 \
             --liveness-probe=httpGet.path=/health,httpGet.port=8080,periodSeconds=30,timeoutSeconds=2,failureThreshold=3 \
             --memory=512Mi \

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { ADDRESS_LINE_MAX } from "@localmeals/domain";
 import { authFetch } from "@/lib/auth";
 import { useLocale } from "@/components/LocaleProvider";
@@ -60,6 +60,8 @@ export function CheckoutAddressPicker({
   compact?: boolean;
 }) {
   const { t } = useLocale();
+  // Unique per mount — kitchen page can render two pickers; shared name unchecks the other.
+  const radioName = `checkout-delivery-address-${useId()}`;
   // Always open the form when the customer has no saved address yet.
   const [showAdd, setShowAdd] = useState(addresses.length === 0);
   const [label, setLabel] = useState<Label>("HOME");
@@ -138,18 +140,22 @@ export function CheckoutAddressPicker({
           </legend>
           <div className="checkout-address-options" role="radiogroup" aria-required={required || undefined}>
             {addresses.map((a) => {
-              const selected = addressId === String(a.id);
+              const id = String(a.id);
+              const selected = addressId === id;
               return (
                 <label
                   key={a.id}
                   className={`checkout-address-option${selected ? " is-selected" : ""}`}
+                  onClick={() => {
+                    if (!selected) onChange(id);
+                  }}
                 >
                   <input
                     type="radio"
-                    name="checkout-delivery-address"
-                    value={a.id}
+                    name={radioName}
+                    value={id}
                     checked={selected}
-                    onChange={() => onChange(String(a.id))}
+                    onChange={() => onChange(id)}
                     required={required}
                   />
                   <span className="checkout-address-option-body">
@@ -180,7 +186,7 @@ export function CheckoutAddressPicker({
             <p className="muted checkout-address-pick-hint">{t("address.choose")}</p>
           ) : null}
         </fieldset>
-      ) : !showAdd ? (
+      ) : (
         <div className="checkout-address-empty">
           <div className="checkout-address-empty-copy">
             <strong>
@@ -189,11 +195,13 @@ export function CheckoutAddressPicker({
             </strong>
             <p className="muted">{t("address.needOne")}</p>
           </div>
-          <button className="btn sm" type="button" onClick={() => setShowAdd(true)}>
-            {t("address.add")}
-          </button>
+          {!showAdd ? (
+            <button className="btn sm" type="button" onClick={() => setShowAdd(true)}>
+              {t("address.add")}
+            </button>
+          ) : null}
         </div>
-      ) : null}
+      )}
       {!showAdd && addresses.length > 0 ? (
         <button
           className="btn sm secondary checkout-address-add-btn"

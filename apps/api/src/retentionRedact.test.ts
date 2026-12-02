@@ -1,16 +1,20 @@
 import "dotenv/config";
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { eq } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { eq, inArray } from "drizzle-orm";
 import {
   adminActionLog,
   closeDb,
   createDb,
   supportTickets,
+  webhookInbox,
+  whatsappDeliveryEvents,
 } from "@localmeals/db";
 import {
   redactOldAdminActionPayloads,
   redactResolvedTicketPii,
+  purgeExpiredPii,
 } from "./services/retention.js";
 
 describe("retention redaction (P2-13)", () => {
@@ -73,5 +77,25 @@ describe("retention redaction (P2-13)", () => {
     });
     assert.equal(got?.customerMobile, null);
     assert.equal(got?.summary, "retention redact test");
+  });
+
+  it("purges old completed webhook payloads and delivery events but keeps unresolved receipts", async () => {
+    const old = new Date(Date.now() - 200 * 24 * 60 * 60 * 1000);
+    const receipts = await db.insert(webhookInbox).values(
+      ["PROCESSED", "PENDING", "DEAD_LETTER"].map((status) => ({
+        provider: "razorpay" as const, eventKey: randomUUID(), rawBody: "{}", status,
+        processedAt: status === "PROCESSED" ? old : null, createdAt: old,
+      })),
+    ).returning();
+    const eventKey = randomUUID();
+    await db.insert(whatsappDeliveryEvents).values({ eventKey, messageId: "retention", status: "delivered", createdAt: old });
+    try {
+      await purgeExpiredPii(db);
+      const kept = await db.select().from(webhookInbox).where(inArray(webhookInbox.id, receipts.map((r) => r.id)));
+      assert.deepEqual(kept.map((r) => r.status).sort(), ["DEAD_LETTER", "PENDING"]);
+      assert.equal((await db.select().from(whatsappDeliveryEvents).where(eq(whatsappDeliveryEvents.eventKey, eventKey))).length, 0);
+    } finally {
+      await db.delete(webhookInbox).where(inArray(webhookInbox.id, receipts.map((r) => r.id)));
+    }
   });
 });

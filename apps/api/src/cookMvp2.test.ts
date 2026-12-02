@@ -3,6 +3,7 @@ import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { buildApp } from "./app.js";
 import { closeDb, createDb } from "@localmeals/db";
+import { setFeatureFlag } from "./services/featureFlags.js";
 import { loginAdmin, loginCook } from "./testHelpers.js";
 
 process.env.MOCK_PAYMENTS = "true";
@@ -18,6 +19,8 @@ describe("cook MVP-2 settings", () => {
   before(async () => {
     await app.ready();
     headers = (await loginCook(app, slug)).headers;
+    await setFeatureFlag(db, { key: "customer_arrange_enabled", enabled: true, actor: "test" });
+    await setFeatureFlag(db, { key: "pickup_enabled", enabled: true, actor: "test" });
   });
 
   after(async () => {

@@ -824,15 +824,30 @@ h2 {
 
 .plate-name-row {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
+  align-items: center;
+  justify-content: flex-start;
   gap: 0.4rem;
+  min-width: 0;
+}
+
+.plate-name-row .plate-name {
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .plate-favorite {
   flex-shrink: 0;
-  min-width: 2rem;
-  padding-inline: 0.45rem !important;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  min-width: 1.75rem;
+  min-height: 1.75rem;
+  padding: 0 !important;
+  line-height: 1;
+  font-size: 1rem;
 }
 
 .plate-favorite.on {
@@ -1372,6 +1387,7 @@ h2 {
   font-size: clamp(1.15rem, 3.8vw, 1.3rem);
   font-weight: 650;
   display: block;
+  line-height: 1.25;
   overflow-wrap: anywhere;
 }
 
@@ -2694,6 +2710,14 @@ h2 {
 
 .cook-desk-run {
   padding-bottom: calc(7.5rem + env(safe-area-inset-bottom));
+}
+
+.cook-run-banner {
+  margin: 0 0 0.75rem;
+  padding: 0.65rem 0.85rem;
+  border-radius: 12px;
+  font-size: 0.92rem;
+  line-height: 1.35;
 }
 
 .cook-today-strip {

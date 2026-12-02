@@ -539,7 +539,7 @@ const BatchResult = z
     creditAppliedPaise: Paise.optional(),
     foodDiscountTotalPaise: Paise,
     weekDiscountPercent: Percent.nullable(),
-    status: z.enum(["AWAITING_PAYMENT", "PAID"]).describe("PAID when credit covered the whole cart"),
+    status: OrderStatus.describe("Current status of the replayed checkout"),
     orders: z.array(OrderRow).max(42),
   })
   .describe("Week-cart payment");
@@ -1223,7 +1223,7 @@ export const customerOperations = defineOperations([
     method: "post",
     path: "/orders/:publicId/concern",
     operationId: "raiseOrderConcern",
-    summary: "Raise a concern on a paid order (creates a support ticket)",
+    summary: "Raise a concern (payment anytime in pay-flow/pre-delivery; food/cook only after delivery)",
     tags: ["Orders"],
     access: "customer",
     params: PublicIdParams,

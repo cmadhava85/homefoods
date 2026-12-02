@@ -31,7 +31,16 @@ const COOK_INTENTS = new Set([
   "COOK_CANCEL_LIST",
 ]);
 
-const BROWSE_INTENTS = new Set(["PICK", "MENU", "ADDRESSES", "SAVE_ADDRESS", "REORDER"]);
+const BROWSE_INTENTS = new Set([
+  "PICK",
+  "CHECKOUT_CONFIRM",
+  "CHECKOUT_EDIT",
+  "CHECKOUT_BACK",
+  "MENU",
+  "ADDRESSES",
+  "SAVE_ADDRESS",
+  "REORDER",
+]);
 
 const ORDER_INTENTS = new Set([
   "ORDERS",
@@ -47,6 +56,9 @@ const FAMILY_REVIEW_INTENTS = new Set(["FAMILY", "FAMILY_ACCEPT", "REVIEW"]);
 
 const SESSION_SAFE = new Set([
   "PICK",
+  "CHECKOUT_CONFIRM",
+  "CHECKOUT_EDIT",
+  "CHECKOUT_BACK",
   "CANCEL",
   "HELP",
   "LANGUAGE",
@@ -96,7 +108,15 @@ export async function handleWhatsAppInbound(input: WhatsAppInboundInput) {
       const active = await getWaSession(session.db, session.mobile);
       // Only guard a cart with something in it — a bare kitchen list (PICK_KITCHEN) loses nothing.
       const inCheckout =
-        active && (active.step === "PICK_ITEM" || active.step === "PICK_ADDRESS");
+        active &&
+        [
+          "PICK_ITEM",
+          "PICK_QUANTITY",
+          "PICK_FULFILLMENT",
+          "PICK_ADDRESS",
+          "PICK_REVIEW",
+          "AWAIT_ADDRESS",
+        ].includes(active.step);
       if (inCheckout) {
         if (GUARD_CONTINUE.has(raw)) {
           return handleBrowse({ ...session, intent: "PICK" as const });

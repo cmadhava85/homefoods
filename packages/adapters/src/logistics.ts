@@ -7,6 +7,7 @@
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { ShadowfaxLogisticsProvider } from "./shadowfaxLogistics.js";
 
 export type PartnerShipmentStatus =
   | "CREATED"
@@ -33,6 +34,14 @@ export type PartnerShipmentInput = {
   dropLat?: number | null;
   dropLng?: number | null;
   foodPaise?: number | null;
+  /** Shadowfax / richer partner payloads */
+  pickupName?: string | null;
+  dropName?: string | null;
+  pickupCity?: string | null;
+  dropCity?: string | null;
+  itemName?: string | null;
+  itemQty?: number | null;
+  itemPricePaise?: number | null;
 };
 
 export type PartnerShipmentResult = {
@@ -44,6 +53,7 @@ export type PartnerShipmentResult = {
 
 export interface LogisticsProvider {
   readonly name: string;
+  getDeliveryQuote?(input: PartnerShipmentInput): Promise<{ deliveryPaise: number }>;
   createShipment(input: PartnerShipmentInput): Promise<PartnerShipmentResult>;
   getShipment(partnerShipmentId: string): Promise<PartnerShipmentResult>;
   /** Optional: cancel open shipment (best-effort). */
@@ -59,22 +69,28 @@ export function mapPartnerShipmentStatus(raw: unknown): PartnerShipmentStatus | 
     NEW: "CREATED",
     PENDING: "CREATED",
     REQUESTED: "CREATED",
+    /** Shadowfax: accepted for delivery (not yet allotted). */
+    ACCEPTED: "CREATED",
     ASSIGNED: "ASSIGNED",
     RIDER_ASSIGNED: "ASSIGNED",
     ALLOTTED: "ASSIGNED",
-    ACCEPTED: "ASSIGNED",
+    ARRIVED: "ASSIGNED",
     PICKED_UP: "PICKED_UP",
     PICKEDUP: "PICKED_UP",
     PICKUP: "PICKED_UP",
     OUT_FOR_DELIVERY: "PICKED_UP",
     OFD: "PICKED_UP",
     IN_TRANSIT: "PICKED_UP",
+    /** Shadowfax DISPATCHED = rider left with the order. */
     DISPATCHED: "PICKED_UP",
+    ARRIVED_CUSTOMER_DOORSTEP: "PICKED_UP",
     DELIVERED: "DELIVERED",
     COMPLETED: "DELIVERED",
     FAILED: "FAILED",
     CANCELLED: "FAILED",
     CANCELED: "FAILED",
+    CANCELLED_BY_CUSTOMER: "FAILED",
+    RETURNED_TO_SELLER: "FAILED",
     RTO: "FAILED",
     UNDELIVERED: "FAILED",
     EXCEPTION: "FAILED",
@@ -88,7 +104,7 @@ export class UnconfiguredLogisticsProvider implements LogisticsProvider {
 
   async createShipment(): Promise<PartnerShipmentResult> {
     throw new Error(
-      "Partner delivery is not configured — set MOCK_LOGISTICS=true or LOGISTICS_PROVIDER=http with LOGISTICS_API_BASE_URL.",
+      "Partner delivery is not configured — set MOCK_LOGISTICS=true, LOGISTICS_PROVIDER=shadowfax (+ credentials), or LOGISTICS_API_BASE_URL for the HTTP gateway.",
     );
   }
 
@@ -111,6 +127,10 @@ export class MockLogisticsProvider implements LogisticsProvider {
     };
     this.store.set(partnerShipmentId, row);
     return row;
+  }
+
+  async getDeliveryQuote(): Promise<{ deliveryPaise: number }> {
+    return { deliveryPaise: 0 };
   }
 
   async getShipment(partnerShipmentId: string): Promise<PartnerShipmentResult> {
@@ -149,6 +169,7 @@ export type HttpLogisticsConfig = {
    * `{id}` → shipment id.
    */
   createPath?: string;
+  quotePath?: string;
   getPath?: string;
   cancelPath?: string;
 };
@@ -165,6 +186,7 @@ export class HttpLogisticsProvider implements LogisticsProvider {
   private readonly extraHeaders: Record<string, string>;
   private readonly timeoutMs: number;
   private readonly createPath: string;
+  private readonly quotePath: string;
   private readonly getPath: string;
   private readonly cancelPath: string;
 
@@ -175,6 +197,7 @@ export class HttpLogisticsProvider implements LogisticsProvider {
     this.extraHeaders = config.extraHeaders ?? {};
     this.timeoutMs = config.timeoutMs ?? 15_000;
     this.createPath = config.createPath ?? "/v1/shipments";
+    this.quotePath = config.quotePath ?? "/v1/quotes";
     this.getPath = config.getPath ?? "/v1/shipments/{id}";
     this.cancelPath = config.cancelPath ?? "/v1/shipments/{id}/cancel";
   }
@@ -228,17 +251,22 @@ export class HttpLogisticsProvider implements LogisticsProvider {
     }
   }
 
-  private parseResult(json: Record<string, unknown>): PartnerShipmentResult {
+  private parseResult(
+    json: Record<string, unknown>,
+    requireStatus = false,
+  ): PartnerShipmentResult {
     const id =
       (typeof json.shipmentId === "string" && json.shipmentId) ||
       (typeof json.partnerShipmentId === "string" && json.partnerShipmentId) ||
       (typeof json.id === "string" && json.id) ||
       null;
     if (!id) throw new Error("Logistics response missing shipmentId");
-    const status =
-      mapPartnerShipmentStatus(json.status) ??
-      mapPartnerShipmentStatus(json.state) ??
-      "CREATED";
+    const rawStatus = json.status ?? json.state;
+    const mappedStatus = mapPartnerShipmentStatus(rawStatus);
+    if ((requireStatus && !mappedStatus) || (rawStatus != null && !mappedStatus)) {
+      throw new Error(`Logistics response has an unrecognized status: ${String(rawStatus)}`);
+    }
+    const status = mappedStatus ?? "CREATED";
     const trackingUrl =
       (typeof json.trackingUrl === "string" && json.trackingUrl) ||
       (typeof json.tracking_url === "string" && json.tracking_url) ||
@@ -275,10 +303,46 @@ export class HttpLogisticsProvider implements LogisticsProvider {
     return this.parseResult(json);
   }
 
+  async getDeliveryQuote(input: PartnerShipmentInput): Promise<{ deliveryPaise: number }> {
+    const json = await this.request("POST", this.quotePath, {
+      externalOrderId: input.orderPublicId,
+      pickup: {
+        address: input.pickupAddress,
+        contactPhone: input.cookMobile,
+        lat: input.pickupLat ?? null,
+        lng: input.pickupLng ?? null,
+      },
+      drop: {
+        address: input.dropAddress,
+        contactPhone: input.customerMobile,
+        lat: input.dropLat ?? null,
+        lng: input.dropLng ?? null,
+      },
+      amountPaise: input.foodPaise ?? null,
+    });
+    const serviceable = json.serviceable === true || json.serviceability === true;
+    if (!serviceable || json.serviceable === false || json.serviceability === false) {
+      const message =
+        (typeof json.message === "string" && json.message) ||
+        (typeof json.reason === "string" && json.reason) ||
+        "route is not serviceable";
+      throw new Error(`Logistics quote rejected: ${message}`);
+    }
+    const rawPaise = json.deliveryPaise ?? json.delivery_paise;
+    const deliveryPaise =
+      typeof rawPaise === "number" || typeof rawPaise === "string"
+        ? Number(rawPaise)
+        : NaN;
+    if (!Number.isSafeInteger(deliveryPaise) || deliveryPaise < 0) {
+      throw new Error("Logistics quote response missing a valid deliveryPaise");
+    }
+    return { deliveryPaise };
+  }
+
   async getShipment(partnerShipmentId: string): Promise<PartnerShipmentResult> {
     const path = this.getPath.replace("{id}", encodeURIComponent(partnerShipmentId));
     const json = await this.request("GET", path);
-    return this.parseResult(json);
+    return this.parseResult(json, true);
   }
 
   async cancelShipment(partnerShipmentId: string): Promise<void> {
@@ -315,6 +379,11 @@ export function resolveLogisticsProviderFromEnv(
     return new UnconfiguredLogisticsProvider();
   }
 
+  // Native Shadowfax Hyperlocal Marketplace (not the generic HTTP gateway).
+  if (named === "shadowfax") {
+    return ShadowfaxLogisticsProvider.fromEnv(env);
+  }
+
   if (baseUrl) {
     const name = named && named !== "http" ? named : "http";
     return new HttpLogisticsProvider({
@@ -324,6 +393,7 @@ export function resolveLogisticsProviderFromEnv(
       extraHeaders: parseExtraHeadersFrom(env),
       timeoutMs: Number(env.LOGISTICS_API_TIMEOUT_MS ?? 15_000) || 15_000,
       createPath: env.LOGISTICS_CREATE_PATH?.trim() || undefined,
+      quotePath: env.LOGISTICS_QUOTE_PATH?.trim() || undefined,
       getPath: env.LOGISTICS_GET_PATH?.trim() || undefined,
       cancelPath: env.LOGISTICS_CANCEL_PATH?.trim() || undefined,
     });
@@ -360,6 +430,7 @@ export type LogisticsWebhookEvent = {
   /** Echoed from createShipment when the partner returns it. */
   traceId?: string;
   orderPublicId?: string;
+  trackingUrl?: string;
 };
 
 /**
@@ -379,19 +450,32 @@ export function normalizeLogisticsWebhookPayload(body: unknown): LogisticsWebhoo
         ? (data.metadata as Record<string, unknown>)
         : null;
 
-  const id =
+  const rawId =
     (typeof b.partnerShipmentId === "string" && b.partnerShipmentId) ||
     (typeof b.shipmentId === "string" && b.shipmentId) ||
     (typeof b.shipment_id === "string" && b.shipment_id) ||
+    (typeof b.sfx_order_id === "string" || typeof b.sfx_order_id === "number" ? b.sfx_order_id : null) ||
+    (typeof b.sfxOrderId === "string" || typeof b.sfxOrderId === "number" ? b.sfxOrderId : null) ||
     (typeof b.id === "string" && b.id) ||
+    (data && (typeof data.sfx_order_id === "string" || typeof data.sfx_order_id === "number") ? data.sfx_order_id : null) ||
     (data && typeof data.shipmentId === "string" && data.shipmentId) ||
     (data && typeof data.partnerShipmentId === "string" && data.partnerShipmentId) ||
     null;
+  const id = typeof rawId === "number" ? String(rawId) : rawId;
 
   const statusRaw =
-    b.status ?? b.event ?? b.event_type ?? b.state ?? data?.status ?? data?.event ?? null;
+    b.status ??
+    b.order_status ??
+    b.orderStatus ??
+    b.event ??
+    b.event_type ??
+    b.state ??
+    data?.status ??
+    data?.order_status ??
+    data?.event ??
+    null;
   const status = mapPartnerShipmentStatus(statusRaw);
-  if (!id || id.length < 4) throw new Error("Webhook missing shipment id");
+  if (!id?.trim() || id.length > 100) throw new Error("Webhook missing or invalid shipment id");
   if (!status) throw new Error(`Webhook status not recognized: ${String(statusRaw)}`);
 
   const pickStr = (...vals: unknown[]) => {
@@ -404,16 +488,39 @@ export function normalizeLogisticsWebhookPayload(body: unknown): LogisticsWebhoo
   const orderPublicId = pickStr(
     b.orderPublicId,
     b.externalOrderId,
+    b.client_order_id,
+    b.clientOrderId,
     data?.orderPublicId,
     data?.externalOrderId,
+    data?.client_order_id,
     meta?.orderPublicId,
   );
+  const rawTrackingUrl = [
+    b.trackingUrl,
+    b.tracking_url,
+    b.track_url,
+    data?.trackingUrl,
+    data?.tracking_url,
+    data?.track_url,
+  ].find((value): value is string => typeof value === "string" && value.trim().length > 0);
+  let trackingUrl: string | undefined;
+  if (rawTrackingUrl && rawTrackingUrl.length <= 2048) {
+    try {
+      const parsed = new URL(rawTrackingUrl);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        trackingUrl = parsed.toString();
+      }
+    } catch {
+      trackingUrl = undefined;
+    }
+  }
 
   return {
     partnerShipmentId: id,
     status,
     ...(traceId ? { traceId } : {}),
     ...(orderPublicId ? { orderPublicId } : {}),
+    ...(trackingUrl ? { trackingUrl } : {}),
   };
 }
 

@@ -65,10 +65,16 @@ export async function metaRoutes(app: FastifyInstance, opts: { db: Db }) {
     const { getPlatformPricing } = await import("../services/platformSettings.js");
     try {
       const [flags, pricing] = await Promise.all([getFeatureFlags(db), getPlatformPricing(db)]);
+      const { isSoloKitchenMode } = await import("../soloKitchen.js");
+      // Solo env still forces enrollment closed even if Admin left the flag on.
+      if (isSoloKitchenMode()) flags.cook_apply_enabled = false;
       return { flags, pricing: { platformFeePaise: pricing.platformFeePaise } };
     } catch {
       const { defaultFeatureFlags, PLATFORM_FEE_PAISE } = await import("@localmeals/domain");
-      return { flags: defaultFeatureFlags(), pricing: { platformFeePaise: PLATFORM_FEE_PAISE } };
+      const flags = defaultFeatureFlags();
+      const { isSoloKitchenMode } = await import("../soloKitchen.js");
+      if (isSoloKitchenMode()) flags.cook_apply_enabled = false;
+      return { flags, pricing: { platformFeePaise: PLATFORM_FEE_PAISE } };
     }
   });
 }

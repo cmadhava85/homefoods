@@ -8,6 +8,8 @@ import { runEodSettlement } from "../services/settlement.js";
 import { purgeExpiredPii, redactOldLedgerMobiles } from "../services/retention.js";
 import { holdSettlement, refundOrder, adminPauseCook, logAdmin } from "../services/admin.js";
 import { expireUnpaidOrdersPastServiceDate } from "../services/orders.js";
+import { retryStoredWebhooks } from "../services/webhookInbox.js";
+import { reconcilePartnerShipments } from "../services/partnerLogistics.js";
 
 import {
   CutoffBody,
@@ -18,6 +20,7 @@ import {
   PauseCookBody,
   PauseCookParams,
   RetentionBody,
+  WebhookRetryBody,
 } from "./internalRoutes.contract.js";
 
 function jobActor(
@@ -34,6 +37,28 @@ export async function internalRoutes(
 ) {
   const { db, auth } = opts;
   const { currentUser, assertAuthed, assertKitchenStaff, assertOrderKitchenStaff, bindCustomerMobile } = auth;
+app.post("/internal/ops/webhooks/retry", async (req, reply) => {
+  try {
+    const authz = await assertInternalOrRoles(db, req.headers, ["ADMIN"]);
+    const body = WebhookRetryBody.parse(req.body ?? {});
+    if (body.webhookId != null) {
+      await logAdmin(db, "WEBHOOK_RETRY", "webhook", String(body.webhookId), "Operator replay", undefined, jobActor(authz));
+    }
+    return await retryStoredWebhooks(db, body.webhookId);
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+app.post("/internal/ops/logistics/reconcile", async (req, reply) => {
+  try {
+    await assertInternalOrRoles(db, req.headers, ["ADMIN"]);
+    return await reconcilePartnerShipments(db);
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
 app.post("/internal/cutoffs/:mealType", async (req, reply) => {
   let authz: Awaited<ReturnType<typeof assertInternalOrRoles>>;
   try {

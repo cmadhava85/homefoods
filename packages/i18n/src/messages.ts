@@ -432,6 +432,8 @@ export const messages = {
 
     // Kitchen
     "kitchen.kicker": "Home-cooked food nearby",
+    "kitchen.kickerSolo": "Home-cooked food · order online",
+    "kitchen.backToMenu": "Back to menu",
     "kitchen.orderBy": "Order by",
     "kitchen.window": "Window",
     "kitchen.hint": "Advance order — pick Breakfast, Lunch or Dinner, add days, one UPI payment.",
@@ -1200,6 +1202,8 @@ export const messages = {
     "discover.window": "நேரம் {window}",
 
     "kitchen.kicker": "அருகில் வீட்டுச் சமையல்",
+    "kitchen.kickerSolo": "வீட்டுச் சமையல் · ஆன்லைனில் ஆர்டர்",
+    "kitchen.backToMenu": "மெனுவுக்குத் திரும்பு",
     "kitchen.orderBy": "முன்பதிவுக் கடைசி நேரம்",
     "kitchen.window": "விநியோக நேரம்",
     "kitchen.hint": "முன்கூட்டியே முன்பதிவு — காலை, மதிய அல்லது இரவு உணவைத் தேர்ந்தெடுத்து, நாட்களைச் சேர்த்து, ஒரே UPI கட்டணத்தில் செலுத்துங்கள்.",

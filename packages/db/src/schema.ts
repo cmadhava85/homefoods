@@ -1,5 +1,6 @@
 import {
   boolean,
+  bigint,
   integer,
   jsonb,
   numeric,
@@ -66,6 +67,7 @@ export const onboardingStatusEnum = pgEnum("onboarding_status", [
 ]);
 export const spiceLevelEnum = pgEnum("spice_level", ["NORMAL", "LESS"]);
 export const ticketStatusEnum = pgEnum("ticket_status", ["OPEN", "RESOLVED", "CLOSED"]);
+export const ticketOwnerEnum = pgEnum("ticket_owner", ["COOK", "PLATFORM"]);
 export const ticketCategoryEnum = pgEnum("ticket_category", [
   "MISSING_DELIVERY",
   "QUALITY",
@@ -354,6 +356,8 @@ export const orders = pgTable(
     partnerShipmentId: varchar("partner_shipment_id", { length: 100 }),
     /** Vendor tracking URL snapshot at create / last webhook. */
     partnerTrackingUrl: text("partner_tracking_url"),
+    /** Last provider status reconciliation attempt. */
+    partnerShipmentCheckedAt: timestamp("partner_shipment_checked_at", { withTimezone: true }),
     deliveryTargetAddress: text("delivery_target_address").notNull(),
     channel: platformChannelEnum("channel").default("WEB_STOREFRONT").notNull(),
     /** Shared id when several day-lines are paid in one checkout (CHK-xxxx). */
@@ -365,6 +369,7 @@ export const orders = pgTable(
     traceId: varchar("trace_id", { length: 40 }).notNull(),
     gatewayTxnId: varchar("gateway_txn_id", { length: 100 }),
     idempotencyKey: varchar("idempotency_key", { length: 160 }).unique(),
+    idempotencyFingerprint: varchar("idempotency_fingerprint", { length: 64 }),
     routeMapsUrl: text("route_maps_url"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
@@ -612,22 +617,28 @@ export const referrals = pgTable(
   ],
 );
 
-export const supportTickets = pgTable("support_tickets", {
-  id: serial("id").primaryKey(),
-  orderId: integer("order_id").references(() => orders.id),
-  cookId: uuid("cook_id").references(() => cookProfiles.id),
-  customerMobile: varchar("customer_mobile", { length: 15 }),
-  category: ticketCategoryEnum("category").default("OTHER").notNull(),
-  status: ticketStatusEnum("status").default("OPEN").notNull(),
-  source: varchar("source", { length: 40 }).default("WEB").notNull(),
-  summary: text("summary").notNull(),
-  /** Optional evidence photo from customer concern (/uploads/…). */
-  photoUrl: text("photo_url"),
-  decision: varchar("decision", { length: 40 }),
-  slaDueAt: timestamp("sla_due_at", { withTimezone: true }),
-  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-  resolvedAt: timestamp("resolved_at", { withTimezone: true }),
-});
+export const supportTickets = pgTable(
+  "support_tickets",
+  {
+    id: serial("id").primaryKey(),
+    orderId: integer("order_id").references(() => orders.id),
+    cookId: uuid("cook_id").references(() => cookProfiles.id),
+    customerMobile: varchar("customer_mobile", { length: 15 }),
+    category: ticketCategoryEnum("category").default("OTHER").notNull(),
+    /** Who should act first — see @localmeals/domain ticketOwnerFor. */
+    owner: ticketOwnerEnum("owner").default("PLATFORM").notNull(),
+    status: ticketStatusEnum("status").default("OPEN").notNull(),
+    source: varchar("source", { length: 40 }).default("WEB").notNull(),
+    summary: text("summary").notNull(),
+    /** Optional evidence photo from customer concern (/uploads/…). */
+    photoUrl: text("photo_url"),
+    decision: varchar("decision", { length: 40 }),
+    slaDueAt: timestamp("sla_due_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+  },
+  (t) => [index("support_tickets_owner_status_idx").on(t.owner, t.status)],
+);
 
 export const adminActionLog = pgTable("admin_action_log", {
   id: bigserial("id", { mode: "number" }).primaryKey(),
@@ -650,7 +661,7 @@ export const platformFeatureFlags = pgTable("platform_feature_flags", {
   updatedBy: varchar("updated_by", { length: 80 }),
 });
 
-/** Admin-editable numeric settings (platform fee, cook commission) — Admin → Pricing. */
+/** Admin-editable numeric settings (fee, commission, session TTL hours) — Admin → Features. */
 export const platformSettings = pgTable("platform_settings", {
   key: varchar("key", { length: 64 }).primaryKey(),
   intValue: integer("int_value").notNull(),
@@ -685,6 +696,24 @@ export const outbox = pgTable(
   (t) => [index("outbox_unprocessed_idx").on(t.processedAt)],
 );
 
+export const whatsappOutboundAttempts = pgTable(
+  "whatsapp_outbound_attempts",
+  {
+    attemptKey: varchar("attempt_key", { length: 64 }).primaryKey(),
+    outboxId: bigint("outbox_id", { mode: "number" })
+      .notNull()
+      .references(() => outbox.id, { onDelete: "cascade" }),
+    status: varchar("status", { length: 16 }).notNull(),
+    leaseToken: uuid("lease_token"),
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
+    providerMessageId: varchar("provider_message_id", { length: 100 }),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index("whatsapp_outbound_attempts_outbox_idx").on(t.outboxId)],
+);
+
 export const cutoffLocks = pgTable(
   "cutoff_locks",
   {
@@ -716,14 +745,58 @@ export const rateLimitBuckets = pgTable(
 export const waInboundDedupe = pgTable(
   "wa_inbound_dedupe",
   {
-    wamid: varchar("wamid", { length: 128 }).primaryKey(),
+    wamid: text("wamid").primaryKey(),
     fromMobile: varchar("from_mobile", { length: 15 }),
+    /** Legacy writers omit this field; new leased claims explicitly set null. */
+    processedAt: timestamp("processed_at", { withTimezone: true }).defaultNow(),
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
+    leaseToken: uuid("lease_token"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [
     index("wa_inbound_dedupe_created_idx").on(t.createdAt),
     index("wa_inbound_dedupe_from_created_idx").on(t.fromMobile, t.createdAt),
   ],
+);
+
+export const webhookInbox = pgTable(
+  "webhook_inbox",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    provider: varchar("provider", { length: 20 })
+      .$type<"razorpay" | "whatsapp" | "logistics">()
+      .notNull(),
+    eventKey: varchar("event_key", { length: 64 }).notNull(),
+    rawBody: text("raw_body").notNull(),
+    status: varchar("status", { length: 20 }).default("PENDING").notNull(),
+    attempts: integer("attempts").default(0).notNull(),
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
+    leaseToken: uuid("lease_token"),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).defaultNow().notNull(),
+    processedAt: timestamp("processed_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    result: jsonb("result").$type<object>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex("webhook_inbox_event_uidx").on(t.provider, t.eventKey),
+    index("webhook_inbox_retry_idx").on(t.status, t.nextAttemptAt),
+  ],
+);
+
+export const whatsappDeliveryEvents = pgTable(
+  "whatsapp_delivery_events",
+  {
+    eventKey: varchar("event_key", { length: 64 }).primaryKey(),
+    messageId: text("message_id").notNull(),
+    recipientMobile: varchar("recipient_mobile", { length: 20 }),
+    status: varchar("status", { length: 20 }).notNull(),
+    eventTimestamp: varchar("event_timestamp", { length: 40 }),
+    errors: jsonb("errors").$type<unknown[]>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index("whatsapp_delivery_message_idx").on(t.messageId)],
 );
 
 /** Logout / force-expire: tokens with iat <= revoked_before are rejected. */

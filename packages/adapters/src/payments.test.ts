@@ -2,9 +2,11 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import {
+  buildPaymentDescription,
   classifyPaymentWebhook,
   gatewayIdempotencyHeader,
   getPaymentProvider,
+  isMockPaymentRef,
   MockPaymentProvider,
   PAYMENT_LINK_TTL_SEC,
   paymentLinkExpireBy,
@@ -13,6 +15,57 @@ import {
   UNPAID_HOLD_TTL_SEC,
   isRazorpayRouteEnabled,
 } from "./payments.js";
+
+describe("isMockPaymentRef", () => {
+  it("detects mock txn ids and synthetic pay_LM- payloads", () => {
+    assert.equal(isMockPaymentRef("mock_txn_LM-1"), true);
+    assert.equal(isMockPaymentRef("pay_LM-44D934614C"), true);
+    assert.equal(isMockPaymentRef("pay_N8abcRealLooking"), false);
+    assert.equal(
+      isMockPaymentRef("pay_anything", { mock: true, paymentLinkId: "mock_txn_x" }),
+      true,
+    );
+  });
+});
+
+describe("buildPaymentDescription", () => {
+  it("lists qty × item with kitchen and keeps the public id", () => {
+    const d = buildPaymentDescription({
+      orderPublicId: "LM-1001",
+      kitchenName: "CSK Homemade",
+      lines: [
+        { qty: 2, itemName: "Idli" },
+        { qty: 1, itemName: "Sambar" },
+      ],
+    });
+    assert.equal(d, "2× Idli, 1× Sambar · CSK Homemade · LM-1001");
+  });
+
+  it("truncates long carts with +N more and still ends with the id", () => {
+    const lines = Array.from({ length: 20 }, (_, i) => ({
+      qty: 1,
+      itemName: `VeryLongPlateName${i}-${"x".repeat(40)}`,
+    }));
+    const d = buildPaymentDescription({
+      orderPublicId: "CHK-99",
+      kitchenName: "Kitchen",
+      lines,
+      maxLen: 120,
+    });
+    assert.ok(d.length <= 120);
+    assert.match(d, /CHK-99$/);
+    assert.match(d, /\+\d+ more|…/);
+  });
+
+  it("uses summary for catering-style links", () => {
+    const d = buildPaymentDescription({
+      orderPublicId: "CAT-AB12",
+      kitchenName: "Amma Kitchen",
+      summary: "Party advance · 40× Veg thali",
+    });
+    assert.equal(d, "Party advance · 40× Veg thali · Amma Kitchen · CAT-AB12");
+  });
+});
 
 describe("MockPaymentProvider", () => {
   it("creates deterministic mock txn and payment URL", async () => {
@@ -107,6 +160,7 @@ describe("RazorpayPaymentProvider", () => {
       assert.equal(sent[0].reference_id, "CAT-AB12-B1");
       assert.equal(sent[0].callback_url, "https://web.example/catering/bookings/CAT-AB12");
       assert.equal((sent[0].notes as Record<string, string>).orderPublicId, "CAT-AB12");
+      assert.equal(sent[0].description, "LocalMeals CAT-AB12");
     } finally {
       globalThis.fetch = realFetch;
     }
@@ -121,21 +175,58 @@ describe("RazorpayPaymentProvider", () => {
     assert.equal(mock.gatewayTxnId, "mock_txn_CAT-AB12-A1");
     assert.equal(mock.paymentUrl, "http://web/catering/bookings/CAT-AB12?txn=mock_txn_CAT-AB12-A1");
   });
+
+  it("sends a customer-facing item description on the Payment Link", async () => {
+    process.env.RAZORPAY_KEY_ID = "rzp_test_k";
+    process.env.RAZORPAY_KEY_SECRET = "rzp_test_s";
+    let sent: Record<string, unknown> = {};
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      sent = JSON.parse(String(init?.body ?? "{}"));
+      return new Response(JSON.stringify({ id: "plink_d", short_url: "https://rzp.io/d" }), {
+        status: 200,
+      });
+    }) as typeof fetch;
+    try {
+      const description = buildPaymentDescription({
+        orderPublicId: "LM-42",
+        kitchenName: "CSK Homemade",
+        lines: [{ qty: 2, itemName: "Idli" }],
+      });
+      await new RazorpayPaymentProvider().createPayment({
+        orderPublicId: "LM-42",
+        amountPaise: 2000,
+        customerMobile: "+919840111111",
+        idempotencyKey: "k-desc",
+        description,
+      });
+      assert.equal(sent.description, "2× Idli · CSK Homemade · LM-42");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
 });
 
 describe("RazorpayPaymentProvider refunds", () => {
-  it("always requests normal-speed refunds (no Instant Refund fee)", async () => {
+  it("uses a stable documented refund idempotency key and normal-speed refunds", async () => {
     process.env.RAZORPAY_KEY_ID = "rzp_test_k";
     process.env.RAZORPAY_KEY_SECRET = "rzp_test_s";
     const sent: Array<Record<string, unknown>> = [];
+    let refundHeader: string | null = null;
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async (_url: string, init?: RequestInit) => {
       sent.push(JSON.parse(String(init?.body ?? "{}")));
+      refundHeader = new Headers(init?.headers).get("X-Refund-Idempotency");
       return new Response(JSON.stringify({ id: "rfnd_t", payment_id: "pay_t", amount: 500 }), { status: 200 });
     }) as typeof fetch;
     try {
-      await new RazorpayPaymentProvider().refundPayment({ paymentId: "pay_t", amountPaise: 500 });
+      await new RazorpayPaymentProvider().refundPayment({
+        paymentId: "pay_t",
+        amountPaise: 500,
+        receipt: "lm_123_FOOD_ONLY",
+      });
       assert.equal(sent[0].speed, "normal");
+      assert.equal(refundHeader, "lm_123_FOOD_ONLY");
     } finally {
       globalThis.fetch = realFetch;
     }
@@ -219,6 +310,26 @@ describe("classifyPaymentWebhook", () => {
     assert.equal(e.paymentId, "pay_ok");
   });
 
+  it("retains capture currencies for payment, link and QR provider bodies", () => {
+    for (const event of ["payment.captured", "payment_link.paid", "qr_code.credited"]) {
+      const e = classifyPaymentWebhook({
+        event,
+        payload: {
+          payment: { entity: { id: "pay_currency", amount: 1000, currency: "USD" } },
+          payment_link: { entity: { id: "plink_currency", amount_paid: 1000, currency: "INR" } },
+          qr_code: { entity: { id: "qr_currency", currency: "INR" } },
+        },
+      });
+      assert.equal(e.kind, "PAYMENT_CAPTURED");
+      assert.equal(e.currency, "USD");
+    }
+    const linkOnly = classifyPaymentWebhook({
+      event: "payment_link.paid",
+      payload: { payment_link: { entity: { id: "plink_currency", amount_paid: 1000, currency: "USD" } } },
+    });
+    assert.equal(linkOnly.currency, "USD");
+  });
+
   it("payment.captured falls back to description + qr_code_id / sibling entities", () => {
     const byDesc = classifyPaymentWebhook({
       event: "payment.captured",
@@ -293,6 +404,48 @@ describe("classifyPaymentWebhook", () => {
     assert.equal(e.kind, "TRANSFER_PROCESSED");
     assert.equal(e.transferId, "trf_1");
     assert.equal(e.settlementGatewayId, "mock_settle_x");
+  });
+
+  it("retains the exact failed transfer amount, without inventing a missing amount", () => {
+    for (const amount of [1200, undefined]) {
+      const e = classifyPaymentWebhook({
+        event: "transfer.failed",
+        payload: { transfer: { entity: {
+          id: "trf_appended", amount, recipient: "acc_cook",
+          notes: { settlementId: "42" },
+        } } },
+      });
+      assert.equal(e.kind, "TRANSFER_FAILED");
+      assert.equal(e.transferId, "trf_appended");
+      assert.equal(e.amountPaise, amount);
+      assert.equal(e.notes?.settlementId, "42");
+    }
+  });
+
+  it("correlates refund.failed without a sibling payment entity", () => {
+    const e = classifyPaymentWebhook({
+      event: "refund.failed",
+      payload: { refund: { entity: {
+        id: "rfnd_failed", payment_id: "pay_original", amount: 1250,
+        receipt: "lm_42_FOOD_ONLY",
+      } } },
+    });
+    assert.equal(e.kind, "REFUND_FAILED");
+    assert.equal(e.paymentId, "pay_original");
+    assert.equal(e.amountPaise, 1250);
+    assert.equal(e.refundReceipt, "lm_42_FOOD_ONLY");
+  });
+
+  it("does not interpret closed disputes as won, and retains an explicit terminal loss", () => {
+    for (const [status, expected] of [[undefined, "closed"], ["lost", "lost"], ["won", "won"]]) {
+      const e = classifyPaymentWebhook({
+        event: "payment.dispute.closed",
+        payload: { dispute: { entity: { id: "disp_closed", payment_id: "pay_original", status } } },
+      });
+      assert.equal(e.kind, "DISPUTE");
+      assert.equal(e.status, expected);
+      assert.equal(e.paymentId, "pay_original");
+    }
   });
 
   it("classifies payout.processed", () => {

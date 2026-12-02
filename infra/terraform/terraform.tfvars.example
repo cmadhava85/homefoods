@@ -46,12 +46,17 @@ mock_payments = true
 # Route transfers to cook acc_… — leave false while RBI/PA-blocked (Mark paid)
 razorpay_route_enabled = false
 mock_whatsapp = true
+mock_logistics = false
+logistics_provider = "unconfigured" # set to shadowfax only after GCP secrets are populated
 mock_auth     = true
 auth_enforce  = true
 
 # Optional
+# --- Launch ops (set these, then terraform apply) ---
 # enable_status_page   = true                # public GCS bucket for infra/status/index.html
 # alert_email          = "you@example.com"   # creates log-based metrics + alert policies + dashboard
+# After apply: gsutil cp ../../status/index.html gs://$PROJECT_ID-localmeals-status/index.html
+# Test-fire: see docs/OBSERVABILITY.md · human checklist: docs/PENDING.md
 # alert_channels_extra = []                  # extra channel IDs (SMS / PagerDuty / Slack)
 # otel_exporter_otlp_endpoint = ""           # leave empty; keep otel_enabled=false for solo
 # confirming_stuck_ms = 900000

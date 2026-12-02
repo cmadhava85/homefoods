@@ -2,17 +2,24 @@
 
 locals {
   api_secret_env = {
-    DATABASE_URL             = "DATABASE_URL"
-    INTERNAL_JOB_TOKEN       = "INTERNAL_JOB_TOKEN"
-    AUTH_SECRET              = "AUTH_SECRET"
-    ADMIN_MOBILES            = "ADMIN_MOBILES"
-    RAZORPAY_KEY_ID          = "RAZORPAY_KEY_ID"
-    RAZORPAY_KEY_SECRET      = "RAZORPAY_KEY_SECRET"
-    RAZORPAY_WEBHOOK_SECRET  = "RAZORPAY_WEBHOOK_SECRET"
-    WHATSAPP_VERIFY_TOKEN    = "WHATSAPP_VERIFY_TOKEN"
-    WHATSAPP_ACCESS_TOKEN    = "WHATSAPP_ACCESS_TOKEN"
-    WHATSAPP_APP_SECRET      = "WHATSAPP_APP_SECRET"
-    WHATSAPP_PHONE_NUMBER_ID = "WHATSAPP_PHONE_NUMBER_ID"
+    DATABASE_URL                  = "DATABASE_URL"
+    INTERNAL_JOB_TOKEN            = "INTERNAL_JOB_TOKEN"
+    AUTH_SECRET                   = "AUTH_SECRET"
+    ADMIN_MOBILES                 = "ADMIN_MOBILES"
+    RAZORPAY_KEY_ID               = "RAZORPAY_KEY_ID"
+    RAZORPAY_KEY_SECRET           = "RAZORPAY_KEY_SECRET"
+    RAZORPAY_WEBHOOK_SECRET       = "RAZORPAY_WEBHOOK_SECRET"
+    LOGISTICS_API_KEY             = "LOGISTICS_API_KEY"
+    LOGISTICS_WEBHOOK_SECRET      = "LOGISTICS_WEBHOOK_SECRET"
+    LOGISTICS_WEBHOOK_HMAC_SECRET = "LOGISTICS_WEBHOOK_HMAC_SECRET"
+    SHADOWFAX_CLIENT_CODE         = "SHADOWFAX_CLIENT_CODE"
+    SHADOWFAX_API_TOKEN           = "SHADOWFAX_API_TOKEN"
+    SHADOWFAX_CLIENT_ID           = "SHADOWFAX_CLIENT_ID"
+    SHADOWFAX_CLIENT_SECRET       = "SHADOWFAX_CLIENT_SECRET"
+    WHATSAPP_VERIFY_TOKEN         = "WHATSAPP_VERIFY_TOKEN"
+    WHATSAPP_ACCESS_TOKEN         = "WHATSAPP_ACCESS_TOKEN"
+    WHATSAPP_APP_SECRET           = "WHATSAPP_APP_SECRET"
+    WHATSAPP_PHONE_NUMBER_ID      = "WHATSAPP_PHONE_NUMBER_ID"
   }
 
   worker_secret_env = {
@@ -75,6 +82,42 @@ resource "google_cloud_run_v2_service" "api" {
       env {
         name  = "MOCK_WHATSAPP"
         value = tostring(var.mock_whatsapp)
+      }
+      env {
+        name  = "MOCK_LOGISTICS"
+        value = tostring(var.mock_logistics)
+      }
+      env {
+        name  = "LOGISTICS_PROVIDER"
+        value = var.logistics_provider
+      }
+      env {
+        name  = "LOGISTICS_API_BASE_URL"
+        value = var.logistics_api_base_url
+      }
+      env {
+        name  = "LOGISTICS_QUOTE_PATH"
+        value = var.logistics_quote_path
+      }
+      env {
+        name  = "LOGISTICS_CREATE_PATH"
+        value = var.logistics_create_path
+      }
+      env {
+        name  = "LOGISTICS_GET_PATH"
+        value = var.logistics_get_path
+      }
+      env {
+        name  = "LOGISTICS_CANCEL_PATH"
+        value = var.logistics_cancel_path
+      }
+      env {
+        name  = "SHADOWFAX_BASE_URL"
+        value = var.shadowfax_base_url
+      }
+      env {
+        name  = "SHADOWFAX_DEFAULT_CITY"
+        value = var.shadowfax_default_city
       }
       env {
         name  = "MOCK_PAYMENTS"

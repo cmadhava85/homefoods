@@ -8,6 +8,7 @@ import { useLocale } from "@/components/LocaleProvider";
 import { loginPath, requestOtp, verifyOtp, type AuthRole } from "@/lib/auth";
 import { adminHref, isAdminUiPath } from "@/lib/adminPath";
 import { sameOriginPath } from "@/lib/safeRedirect";
+import { flagOn, useFeatureFlags } from "@/lib/features";
 import { hideCookOnboard, kitchensBrowseHref } from "@/lib/soloKitchen";
 import { validateMobile, validateOtp } from "@localmeals/i18n";
 
@@ -53,6 +54,7 @@ function LoginForm() {
   const router = useRouter();
   const { user, logout, setUser } = useAuth();
   const { t } = useLocale();
+  const flags = useFeatureFlags();
   const role = useMemo(() => parseRole(params.get("role")), [params]);
   const next = params.get("next") || undefined;
   const switchAccount = params.get("switch") === "1";
@@ -169,7 +171,15 @@ function LoginForm() {
           autoComplete="tel"
           maxLength={20}
           value={mobile}
-          onChange={(e) => setMobile(e.target.value)}
+          onChange={(e) => {
+            // No spaces (or other whitespace) in mobile — paste/type both sanitized.
+            const next = e.target.value.replace(/\s+/g, "");
+            setMobile(next);
+            if (fieldErr.mobile) setFieldErr((f) => ({ ...f, mobile: undefined }));
+          }}
+          onKeyDown={(e) => {
+            if (e.key === " " || e.key === "Spacebar") e.preventDefault();
+          }}
           placeholder="+91…"
           style={{ width: "100%" }}
           disabled={busy}
@@ -229,7 +239,7 @@ function LoginForm() {
         </button>
       </div>
 
-      {role === "COOK" && !hideCookOnboard() ? (
+      {role === "COOK" && !hideCookOnboard() && flagOn(flags, "cook_apply_enabled") ? (
         <p className="muted" style={{ marginTop: "1rem" }}>
           <Link href="/cook/onboard">{t("login.enrollCook")}</Link>
         </p>

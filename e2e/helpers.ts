@@ -8,13 +8,23 @@ const API = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:4000";
 const DATABASE_URL =
   process.env.DATABASE_URL ?? "postgres://localmeals:localmeals@127.0.0.1:5432/localmeals";
 
+/** Valid IN mobile: 10 digits starting 6–9 (validateMobile). */
 export function uniqueMobile() {
-  const n = `${Date.now()}${Math.floor(Math.random() * 1000)}`.slice(-10);
-  return `+91${n}`;
+  const tail = `${Date.now()}${Math.floor(Math.random() * 1e6)}`.replace(/\D/g, "").slice(-9);
+  return `+919${tail}`;
 }
 
 async function clearSession(page: Page) {
   await page.context().clearCookies();
+  await page.goto("about:blank");
+  await page.evaluate(() => {
+    try {
+      localStorage.clear();
+      sessionStorage.clear();
+    } catch {
+      /* ignore */
+    }
+  });
 }
 
 /** Drop today’s LUNCH cutoff lock so new pays stay PAID (not auto COOKING). */
@@ -38,17 +48,18 @@ function clearTodayLunchCutoffLock() {
 }
 
 /**
- * Keep LUNCH orderable during afternoon e2e: cut-off must be *before* delivery
- * start on the same calendar day (evening 23:59 + noon delivery = night-before).
+ * Keep LUNCH orderable during afternoon e2e under MEAL_DELIVERY_BANDS (11:00–15:30).
+ * Late wall-clock cut-off (23:50) + noon delivery ⇒ cut-off is previous night,
+ * so *today* stays open after that while tomorrow stays open until tonight 23:50.
  */
 export const E2E_OPEN_LUNCH_SETTINGS = {
   cutoffHour: 23,
   cutoffMinute: 50,
   deliveryWindow: {
-    startHour: 23,
-    startMinute: 55,
-    endHour: 23,
-    endMinute: 59,
+    startHour: 12,
+    startMinute: 0,
+    endHour: 13,
+    endMinute: 0,
   },
 } as const;
 
@@ -71,8 +82,9 @@ export async function ensureLunchCutoffOpen(page: Page) {
 
 /** Mock-auth customer login; lands on kitchen or `next`. */
 export async function loginCustomer(page: Page, mobile: string, next = `/kitchen/${CSK}`) {
+  const dest = next.startsWith("/") ? next : `/${next}`;
   await clearSession(page);
-  await page.goto(`/login?role=customer&next=${encodeURIComponent(next)}`);
+  await page.goto(`/login?role=customer&next=${encodeURIComponent(dest)}`);
   await page.getByPlaceholder("+91…").fill(mobile);
   await page.getByPlaceholder("6-digit code").fill(DEMO_OTP);
   await page.locator("main").getByRole("button", { name: "Sign in" }).click();
@@ -87,6 +99,53 @@ export async function loginCook(page: Page, next = `/cook/${CSK}`) {
   await page.getByPlaceholder("6-digit code").fill(DEMO_OTP);
   await page.locator("main").getByRole("button", { name: "Sign in" }).click();
   await expect(page).toHaveURL(new RegExp(`/cook/${CSK}`), { timeout: 20_000 });
+}
+
+/**
+ * After lunch closes, createOrder picks tomorrow — cook desk only lists today.
+ * Remount the paid line onto today’s Asia/Kolkata date and clear the LUNCH lock
+ * so Start cooking stays available.
+ */
+export function remountOrderOnToday(publicId: string) {
+  const id = publicId.replace(/'/g, "''");
+  execFileSync(
+    "psql",
+    [
+      DATABASE_URL,
+      "-v",
+      "ON_ERROR_STOP=1",
+      "-c",
+      `update orders
+         set service_date = (timezone('Asia/Kolkata', now()))::date
+       where public_id = '${id}';
+       delete from cutoff_locks cl
+       using cook_profiles cp
+       where cl.cook_id = cp.id
+         and cp.slug_handle = '${CSK}'
+         and cl.meal_type = 'LUNCH'
+         and cl.service_date = (timezone('Asia/Kolkata', now()))::date;`,
+    ],
+    { stdio: "pipe" },
+  );
+}
+
+/** Turn on reviews for e2e paths that assert the post-delivery form (MVP default is off). */
+export function enableReviewsForE2e() {
+  execFileSync(
+    "psql",
+    [
+      DATABASE_URL,
+      "-v",
+      "ON_ERROR_STOP=1",
+      "-c",
+      `update platform_feature_flags
+          set enabled = true,
+              updated_at = now(),
+              updated_by = 'e2e'
+        where key = 'reviews_enabled';`,
+    ],
+    { stdio: "pipe" },
+  );
 }
 
 /**
@@ -124,6 +183,7 @@ export async function saveCheckoutAddress(page: Page, line1?: string) {
   const label = line1 ?? `PW E2E ${Date.now().toString().slice(-6)}`;
   await expect(page.getByText(/Deliver to/i).first()).toBeVisible({ timeout: 20_000 });
 
+  // Empty state may already open the add form (no radio list yet).
   const saveAddr = page.getByRole("button", { name: /Save address/i }).first();
   if (!(await saveAddr.isVisible().catch(() => false))) {
     await page.getByRole("button", { name: /Add address/i }).first().click();
@@ -133,7 +193,7 @@ export async function saveCheckoutAddress(page: Page, line1?: string) {
   await addForm.locator("#checkout-line1").fill(label);
   await addForm.locator("#checkout-pin").fill("600119");
   await saveAddr.click();
-  await expect(page.locator(".checkout-address select").first()).toContainText(label, {
+  await expect(page.locator(".checkout-address").getByText(label).first()).toBeVisible({
     timeout: 10_000,
   });
   return label;

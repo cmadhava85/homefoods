@@ -71,7 +71,11 @@ export const AdminApproveCookBody = z
   })
   .describe("Approval confirmation");
 export const AdminTicketPatchBody = z
-  .object({ category: TicketCategory.optional(), status: TicketStatus.optional() })
+  .object({
+    category: TicketCategory.optional(),
+    status: TicketStatus.optional(),
+    owner: z.enum(["COOK", "PLATFORM"]).optional(),
+  })
   .describe("Fields to change (at least one)");
 export const AdminPayoutDetailsBody = z
   .object({
@@ -144,6 +148,17 @@ export const AdminPricingBody = z
     message: "platformFeePaise or cookCommissionBps required",
   })
   .describe("Platform pricing (at least one field)");
+export const AdminSessionPolicyBody = z
+  .object({
+    customerHours: z.number().int().min(1).max(168).optional().describe("Customer JWT / cookie lifetime in hours"),
+    cookHours: z.number().int().min(1).max(168).optional().describe("Cook desk JWT / cookie lifetime in hours"),
+    adminHours: z.number().int().min(1).max(168).optional().describe("Admin JWT / cookie lifetime in hours"),
+  })
+  .refine(
+    (b) => b.customerHours !== undefined || b.cookHours !== undefined || b.adminHours !== undefined,
+    { message: "customerHours, cookHours, or adminHours required" },
+  )
+  .describe("Session lifetimes by role (at least one field)");
 export const AdminCookCommissionBody = z
   .object({
     commissionBps: z
@@ -454,6 +469,18 @@ const Pricing = z
   })
   .describe("Platform fee + default cook commission");
 
+const SessionPolicy = z
+  .object({
+    customerHours: z.number().int().min(1).max(168),
+    cookHours: z.number().int().min(1).max(168),
+    adminHours: z.number().int().min(1).max(168),
+    minHours: z.number().int().min(1).max(168),
+    maxHours: z.number().int().min(1).max(168),
+    updatedAt: Timestamp.nullable(),
+    updatedBy: Text(80).nullable(),
+  })
+  .describe("JWT / lm_session lifetimes by role (hours)");
+
 const Tags = ["Admin"];
 
 export const adminOperations = defineOperations([
@@ -694,6 +721,25 @@ export const adminOperations = defineOperations([
     access: "admin",
     body: AdminPricingBody,
     response: Pricing,
+  },
+  {
+    method: "get",
+    path: "/admin/session-policy",
+    operationId: "adminGetSessionPolicy",
+    summary: "JWT / cookie lifetimes for customer, cook, and admin sessions",
+    tags: Tags,
+    access: "admin",
+    response: SessionPolicy,
+  },
+  {
+    method: "patch",
+    path: "/admin/session-policy",
+    operationId: "adminSetSessionPolicy",
+    summary: "Change session lifetimes by role (applies to newly issued tokens only)",
+    tags: Tags,
+    access: "admin",
+    body: AdminSessionPolicyBody,
+    response: SessionPolicy,
   },
   {
     method: "post",

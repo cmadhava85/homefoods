@@ -14,7 +14,7 @@ export function SiteFooter() {
   const flags = useFeatureFlags();
   const platformFeePaise = usePlatformFeePaise();
   const browse = kitchensBrowseHref();
-  const showEnroll = !hideCookOnboard();
+  const showEnroll = !hideCookOnboard() && flagOn(flags, "cook_apply_enabled");
   const customer = user?.role === "CUSTOMER";
   const ordersHref = customer ? "/orders" : "/login?role=customer&next=/orders";
   const familyHref = customer ? "/family" : "/login?role=customer&next=/family";
@@ -60,7 +60,7 @@ export function SiteFooter() {
               <li>
                 <Link href={ordersHref}>{t("footer.myOrders")}</Link>
               </li>
-              {customer ? (
+              {customer && flagOn(flags, "favorites_enabled") ? (
                 <li>
                   <Link href="/account">{t("footer.favorites")}</Link>
                 </li>

@@ -9,6 +9,8 @@ Per-table schedule for LocalMeals (DPDP purpose limitation, tax/bookkeeping, Raz
 | `admin_action_log` | Payloads scrubbed after **180 d**; rows kept | Audit trail | Redact mobile-like JSON keys; do not delete rows by default |
 | `support_tickets` | Customer mobile redacted **180 d after resolve/close** | Support + DPDP minimisation | Null `customer_mobile`; keep summary / order FK |
 | `outbox` (processed) | **180 d** | Ephemeral delivery | Hard delete processed rows |
+| `webhook_inbox` (processed) | **180 d after processing** | Verified provider payload and recovery evidence (contains customer data) | Hard delete completed receipts; unresolved/dead-letter receipts are retained for operator recovery |
+| `whatsapp_delivery_events` | **180 d** | Send/delivery reconciliation and failure investigation | Hard delete |
 | `auth_otps` | At `expires_at` | Auth hygiene | Hard delete |
 | `auth_revocations` | **8 d** | Session revoke window | Hard delete |
 | `wa_checkout_sessions` | At `expires_at` | Checkout hygiene | Hard delete |

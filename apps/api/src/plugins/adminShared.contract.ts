@@ -55,6 +55,7 @@ export const TicketCategory = z.enum([
   "OTHER",
 ]);
 export const TicketStatus = z.enum(["OPEN", "RESOLVED", "CLOSED"]);
+export const TicketOwner = z.enum(["COOK", "PLATFORM"]);
 export const PaymentMethod = z.enum(["LINK", "UPI_QR", "CREDIT"]).describe("How the order is paid");
 export const AdType = z.enum(["KITCHEN_BOOST", "EXTERNAL"]);
 export const AdStatus = z.enum(["DRAFT", "ACTIVE", "PAUSED", "ENDED"]);
@@ -182,6 +183,7 @@ export const SupportTicketRow = z
     cookId: Uuid.nullable(),
     customerMobile: StoredMobile.nullable(),
     category: TicketCategory,
+    owner: TicketOwner,
     status: TicketStatus,
     source: Text(40),
     summary: Text(4000),

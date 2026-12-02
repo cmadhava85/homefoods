@@ -84,6 +84,16 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
       });
       if (!row) throw new Error("settlement row missing after upsert");
 
+      if (row.orderCount > 0 && row.status === "PENDING_TRANSFER") {
+        if (!row.gatewayBatchId) {
+          await tx
+            .update(settlements)
+            .set({ gatewayBatchId: `eod_pending_${row.id}_${settleDate.replaceAll("-", "")}` })
+            .where(eq(settlements.id, row.id));
+        }
+        return { blockedByPendingTransfer: true as const, settlementId: row.id };
+      }
+
       const claimedOrders = await tx
         .update(orders)
         .set({ settlementId: row.id, updatedAt: new Date() })
@@ -128,6 +138,7 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
         .where(eq(settlements.id, row.id))
         .returning();
       return {
+        blockedByPendingTransfer: false as const,
         draft: updated,
         previousGatewayBatchId: row.gatewayBatchId,
         isAppend: row.orderCount > 0,
@@ -138,6 +149,14 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
     });
     if (!claim) {
       skipped.push({ cookId, businessDate: settleDate, reason: "already_claimed" });
+      continue;
+    }
+    if (claim.blockedByPendingTransfer) {
+      skipped.push({
+        cookId,
+        settlementId: claim.settlementId,
+        reason: "transfer_reconciliation_required",
+      });
       continue;
     }
     const { draft, isAppend, addNet, addFees, previousGatewayBatchId } = claim;
@@ -157,6 +176,7 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
     let gatewayBatchId = `local_settle_${cookId.slice(0, 8)}_${settleDate}`;
     let status = "COMPLETED";
     let transferError: string | null = null;
+    let attemptRef: string | null = null;
 
     const accountId = cook?.payoutBeneficiaryRef?.trim();
     const routeEnabled = isRazorpayRouteEnabled();
@@ -183,6 +203,14 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
     } else {
       try {
         const settleTraceId = newTraceId();
+        attemptRef = `eod_${draft.id}_${settleDate.replaceAll("-", "")}_${draft.orderCount}_${transferPaise}`;
+        // A crash after Razorpay accepts the transfer must leave a durable marker that
+        // subsequent EOD runs can recognize instead of submitting another transfer.
+        await db
+          .update(settlements)
+          .set({ gatewayBatchId: attemptRef, status: "PENDING_TRANSFER" })
+          .where(eq(settlements.id, draft.id));
+        gatewayBatchId = attemptRef;
         log.info(
           {
             event: LogEvent.THIRD_PARTY_REQUEST,
@@ -202,6 +230,7 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
           amountPaise: transferPaise,
           notes: {
             settlementId: String(draft.id),
+            attemptRef,
             businessDate: settleDate,
             cookId,
             orderCount: String(settledOrders.length),
@@ -218,12 +247,14 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
             : "TRANSFER_INITIATED";
       } catch (e) {
         transferError = (e as Error).message;
-        status = "TRANSFER_FAILED";
-        if (!isMockPayments()) {
+        const statusCode = Number((e as { statusCode?: number }).statusCode);
+        const definiteRejection = statusCode >= 400 && statusCode < 500;
+        status = definiteRejection ? "TRANSFER_FAILED" : "PENDING_TRANSFER";
+        if (!isMockPayments() || status === "PENDING_TRANSFER") {
           skipped.push({
             cookId,
             settlementId: draft.id,
-            reason: "transfer_failed",
+            reason: definiteRejection ? "transfer_failed" : "transfer_ambiguous",
             error: transferError,
           });
         }
@@ -241,13 +272,37 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
     const [batch] = await db
       .update(settlements)
       .set({
-        gatewayBatchId: isAppend && previousGatewayBatchId ? previousGatewayBatchId : gatewayBatchId,
-        status:
-          status === "AWAITING_MANUAL_PAY"
+        gatewayBatchId: attemptRef
+          ? sql`case
+              when ${settlements.gatewayBatchId} = ${attemptRef}
+                and ${settlements.status} = 'PENDING_TRANSFER'
+              then ${gatewayBatchId}
+              else ${settlements.gatewayBatchId}
+            end`
+          : status === "PENDING_TRANSFER"
+            ? gatewayBatchId
+            : isAppend && previousGatewayBatchId
+              ? previousGatewayBatchId
+              : gatewayBatchId,
+        status: attemptRef
+          ? sql`case
+              when ${settlements.gatewayBatchId} = ${attemptRef}
+                and ${settlements.status} = 'PENDING_TRANSFER'
+              then ${status}
+              else ${settlements.status}
+            end`
+          : status === "AWAITING_MANUAL_PAY"
             ? sql`case when ${settledInFull} then 'MANUAL_PAID' else 'AWAITING_MANUAL_PAY' end`
             : status,
         clawbackPaise: sql`${settlements.clawbackPaise} + ${clawbackPaise}`,
-        paidPaise: sql`${settlements.paidPaise} + ${routePaidPaise}`,
+        paidPaise: attemptRef
+          ? sql`${settlements.paidPaise} + case
+              when ${settlements.gatewayBatchId} = ${attemptRef}
+                and ${settlements.status} = 'PENDING_TRANSFER'
+              then ${routePaidPaise}
+              else 0
+            end`
+          : sql`${settlements.paidPaise} + ${routePaidPaise}`,
         netPaise: sql`greatest(0, ${settlements.netPaise} - ${clawbackPaise})`,
         ...(status === "AWAITING_MANUAL_PAY"
           ? {
@@ -258,16 +313,17 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
       .where(eq(settlements.id, draft.id))
       .returning();
 
+    if (!batch) throw new Error(`Settlement ${draft.id} disappeared during EOD update`);
     await db.insert(cookLedger).values({
       cookId,
       settlementId: batch.id,
-      entryType: status === "TRANSFER_FAILED" ? "EOD_TRANSFER_FAILED" : "EOD_CREDIT",
+      entryType: batch.status === "TRANSFER_FAILED" ? "EOD_TRANSFER_FAILED" : "EOD_CREDIT",
       amountPaise: transferPaise,
       note: [
         `${isAppend ? "Catch-up" : "Settlement"} ${settleDate} · ${settledOrders.length} orders`,
         addFees > 0 ? `commission −₹${(addFees / 100).toFixed(2)}` : null,
         clawbackPaise > 0 ? `clawback −₹${(clawbackPaise / 100).toFixed(0)}` : null,
-        gatewayBatchId,
+        batch.gatewayBatchId,
         transferError ? `err: ${transferError}` : null,
       ]
         .filter(Boolean)
@@ -281,8 +337,8 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
       netPaise: batch.netPaise,
       clawbackPaise: batch.clawbackPaise,
       orderCount: settledOrders.length,
-      gatewayBatchId,
-      status,
+      gatewayBatchId: batch.gatewayBatchId,
+      status: batch.status,
       transferError,
       append: isAppend,
     });
@@ -294,13 +350,19 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
       netPaise: batch.netPaise,
       clawbackPaise: batch.clawbackPaise,
       orderCount: settledOrders.length,
-      status,
-      gatewayBatchId,
+      status: batch.status,
+      gatewayBatchId: batch.gatewayBatchId,
     };
-    if (status === "TRANSFER_FAILED" || status === "MISSING_PAYOUT_ACCOUNT") {
+    if (
+      batch.status === "TRANSFER_FAILED" ||
+      batch.status === "PENDING_TRANSFER" ||
+      batch.status === "MISSING_PAYOUT_ACCOUNT"
+    ) {
       log.error(
         { event: LogEvent.SETTLEMENT_BATCH_FAILED, ...settleFields, transferError },
-        "settlement batch failed",
+        batch.status === "PENDING_TRANSFER"
+          ? "settlement transfer requires reconciliation"
+          : "settlement batch failed",
       );
     } else {
       log.info(
@@ -309,7 +371,12 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
       );
     }
 
-    if (cook && status !== "TRANSFER_FAILED" && status !== "MISSING_PAYOUT_ACCOUNT") {
+    if (
+      cook &&
+      batch.status !== "TRANSFER_FAILED" &&
+      batch.status !== "PENDING_TRANSFER" &&
+      batch.status !== "MISSING_PAYOUT_ACCOUNT"
+    ) {
       const feeLine = addFees > 0 ? ` (after ₹${(addFees / 100).toFixed(2)} LocalMeals commission)` : "";
       const clawLine =
         clawbackPaise > 0
@@ -317,11 +384,11 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
           : "";
       await getWhatsAppProvider().send({
         to: cook.mobileNumber,
-        body: `${isAppend ? "Catch-up" : "EOD"} settlement ${settleDate}: ${settledOrders.length} orders · ₹${(transferPaise / 100).toFixed(2)}${feeLine}${clawLine} · ref ${gatewayBatchId}`,
+        body: `${isAppend ? "Catch-up" : "EOD"} settlement ${settleDate}: ${settledOrders.length} orders · ₹${(transferPaise / 100).toFixed(2)}${feeLine}${clawLine} · ref ${batch.gatewayBatchId}`,
       });
     }
 
-    if (status !== "TRANSFER_FAILED" || isMockPayments()) {
+    if (batch.status !== "TRANSFER_FAILED" || isMockPayments()) {
       batches.push(batch);
     }
   }

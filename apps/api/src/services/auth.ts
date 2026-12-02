@@ -17,7 +17,6 @@ export type SessionUser = {
 type TokenPayload = SessionUser & { exp: number; iat: number };
 
 const OTP_TTL_MS = 10 * 60 * 1000;
-const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
 const OTP_REQUEST_WINDOW_MS = 15 * 60 * 1000;
 const OTP_REQUEST_MAX = 5;
@@ -99,16 +98,23 @@ function fromB64url(input: string) {
 }
 
 /** Signed token — survives API restarts; logout revokes via auth_revocations. */
-function issueToken(user: SessionUser) {
+function issueToken(user: SessionUser, ttlMs: number) {
   const now = Date.now();
   const payload: TokenPayload = {
     ...user,
     iat: now,
-    exp: now + SESSION_TTL_MS,
+    exp: now + ttlMs,
   };
   const body = b64url(JSON.stringify(payload));
   const sig = createHmac("sha256", authSecret()).update(body).digest("base64url");
   return `${body}.${sig}`;
+}
+
+/** Admin → Features session policy (per role); falls back to SESSION_TTL_HOURS / 24h. */
+async function sessionTtlMs(db: Db, role: AuthRole): Promise<number> {
+  const { sessionTtlHoursForRole } = await import("./platformSettings.js");
+  const hours = await sessionTtlHoursForRole(db, role);
+  return hours * 60 * 60 * 1000;
 }
 
 function parseTokenRaw(token: string): { user: SessionUser; iat: number } | null {
@@ -308,6 +314,8 @@ async function resolveUser(
         fullName: "Guest",
         primaryAddress: "Address on file",
         pinCode: "600119",
+        // Match ensureCustomerUser — column default is still "ta" for older rows.
+        preferredLanguage: "en",
         segment: "BACHELOR",
       })
       .returning();
@@ -337,11 +345,12 @@ export async function verifyOtp(
       .where(and(eq(authOtps.mobileNumber, mobile), eq(authOtps.role, input.role)))
       .catch(() => undefined);
     const user = await resolveUser(db, input.role, mobile);
-    const token = issueToken(user);
+    const ttlMs = await sessionTtlMs(db, input.role);
+    const token = issueToken(user, ttlMs);
     return {
       token,
       user,
-      expiresInSec: SESSION_TTL_MS / 1000,
+      expiresInSec: ttlMs / 1000,
     };
   }
 
@@ -407,12 +416,13 @@ export async function verifyOtp(
   }
 
   const user = await resolveUser(db, input.role, mobile);
-  const token = issueToken(user);
+  const ttlMs = await sessionTtlMs(db, input.role);
+  const token = issueToken(user, ttlMs);
 
   return {
     token,
     user,
-    expiresInSec: SESSION_TTL_MS / 1000,
+    expiresInSec: ttlMs / 1000,
   };
 }
 
@@ -509,7 +519,7 @@ function cookieSecure() {
 }
 
 /** HttpOnly session cookie — Path=/ so Next `/lm-api` proxy keeps it first-party. */
-export function sessionCookieHeader(token: string, maxAgeSec = SESSION_TTL_MS / 1000) {
+export function sessionCookieHeader(token: string, maxAgeSec = 24 * 60 * 60) {
   const parts = [
     `${SESSION_COOKIE}=${encodeURIComponent(token)}`,
     "Path=/",

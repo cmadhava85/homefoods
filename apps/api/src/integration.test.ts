@@ -5,7 +5,14 @@ import { buildApp } from "./app.js";
 import { closeDb, createDb, cookProfiles } from "@localmeals/db";
 import { eq } from "drizzle-orm";
 import { appZoneDateTime, assertCanAcceptPaidOrders, serviceDateISO } from "@localmeals/domain";
-import { customerWithAddress, loginAdmin, loginCook, testMobile, OPEN_LUNCH_MEAL_SETTINGS } from "./testHelpers.js";
+import {
+  customerWithAddress,
+  loginAdmin,
+  loginCook,
+  openLunchMenu,
+  testMobile,
+  OPEN_LUNCH_MEAL_SETTINGS,
+} from "./testHelpers.js";
 
 process.env.LUNCH_CUTOFF_HOUR = "23";
 process.env.LUNCH_CUTOFF_MINUTE = "59";
@@ -19,6 +26,7 @@ describe("MVP-1 integration", () => {
   let cookHeaders: { authorization: string };
   let adminHeaders: { authorization: string };
   let menuItemId = 1;
+  let orderServiceDate = "";
   let gatewayTxnId = "";
   let orderId = 0;
   let publicId = "";
@@ -36,13 +44,9 @@ describe("MVP-1 integration", () => {
       payload: OPEN_LUNCH_MEAL_SETTINGS,
     });
     assert.equal(cut.statusCode, 200, cut.body);
-    let menu = await app.inject({ method: "GET", url: "/kitchens/csk-homemade-delights/menu" });
-    assert.equal(menu.statusCode, 200);
-    if (!menu.json().menus?.[0]) {
-      // Service date rolled — re-seed via db package CLI is preferred; fail clearly
-      assert.fail("No menu for csk-homemade-delights today — run npm run db:seed");
-    }
-    menuItemId = menu.json().menus[0].id;
+    const open = await openLunchMenu(app, "csk-homemade-delights");
+    menuItemId = open.menuItemId;
+    orderServiceDate = open.serviceDate;
   });
 
   after(async () => {
@@ -72,6 +76,7 @@ describe("MVP-1 integration", () => {
       qty: 1,
       spice: "NORMAL" as const,
       addressId,
+      serviceDate: orderServiceDate,
     };
     const a = await app.inject({ method: "POST", url: "/orders", headers, payload });
     assert.equal(a.statusCode, 200, a.body);
@@ -185,9 +190,10 @@ describe("MVP-1 integration", () => {
   });
 
   it("late request + late-approve creates payable order; FSSAI gate blocks unpaid kitchen", async () => {
-    // Freeze "now" at 10:00 IST today (Date only — timers/DB keep running): cut-off 00:00 has passed
-    // and late orders (closing 19:00 for a 23:00 drop) are open, whatever time CI runs.
-    mock.timers.enable({ apis: ["Date"], now: appZoneDateTime(serviceDateISO(), 10, 0) });
+    // Freeze at 09:00 IST: cut-off 00:00 passed; late still open until deliveryStart−4h (10:00 for 14:00 drop).
+    // Delivery must stay inside MEAL_DELIVERY_BANDS.LUNCH (11:00–15:30).
+    const today = serviceDateISO();
+    mock.timers.enable({ apis: ["Date"], now: appZoneDateTime(today, 9, 0) });
     const openLate = await app.inject({
       method: "PATCH",
       url: "/cooks/csk-homemade-delights/meal-settings/LUNCH",
@@ -196,16 +202,39 @@ describe("MVP-1 integration", () => {
         cutoffHour: 0,
         cutoffMinute: 0,
         deliveryWindow: {
-          startHour: 23,
+          startHour: 14,
           startMinute: 0,
-          endHour: 23,
-          endMinute: 45,
+          endHour: 15,
+          endMinute: 0,
         },
       },
     });
     assert.equal(openLate.statusCode, 200, openLate.body);
 
     try {
+      // Late requests use today's menu (not the next-open browse day).
+      const todayMenu = await app.inject({
+        method: "GET",
+        url: `/kitchens/csk-homemade-delights/menu?date=${today}`,
+      });
+      assert.equal(todayMenu.statusCode, 200, todayMenu.body);
+      let lateMenuItemId = todayMenu.json().menus?.[0]?.id as number | undefined;
+      if (!lateMenuItemId) {
+        const added = await app.inject({
+          method: "POST",
+          url: "/cooks/csk-homemade-delights/menu",
+          headers: cookHeaders,
+          payload: {
+            itemName: `Late plate ${Date.now()}`,
+            priceRupees: 80,
+            isVeg: true,
+            serviceDate: today,
+          },
+        });
+        assert.equal(added.statusCode, 201, added.body);
+        lateMenuItemId = added.json().id as number;
+      }
+
       const { mobile: lateMobile, addressId, headers: lateHeaders } =
         await customerWithAddress(app);
       const requested = await app.inject({
@@ -215,7 +244,7 @@ describe("MVP-1 integration", () => {
         payload: {
           customerMobile: lateMobile,
           cookSlug: "csk-homemade-delights",
-          menuItemId,
+          menuItemId: lateMenuItemId,
           qty: 1,
           addressId,
         },
@@ -269,15 +298,25 @@ describe("MVP-1 integration", () => {
     const save = await app.inject({
       method: "POST",
       url: "/webhooks/whatsapp",
-      payload: { from: mobile, text: "Save HOME Integration Tower 1, Flat 2" },
+      payload: { from: mobile, text: "Save HOME Integration Tower 1, Flat 2", locale: "en" },
     });
     assert.equal(save.statusCode, 200, save.body);
     assert.equal(save.json().intent, "SAVE_ADDRESS");
 
+    const review = await app.inject({
+      method: "POST",
+      url: "/webhooks/whatsapp",
+      payload: { from: mobile, text: "Order csk-homemade-delights 1 HOME", locale: "en" },
+    });
+    assert.equal(review.statusCode, 200);
+    assert.equal(review.json().intent, "ORDER");
+    assert.ok(review.json().review, review.body);
+    assert.equal(review.json().publicId, undefined);
+
     const res = await app.inject({
       method: "POST",
       url: "/webhooks/whatsapp",
-      payload: { from: mobile, text: "Order csk-homemade-delights 1 HOME" },
+      payload: { from: mobile, text: "Confirm order", locale: "en" },
     });
     assert.equal(res.statusCode, 200);
     assert.equal(res.json().intent, "ORDER");
@@ -289,27 +328,55 @@ describe("MVP-1 integration", () => {
     await app.inject({
       method: "POST",
       url: "/webhooks/whatsapp",
-      payload: { from: mobile, text: "Save HOME Guided Tower 1" },
+      payload: { from: mobile, text: "Save HOME Guided Tower 1", locale: "en" },
     });
 
     const menu = await app.inject({
       method: "POST",
       url: "/webhooks/whatsapp",
-      payload: { from: mobile, text: "Menu csk-homemade-delights" },
+      payload: { from: mobile, text: "Menu csk-homemade-delights", locale: "en" },
     });
     assert.equal(menu.statusCode, 200, menu.body);
     assert.equal(menu.json().intent, "MENU");
-    assert.match(menu.json().replies[0].body, /Reply 1|tap below/i);
+    assert.match(menu.json().replies[0].body, /Reply 1|tap below|1\./i);
 
-    const pick = await app.inject({
+    const item = await app.inject({
       method: "POST",
       url: "/webhooks/whatsapp",
-      payload: { from: mobile, text: "1" },
+      payload: { from: mobile, text: "1", locale: "en" },
     });
-    assert.equal(pick.statusCode, 200, pick.body);
-    // Digit pick completes as ORDER/LATE with Pay link
-    assert.ok(["ORDER", "LATE", "PICK"].includes(pick.json().intent), pick.body);
-    assert.ok(pick.json().publicId || pick.json().pendingApproval, pick.body);
-    assert.match(pick.json().replies[0].body, /Pay |Late request/i);
+    assert.equal(item.statusCode, 200, item.body);
+    assert.equal(item.json().needQuantity, true, item.body);
+
+    const qty = await app.inject({
+      method: "POST",
+      url: "/webhooks/whatsapp",
+      payload: { from: mobile, text: "1", locale: "en" },
+    });
+    assert.equal(qty.statusCode, 200, qty.body);
+
+    // Fulfillment step or review — then confirm to create the payable order
+    let step = qty.json();
+    if (step.needFulfillment) {
+      const fulfill = await app.inject({
+        method: "POST",
+        url: "/webhooks/whatsapp",
+        payload: { from: mobile, text: "1", locale: "en" },
+      });
+      assert.equal(fulfill.statusCode, 200, fulfill.body);
+      step = fulfill.json();
+    }
+    if (step.review) {
+      const confirm = await app.inject({
+        method: "POST",
+        url: "/webhooks/whatsapp",
+        payload: { from: mobile, text: "Confirm order", locale: "en" },
+      });
+      assert.equal(confirm.statusCode, 200, confirm.body);
+      step = confirm.json();
+    }
+    assert.ok(["ORDER", "LATE", "PICK"].includes(step.intent), JSON.stringify(step));
+    assert.ok(step.publicId || step.pendingApproval, JSON.stringify(step));
+    assert.match(step.replies[0].body, /Pay |Late request/i);
   });
 });

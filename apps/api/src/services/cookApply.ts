@@ -62,6 +62,12 @@ export type CookApplyInput = {
  * Ops reviews FSSAI + payout in Admin before LIVE.
  */
 export async function applyAsCook(db: Db, input: CookApplyInput) {
+  const { assertFeatureEnabled } = await import("./featureFlags.js");
+  await assertFeatureEnabled(
+    db,
+    "cook_apply_enabled",
+    "Cook enrollment is temporarily closed — check back later",
+  );
   if (!input.acceptedKitchenStandards) {
     throw DomainError.badRequest("Accept the kitchen standards to apply");
   }

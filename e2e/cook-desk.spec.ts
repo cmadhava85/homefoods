@@ -3,8 +3,10 @@ import {
   CSK,
   clickCookStatus,
   customerPaidDayOrder,
+  enableReviewsForE2e,
   loginCook,
   loginCustomer,
+  remountOrderOnToday,
 } from "./helpers";
 
 function lineCard(page: import("@playwright/test").Page, publicId: string) {
@@ -17,11 +19,14 @@ test.describe("cook desk", () => {
   test("Start cooking on a freshly paid order", async ({ page }) => {
     const { publicId } = await customerPaidDayOrder(page);
     expect(publicId).toBeTruthy();
+    remountOrderOnToday(publicId!);
 
     await loginCook(page);
     await expect(page.getByRole("tab", { name: /Today’s run|Today's run/i })).toBeVisible({
       timeout: 15_000,
     });
+    // Active includes PAID; prefer it so later CTAs stay mounted after Start cooking.
+    await page.getByRole("tab", { name: /Active/i }).click();
 
     await clickCookStatus(page, "Start cooking", "cooking", publicId);
     await expect(lineCard(page, publicId!).getByRole("button", { name: "Mark packed", exact: true })).toBeVisible({
@@ -33,9 +38,12 @@ test.describe("cook desk", () => {
   test("PAID → cooking → packed → dispatch → delivered; customer can review", async ({
     page,
   }) => {
+    enableReviewsForE2e();
     const { mobile, publicId } = await customerPaidDayOrder(page);
     expect(publicId).toBeTruthy();
+    remountOrderOnToday(publicId!);
     await loginCook(page);
+    await page.getByRole("tab", { name: /Active/i }).click();
 
     await clickCookStatus(page, "Start cooking", "cooking", publicId);
     await clickCookStatus(page, "Mark packed", "pack", publicId);

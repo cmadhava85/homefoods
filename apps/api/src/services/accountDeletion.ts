@@ -39,6 +39,12 @@ function tombstoneMobile() {
  * WhatsApp sessions) is deleted, and all existing sessions are revoked.
  */
 export async function deleteCustomerAccount(db: Db, mobile: string) {
+  const { assertFeatureEnabled } = await import("./featureFlags.js");
+  await assertFeatureEnabled(
+    db,
+    "account_deletion_enabled",
+    "Account deletion is temporarily paused — contact support to close your account",
+  );
   const cook = await db.query.cookProfiles.findFirst({
     where: eq(cookProfiles.mobileNumber, mobile),
     columns: { id: true },

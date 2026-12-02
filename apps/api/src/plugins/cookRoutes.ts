@@ -7,7 +7,7 @@ import {
   listPendingCancelRequests,
   listPendingLateOrders,
 } from "../services/orders.js";
-import { createCookTicket } from "../services/admin.js";
+import { createCookTicket, listCookTickets } from "../services/admin.js";
 import {
   addCookMenuItem,
   advanceOrderKitchenStatus,
@@ -105,6 +105,20 @@ app.get("/cooks/:slug/reviews", async (req, reply) => {
   }
 });
 
+app.get("/cooks/:slug/tickets", async (req, reply) => {
+  const { slug } = SlugParams.parse(req.params);
+  try {
+    assertKitchenStaff(req, slug);
+    const cook = await db.query.cookProfiles.findFirst({
+      where: (t, { eq: e }) => e(t.slugHandle, slug),
+    });
+    if (!cook) return reply.code(404).send({ error: "Kitchen not found" });
+    return { tickets: await listCookTickets(db, cook.id) };
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
 app.post("/cooks/:slug/tickets", async (req, reply) => {
   const { slug } = SlugParams.parse(req.params);
   const body = CookTicketBody.parse(req.body ?? {});
@@ -121,7 +135,13 @@ app.post("/cooks/:slug/tickets", async (req, reply) => {
       category: body.category,
       orderPublicId: body.orderPublicId,
     });
-    return { ok: true as const, ticketId: ticket.id, status: ticket.status, source: ticket.source };
+    return {
+      ok: true as const,
+      ticketId: ticket.id,
+      status: ticket.status,
+      source: ticket.source,
+      owner: ticket.owner,
+    };
   } catch (e) {
     return sendCaughtError(reply, e);
   }
@@ -586,7 +606,7 @@ app.post("/orders/:publicId/dispatch", async (req, reply) => {
   }
 });
 
-/** Partner mock / ops: ASSIGNING_RIDER → DISPATCHED when rider is found. */
+/** Legacy action is retained, but only the carrier can confirm partner pickup. */
 app.post("/orders/:publicId/rider-assigned", async (req, reply) => {
   const { publicId } = OrderParams.parse(req.params);
   try {

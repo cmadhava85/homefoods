@@ -288,6 +288,41 @@
       "when": 1732550400000,
       "tag": "0040_payment_integrity",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1732554000000,
+      "tag": "0041_webhook_recovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1732557600000,
+      "tag": "0042_partner_logistics_reconciliation",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1732561200000,
+      "tag": "0043_checkout_idempotency_fingerprint",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1732564800000,
+      "tag": "0044_whatsapp_outbound_attempts",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1732568400000,
+      "tag": "0045_ticket_owner",
+      "breakpoints": true
     }
   ]
 }

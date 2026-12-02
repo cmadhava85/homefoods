@@ -38,6 +38,17 @@ const thresholds = ["lines", "branches", "functions"]
   .filter((k) => opt(k) != null)
   .map((k) => `--test-coverage-${k}=${opt(k)}`);
 
+const env = {
+  ...process.env,
+  // Match CI: no solo overlay; mock payments/WA even if local `.env` says otherwise.
+  SOLO_KITCHEN_SLUG: "",
+  NEXT_PUBLIC_SOLO_KITCHEN_SLUG: "",
+  MOCK_PAYMENTS: process.env.MOCK_PAYMENTS === "false" && process.env.ALLOW_LIVE_PAYMENTS_IN_TESTS === "true"
+    ? "false"
+    : "true",
+  MOCK_WHATSAPP: "true",
+};
+
 const result = spawnSync(
   process.execPath,
   [
@@ -58,6 +69,6 @@ const result = spawnSync(
     "--test-reporter-destination=coverage/lcov.info",
     ...files,
   ],
-  { stdio: "inherit", env: process.env },
+  { stdio: "inherit", env },
 );
 process.exit(result.status ?? 1);

@@ -11,6 +11,13 @@ locals {
     "RAZORPAY_KEY_ID",
     "RAZORPAY_KEY_SECRET",
     "RAZORPAY_WEBHOOK_SECRET",
+    "LOGISTICS_API_KEY",
+    "LOGISTICS_WEBHOOK_SECRET",
+    "LOGISTICS_WEBHOOK_HMAC_SECRET",
+    "SHADOWFAX_CLIENT_CODE",
+    "SHADOWFAX_API_TOKEN",
+    "SHADOWFAX_CLIENT_ID",
+    "SHADOWFAX_CLIENT_SECRET",
   ]
 }
 
@@ -35,6 +42,12 @@ resource "random_password" "auth_secret" {
   special = false
 }
 
+# Shared with Shadowfax as callback custom header X-Logistics-Secret (we validate inbound).
+resource "random_password" "logistics_webhook_secret" {
+  length  = 48
+  special = false
+}
+
 resource "google_secret_manager_secret_version" "database_url" {
   secret      = google_secret_manager_secret.app["DATABASE_URL"].id
   secret_data = local.database_url
@@ -48,6 +61,15 @@ resource "google_secret_manager_secret_version" "internal_job_token" {
 resource "google_secret_manager_secret_version" "auth_secret" {
   secret      = google_secret_manager_secret.app["AUTH_SECRET"].id
   secret_data = random_password.auth_secret.result
+
+  lifecycle {
+    ignore_changes = [secret_data]
+  }
+}
+
+resource "google_secret_manager_secret_version" "logistics_webhook_secret" {
+  secret      = google_secret_manager_secret.app["LOGISTICS_WEBHOOK_SECRET"].id
+  secret_data = random_password.logistics_webhook_secret.result
 
   lifecycle {
     ignore_changes = [secret_data]
@@ -73,6 +95,13 @@ resource "google_secret_manager_secret_version" "placeholders" {
     "RAZORPAY_KEY_ID",
     "RAZORPAY_KEY_SECRET",
     "RAZORPAY_WEBHOOK_SECRET",
+    "LOGISTICS_API_KEY",
+    # LOGISTICS_WEBHOOK_SECRET is generated above (not a vendor REPLACE_ME).
+    "LOGISTICS_WEBHOOK_HMAC_SECRET",
+    "SHADOWFAX_CLIENT_CODE",
+    "SHADOWFAX_API_TOKEN",
+    "SHADOWFAX_CLIENT_ID",
+    "SHADOWFAX_CLIENT_SECRET",
   ])
 
   secret      = google_secret_manager_secret.app[each.value].id

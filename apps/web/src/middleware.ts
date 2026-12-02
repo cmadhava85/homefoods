@@ -90,6 +90,15 @@ export function middleware(req: NextRequest) {
     if (pathname === "/cook/onboard" || pathname.startsWith("/cook/onboard/")) {
       return withSecurityHeaders(NextResponse.redirect(new URL(kitchenPath, req.url)), nonce);
     }
+    // Own-kitchen site: any other /kitchen/:slug → the solo kitchen (keep /party etc.).
+    const kitchenMatch = pathname.match(/^\/kitchen\/([^/]+)(\/.*)?$/);
+    if (kitchenMatch && kitchenMatch[1] !== soloSlug) {
+      const rest = kitchenMatch[2] ?? "";
+      return withSecurityHeaders(
+        NextResponse.redirect(new URL(`${kitchenPath}${rest}${req.nextUrl.search}`, req.url)),
+        nonce,
+      );
+    }
   } else {
     const hideOnboard = ["1", "true", "yes"].includes(
       (process.env.NEXT_PUBLIC_HIDE_COOK_ONBOARD ?? "").trim().toLowerCase(),

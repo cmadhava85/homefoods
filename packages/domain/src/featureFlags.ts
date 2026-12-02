@@ -162,6 +162,87 @@ export const FEATURE_FLAG_DEFS = [
       "HomeSamayal credit after every N delivered meals. Needs wallet credit on. Admin enables when retention warrants.",
     defaultEnabled: false,
   },
+  {
+    key: "favorites_enabled",
+    label: "Kitchen & dish favorites",
+    description: "Customers can save kitchens and dishes on Account / kitchen page.",
+    defaultEnabled: true,
+  },
+  {
+    key: "cancel_after_cutoff_enabled",
+    label: "Cancel after cut-off",
+    description: "Customer cancel-request after cut-off; cook accept / decline on desk and WhatsApp.",
+    defaultEnabled: true,
+  },
+  {
+    key: "order_concerns_enabled",
+    label: "Order concerns",
+    description: "Customer raises a concern (with optional photo) → support ticket for Admin.",
+    defaultEnabled: true,
+  },
+  {
+    key: "order_address_change_enabled",
+    label: "Change delivery address",
+    description: "Customer may change drop address before cut-off while the order is still open.",
+    defaultEnabled: true,
+  },
+  {
+    key: "customer_arrange_enabled",
+    label: "Customer-arrange fulfillment",
+    description:
+      "Checkout and cook offer for CUSTOMER_ARRANGE (customer’s own courier). Off by default for lunch-pin MVP.",
+    defaultEnabled: false,
+  },
+  {
+    key: "week_cart_enabled",
+    label: "Week / multi-day cart",
+    description:
+      "Batch checkout across multiple service dates (still needs ordering_enabled). Off → one day at a time.",
+    defaultEnabled: true,
+  },
+  {
+    key: "account_deletion_enabled",
+    label: "Account self-delete",
+    description: "Customer DPDP erasure via Account → Delete. Ops can still delete manually if off.",
+    defaultEnabled: true,
+  },
+  {
+    key: "cook_apply_enabled",
+    label: "Public cook enrollment",
+    description:
+      "POST /cooks/apply and /cook/onboard. Solo kitchen env still forces closed regardless of this flag.",
+    defaultEnabled: true,
+  },
+  {
+    key: "cook_intake_pause_enabled",
+    label: "Cook intake pause / sold-out",
+    description: "Cook desk sold-out toggle for today’s service date.",
+    defaultEnabled: true,
+  },
+  {
+    key: "menu_templates_enabled",
+    label: "Menu templates & saved plates",
+    description: "Cook desk saved plates and reusable menu templates.",
+    defaultEnabled: true,
+  },
+  {
+    key: "cook_identity_enabled",
+    label: "Cook identity / bio / portrait",
+    description: "Cook desk edits for bio, cuisine tags, and portrait photo.",
+    defaultEnabled: true,
+  },
+  {
+    key: "cook_wa_menu_enabled",
+    label: "WhatsApp Add plate / My menu",
+    description: "Cook WhatsApp commands to add/list plates and attach photos.",
+    defaultEnabled: true,
+  },
+  {
+    key: "cook_tickets_enabled",
+    label: "Cook support tickets",
+    description: "Cook desk “Report an issue” → support ticket (source COOK).",
+    defaultEnabled: true,
+  },
 ] as const;
 
 export type FeatureFlagKey = (typeof FEATURE_FLAG_DEFS)[number]["key"];

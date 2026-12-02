@@ -3,14 +3,16 @@ import {
   getWhatsAppProvider,
   isMockWhatsApp,
   parseWhatsAppIntent,
+  type WhatsAppProvider,
 } from "@localmeals/adapters";
 import {
   createOrder,
   getKitchenMenu,
   getKitchenWeekPlan,
+  quoteOrder,
   requestLateOrder,
 } from "../services/orders.js";
-import { publicErrorMessage } from "../httpErrors.js";
+import { httpStatusForError, publicErrorMessage } from "../httpErrors.js";
 import {
   DEFAULT_LOCALE,
   localizedDishName,
@@ -20,6 +22,7 @@ import {
   type Locale,
   type MsgKey,
 } from "@localmeals/i18n";
+import { lineGatewayPaise } from "@localmeals/domain";
 
 export type WhatsAppInboundInput = {
   db: Db;
@@ -32,6 +35,7 @@ export type WhatsAppInboundInput = {
     imageBase64?: string;
   };
   localeHint?: string | null;
+  whatsapp?: WhatsAppProvider;
 };
 
 export type WaSession = Awaited<ReturnType<typeof createWaSession>>;
@@ -40,10 +44,17 @@ export async function createWaSession(input: WhatsAppInboundInput) {
   const { db, from, text, image } = input;
   const { intent: textIntent } = parseWhatsAppIntent(text || " ");
   const intent = image ? ("COOK_MENU_PHOTO" as const) : textIntent;
-  const wa = getWhatsAppProvider();
+  const wa = input.whatsapp ?? getWhatsAppProvider();
   const sentBefore = isMockWhatsApp(wa) ? wa.sent.length : 0;
   const replies = () =>
-    isMockWhatsApp(wa) ? wa.sent.slice(sentBefore).map((m) => ({ body: m.body, buttons: m.buttons })) : [];
+    isMockWhatsApp(wa)
+      ? wa.sent.slice(sentBefore).map((m) => ({
+          body: m.body,
+          buttons: m.buttons,
+          replyButtons: m.replyButtons,
+          list: m.list,
+        }))
+      : [];
   const mobile = from.startsWith("+") ? from : `+${from}`;
 
   const { ensureCustomerUser, getCustomerPreferredLocale, getCustomerProfile } =
@@ -69,6 +80,7 @@ export async function createWaSession(input: WhatsAppInboundInput) {
     try {
       return await run();
     } catch (e) {
+      if (httpStatusForError(e) >= 500) throw e;
       const msg = publicErrorMessage(e, waLocale);
       await wa.send({ to: from, body: msg, buttons });
       return { ok: true, intent: intentName, error: msg, replies: replies() };
@@ -78,7 +90,8 @@ export async function createWaSession(input: WhatsAppInboundInput) {
   async function customerServicePin() {
     try {
       return (await getCustomerProfile(db, mobile)).pinCode || "600119";
-    } catch {
+    } catch (e) {
+      if (httpStatusForError(e) >= 500) throw e;
       return "600119";
     }
   }
@@ -122,12 +135,13 @@ export async function createWaSession(input: WhatsAppInboundInput) {
       }
       return { kind: "ok" as const, list, addressId: row.id, label };
     } catch (e) {
+      if (httpStatusForError(e) >= 500) throw e;
       return { kind: "missing_label" as const, list, error: (e as Error).message };
     }
   }
 
-  async function sendKitchenMenuWa(slug: string) {
-    const menu = await getKitchenMenu(db, slug);
+  async function sendKitchenMenuWa(slug: string, serviceDate?: string, notice?: string) {
+    const menu = await getKitchenMenu(db, slug, serviceDate);
     if (!menu) {
       await wa.send({
         to: from,
@@ -139,10 +153,13 @@ export async function createWaSession(input: WhatsAppInboundInput) {
     if (menu.mealEnabled === false) {
       await wa.send({
         to: from,
-        body: wt("wa.mealNotOffered", {
-          kitchen: menu.cook.kitchenName,
-          meal: menu.mealLabel ?? "lunch",
-        }),
+        body: [
+          notice,
+          wt("wa.mealNotOffered", {
+            kitchen: menu.cook.kitchenName,
+            meal: menu.mealLabel ?? "lunch",
+          }),
+        ].filter(Boolean).join("\n"),
         buttons: ["Menu"],
       });
       return { ok: true as const, intent: "MENU" as const, error: "meal_disabled", replies: replies() };
@@ -171,6 +188,7 @@ export async function createWaSession(input: WhatsAppInboundInput) {
         await wa.send({
           to: from,
           body: [
+            notice,
             wt("wa.kitchenHeader", { kitchen: menu.cook.kitchenName }),
             wt("wa.todayNoPlates", { meal: mealLabel }),
             "",
@@ -192,10 +210,10 @@ export async function createWaSession(input: WhatsAppInboundInput) {
 
       await wa.send({
         to: from,
-        body: wt("wa.noPlatesWeek", {
+        body: [notice, wt("wa.noPlatesWeek", {
           kitchen: menu.cook.kitchenName,
           meal: mealLabel,
-        }),
+        })].filter(Boolean).join("\n"),
         buttons: ["Menu"],
       });
       return { ok: true as const, intent: "MENU" as const, error: "no_menu", replies: replies() };
@@ -205,6 +223,7 @@ export async function createWaSession(input: WhatsAppInboundInput) {
     await setWaSession(db, mobile, "PICK_ITEM", {
       cookSlug: slug,
       kitchenName: menu.cook.kitchenName,
+      serviceDate: menu.serviceDate,
       forceLate,
       items: menu.menus.map((m, i) => ({
         n: i + 1,
@@ -218,10 +237,8 @@ export async function createWaSession(input: WhatsAppInboundInput) {
       (m, i) =>
         `${i + 1}. ${localizedDishName(waLocale, m)} — ₹${(m.pricePaise / 100).toFixed(0)}${m.isVeg ? " · veg" : ""}`,
     );
-    const orderBtns = menu.menus.slice(0, 2).map((_, i) =>
-      forceLate ? `Late ${slug} ${i + 1}` : `Order ${slug} ${i + 1}`,
-    );
     const body = [
+      notice,
       wt("wa.kitchenHeader", { kitchen: menu.cook.kitchenName }),
       wt("wa.mealCutoffLine", {
         meal: mealLabel,
@@ -241,11 +258,25 @@ export async function createWaSession(input: WhatsAppInboundInput) {
       forceLate
         ? wt("wa.lateOrderHint")
         : wt("wa.todayOrderHint", { slug, mealCmd }),
+      wt("wa.checkoutNavHint"),
     );
     await wa.send({
       to: from,
       body: body.join("\n"),
-      buttons: [...orderBtns, `Week ${slug} ${mealCmd}`, "Menu"].slice(0, 3),
+      list: {
+        buttonText: wt("wa.listChoosePlate"),
+        sections: [{
+          title: "Today's plates",
+          rows: [
+            ...menu.menus.slice(0, 9).map((m, i) => ({
+              id: String(i + 1),
+              title: localizedDishName(waLocale, m).slice(0, 24),
+              description: `₹${(m.pricePaise / 100).toFixed(0)}${m.isVeg ? " · Veg" : " · Non-veg"}`,
+            })),
+            { id: "Back", title: wt("wa.listBack") },
+          ],
+        }],
+      },
     });
     return {
       ok: true as const,
@@ -260,24 +291,47 @@ export async function createWaSession(input: WhatsAppInboundInput) {
     intent: "ORDER" | "LATE";
     slug: string;
     itemIndex?: number;
+    qty?: number;
+    menuItemId?: number;
+    menuItemName?: string;
+    menuItemPricePaise?: number;
+    serviceDate?: string;
     addressLabel?: "HOME" | "OFFICE" | "OTHER";
     fulfillmentMode?: "DELIVERY" | "PICKUP" | "CUSTOMER_ARRANGE";
     payerMobile?: string | null;
+    expectedChargePaise?: number;
+    expectedCreditPaise?: number;
+    confirmed?: boolean;
     forceLate: boolean;
   }) {
     const {
       slug,
       itemIndex,
+      menuItemId,
+      menuItemName,
+      menuItemPricePaise,
+      serviceDate,
       addressLabel,
       forceLate,
       intent: placeIntent,
       fulfillmentMode: wantFulfillment = "DELIVERY",
       payerMobile = null,
+      expectedChargePaise,
+      expectedCreditPaise,
+      confirmed = false,
     } = opts;
+    const qty = opts.qty ?? 1;
     const { normalizeFulfillmentMode, needsCheckoutAddress } = await import("@localmeals/domain");
     const fulfillmentMode = normalizeFulfillmentMode(wantFulfillment);
-    const menu = await getKitchenMenu(db, slug);
+    const menu = await getKitchenMenu(db, slug, serviceDate);
     if (!menu?.menus?.length) {
+      if (menuItemId != null) {
+        return sendKitchenMenuWa(
+          slug,
+          undefined,
+          "That plate or date is no longer available. Please review the updated menu and choose again.",
+        );
+      }
       await wa.send({
         to: from,
         body: `No menu for ${slug} today. Ask the cook to post today’s plates, or try Menu.`,
@@ -285,8 +339,22 @@ export async function createWaSession(input: WhatsAppInboundInput) {
       });
       return { ok: true, intent: placeIntent, error: "no_menu", replies: replies() };
     }
+    const selectedItem =
+      menuItemId == null ? undefined : menu.menus.find((candidate) => candidate.id === menuItemId);
+    if (
+      menuItemId != null &&
+      (!selectedItem ||
+        (menuItemName != null && localizedDishName(waLocale, selectedItem) !== menuItemName) ||
+        (menuItemPricePaise != null && selectedItem.pricePaise !== menuItemPricePaise))
+    ) {
+      return sendKitchenMenuWa(
+        slug,
+        serviceDate,
+        wt("wa.checkoutPriceChanged"),
+      );
+    }
     const idx = itemIndex != null ? itemIndex - 1 : 0;
-    const item = menu.menus[idx] ?? menu.menus[0];
+    const item = selectedItem ?? menu.menus[idx] ?? menu.menus[0];
     if (itemIndex != null && !menu.menus[idx]) {
       const prefix = forceLate || menu.orderingOpen === false ? "Late" : "Order";
       await wa.send({
@@ -309,7 +377,7 @@ export async function createWaSession(input: WhatsAppInboundInput) {
     const n = itemIndex ?? 1;
 
     let addressId: number | null = null;
-    let addressLabelResolved: string =
+    let addressLabelResolved: "HOME" | "OFFICE" | "OTHER" | "PICKUP" | "ARRANGE" =
       fulfillmentMode === "PICKUP"
         ? "PICKUP"
         : fulfillmentMode === "CUSTOMER_ARRANGE"
@@ -322,6 +390,11 @@ export async function createWaSession(input: WhatsAppInboundInput) {
           cookSlug: slug,
           kitchenName: menu.cook.kitchenName,
           itemIndex: n,
+          quantity: qty,
+          menuItemId: item.id,
+          menuItemName: localizedDishName(waLocale, item),
+          menuItemPricePaise: item.pricePaise,
+          serviceDate: menu.serviceDate,
           forceLate: useLate,
           fulfillmentMode,
           payerMobile,
@@ -332,7 +405,7 @@ export async function createWaSession(input: WhatsAppInboundInput) {
             "Almost there — save a delivery address once:",
             "Save HOME Tower 3, Flat 1204, OMR",
             "",
-            "We’ll place this order right after and send Pay.",
+            "We’ll show the full order and price for your confirmation next.",
             "Or: Order <kitchen> 1 PICKUP",
             "Or: Order <kitchen> 1 HOME ARRANGE (you arrange auto/porter)",
           ].join("\n"),
@@ -341,11 +414,15 @@ export async function createWaSession(input: WhatsAppInboundInput) {
         return { ok: true, intent: placeIntent, error: "no_address", replies: replies() };
       }
       if (addr.kind === "need_label" || addr.kind === "missing_label") {
-        const prefix = useLate ? "Late" : "Order";
         await setWaSession(db, mobile, "PICK_ADDRESS", {
           cookSlug: slug,
           kitchenName: menu.cook.kitchenName,
           itemIndex: n,
+          quantity: qty,
+          menuItemId: item.id,
+          menuItemName: localizedDishName(waLocale, item),
+          menuItemPricePaise: item.pricePaise,
+          serviceDate: menu.serviceDate,
           forceLate: useLate,
           fulfillmentMode,
           payerMobile,
@@ -353,10 +430,25 @@ export async function createWaSession(input: WhatsAppInboundInput) {
         await wa.send({
           to: from,
           body: [
-            addr.kind === "missing_label" ? addr.error : "Deliver where? Reply 1 / 2 or tap:",
+            addr.kind === "missing_label"
+              ? addr.error
+              : wt("wa.addressPickHint"),
             ...addr.list.map((a, i) => `${i + 1}. ${a.label} — ${a.line1}`),
+            wt("wa.checkoutNavHint"),
           ].join("\n"),
-          buttons: addr.list.slice(0, 3).map((a) => `${prefix} ${slug} ${n} ${a.label}`),
+          list: {
+            buttonText: wt("wa.listChooseAddress"),
+            sections: [{
+              rows: [
+                ...addr.list.slice(0, 9).map((a, i) => ({
+                  id: String(i + 1),
+                  title: a.label,
+                  description: a.line1.slice(0, 72),
+                })),
+                { id: "Back", title: wt("wa.listBack") },
+              ],
+            }],
+          },
         });
         return { ok: true, intent: placeIntent, pickAddress: true, replies: replies() };
       }
@@ -365,36 +457,141 @@ export async function createWaSession(input: WhatsAppInboundInput) {
     }
 
     try {
-      if (useLate) {
-        const order = await requestLateOrder(db, {
-          customerMobile: mobile,
+      const orderInput = {
+        customerMobile: mobile,
+        cookSlug: slug,
+        menuItemId: item.id,
+        serviceDate: menu.serviceDate,
+        qty,
+        spice: "NORMAL" as const,
+        channel: "WHATSAPP_BOT" as const,
+        addressId,
+        fulfillmentMode,
+        payerMobile,
+      };
+
+      if (!confirmed) {
+        const quote = useLate ? null : await quoteOrder(db, orderInput);
+        const savedAddressLabel =
+          addressLabelResolved === "HOME" ||
+          addressLabelResolved === "OFFICE" ||
+          addressLabelResolved === "OTHER"
+            ? addressLabelResolved
+            : undefined;
+        await setWaSession(db, mobile, "PICK_REVIEW", {
           cookSlug: slug,
+          kitchenName: menu.cook.kitchenName,
+          itemIndex: n,
+          quantity: qty,
           menuItemId: item.id,
+          menuItemName: localizedDishName(waLocale, item),
+          menuItemPricePaise: item.pricePaise,
           serviceDate: menu.serviceDate,
-          qty: 1,
-          spice: "NORMAL",
-          channel: "WHATSAPP_BOT",
-          addressId,
+          forceLate: useLate,
           fulfillmentMode,
+          addressLabel: savedAddressLabel,
           payerMobile,
+          expectedChargePaise: quote?.chargePaise,
+          expectedCreditPaise: quote?.creditAppliedPaise,
         });
+
+        const money = (paise: number) =>
+          `₹${(paise / 100).toFixed(paise % 100 ? 2 : 0)}`;
+        const quoteLines = quote
+          ? [
+              quote.foodPaise ? `${wt("wa.checkoutFood")}: ${money(quote.foodPaise)}` : null,
+              quote.foodDiscountPaise
+                ? `${wt("wa.checkoutDiscount")}: −${money(quote.foodDiscountPaise)}`
+                : null,
+              quote.deliveryPaise
+                ? `${wt("wa.checkoutDelivery")}: ${money(quote.deliveryPaise)}`
+                : null,
+              quote.platformFeePaise
+                ? `${wt("wa.checkoutPlatform")}: ${money(quote.platformFeePaise)}`
+                : null,
+              quote.convenienceFeePaise
+                ? `${wt("wa.checkoutConvenience")}: ${money(quote.convenienceFeePaise)}`
+                : null,
+              quote.creditAppliedPaise
+                ? `${wt("wa.checkoutCredit")}: −${money(quote.creditAppliedPaise)}`
+                : null,
+              `${wt("wa.checkoutPayNow")}: ${money(quote.chargePaise)}`,
+            ].filter((line): line is string => Boolean(line))
+          : [];
+        const fulfillmentLine =
+          fulfillmentMode === "PICKUP"
+            ? wt("wa.checkoutPickup")
+            : fulfillmentMode === "CUSTOMER_ARRANGE"
+              ? wt("wa.checkoutArrange", { address: addressLabelResolved })
+              : wt("wa.checkoutAddress", { address: addressLabelResolved });
+        const allergenList = Array.isArray(item.allergens)
+          ? (item.allergens as string[]).filter(Boolean)
+          : [];
+        await wa.send({
+          to: from,
+          body: [
+            useLate ? wt("wa.checkoutLateTitle") : `🧾 ${wt("wa.checkoutReview")}`,
+            `${menu.cook.kitchenName} · ${wt("wa.checkoutItem", {
+              qty,
+              dish: localizedDishName(waLocale, item),
+            })}`,
+            fulfillmentLine,
+            wt("wa.checkoutWindow", {
+              meal: menu.mealLabel ?? "Lunch",
+              date: menu.serviceDate,
+              window: menu.deliveryWindow ?? "12:00–13:00",
+            }),
+            allergenList.length
+              ? wt("wa.allergens", { list: allergenList.join(", ") })
+              : null,
+            ...quoteLines,
+            payerMobile ? wt("wa.familyPays", { mobile: payerMobile }) : null,
+            useLate ? wt("wa.checkoutLateHint") : wt("wa.checkoutConfirmHint"),
+            wt("wa.checkoutNavHint"),
+          ]
+            .filter(Boolean)
+            .join("\n"),
+          replyButtons: [
+            {
+              id: "Confirm order",
+              title: useLate
+                ? wt("wa.checkoutSendRequest")
+                : quote?.chargePaise === 0
+                  ? wt("wa.checkoutConfirmFree")
+                  : wt("wa.checkoutConfirmButton"),
+            },
+            { id: "Edit order", title: wt("wa.checkoutEditButton") },
+            { id: "Cancel checkout", title: wt("wa.checkoutCancelButton") },
+          ],
+        });
+        return {
+          ok: true,
+          intent: placeIntent,
+          review: true,
+          quote,
+          replies: replies(),
+        };
+      }
+
+      if (useLate) {
+        const order = await requestLateOrder(db, orderInput);
         await clearWaSession(db, mobile);
         await wa.send({
           to: from,
           body: [
-            `⏳ Late request ${order.publicId}`,
-            `${menu.cook.kitchenName} · ${menu.mealLabel ?? "Lunch"} · ${localizedDishName(waLocale, item)}`,
+            `⏳ ${wt("wa.checkoutLateTitle")} · ${order.publicId}`,
+            `${menu.cook.kitchenName} · ${wt("wa.checkoutItem", {
+              qty,
+              dish: localizedDishName(waLocale, item),
+            })}`,
             fulfillmentMode === "PICKUP"
-              ? "Pickup at kitchen landmark (shown after pay)"
+              ? wt("wa.checkoutPickup")
               : fulfillmentMode === "CUSTOMER_ARRANGE"
-                ? `You arrange auto/porter · ${addressLabelResolved}`
-                : `Deliver to ${addressLabelResolved}`,
-            payerMobile ? `Family pays: ${payerMobile}` : null,
+                ? wt("wa.checkoutArrange", { address: addressLabelResolved })
+                : wt("wa.checkoutAddress", { address: addressLabelResolved }),
             `ETA if accepted: ${menu.deliveryWindow ?? "12:00–13:00"}`,
-            "Waiting for cook to accept. You’ll get a Pay button if they approve — no charge yet.",
-          ]
-            .filter(Boolean)
-            .join("\n"),
+            wt("wa.checkoutLateHint"),
+          ].join("\n"),
           buttons: ["Menu", "Help"],
         });
         return {
@@ -407,25 +604,19 @@ export async function createWaSession(input: WhatsAppInboundInput) {
       }
 
       const order = await createOrder(db, {
-        customerMobile: mobile,
-        cookSlug: slug,
-        menuItemId: item.id,
-        serviceDate: menu.serviceDate,
-        qty: 1,
-        spice: "NORMAL",
-        channel: "WHATSAPP_BOT",
-        addressId,
-        fulfillmentMode,
-        payerMobile,
+        ...orderInput,
+        expectedChargePaise,
+        expectedCreditPaise,
       });
       await clearWaSession(db, mobile);
-      const foodPaise = Math.max(0, (item.pricePaise ?? 0) * 1);
+      const foodPaise = Math.max(0, (item.pricePaise ?? 0) * qty);
       const deliveryPaise = Number(order.deliveryPaise ?? 0);
       const platformPaise = Number(order.platformFeePaise ?? 0);
       const totalPaise = foodPaise + deliveryPaise + platformPaise;
       const feePaise = Number(order.convenienceFeePaise ?? 0);
       const creditPaise = Number(order.creditAppliedPaise ?? 0);
       const paidByCredit = order.paymentMethod === "CREDIT";
+      const payTarget = order.checkoutId ?? order.publicId;
       const allergenList = Array.isArray(item.allergens)
         ? (item.allergens as string[]).filter(Boolean)
         : [];
@@ -436,8 +627,9 @@ export async function createWaSession(input: WhatsAppInboundInput) {
           wt("wa.orderKitchenLine", {
             kitchen: menu.cook.kitchenName,
             meal: menu.mealLabel ?? "Lunch",
-            dish: localizedDishName(waLocale, item),
+            dish: `${qty}× ${localizedDishName(waLocale, item)}`,
           }),
+          paidByCredit ? wt("wa.paidWithCredit") : wt("wa.orderAwaitingPayment"),
           allergenList.length
             ? wt("wa.allergens", { list: allergenList.join(", ") })
             : null,
@@ -456,7 +648,7 @@ export async function createWaSession(input: WhatsAppInboundInput) {
             ? wt("wa.feeCreditLine", {
                 fee: (feePaise / 100).toFixed(2),
                 credit: (creditPaise / 100).toFixed(2),
-                pay: ((totalPaise + feePaise - creditPaise) / 100).toFixed(2),
+                pay: (lineGatewayPaise(order) / 100).toFixed(2),
               })
             : null,
           payerMobile ? wt("wa.familyPays", { mobile: payerMobile }) : null,
@@ -465,15 +657,19 @@ export async function createWaSession(input: WhatsAppInboundInput) {
             window: menu.deliveryWindow ?? "12:00–13:00",
           }),
           paidByCredit
-            ? wt("wa.paidWithCredit")
+            ? null
             : payerMobile
-              ? wt("wa.payFamily", { id: order.publicId })
-              : wt("wa.payTap", { id: order.publicId }),
+              ? wt("wa.payFamily", { id: payTarget })
+              : wt("wa.payTap", { id: payTarget }),
           order.paymentUrl && !paidByCredit ? wt("wa.payLink", { url: order.paymentUrl }) : null,
         ]
           .filter(Boolean)
           .join("\n"),
-        buttons: ["Pay", "Menu", "Orders"],
+        replyButtons: [
+          ...(paidByCredit ? [] : [{ id: `Pay ${payTarget}`, title: "Pay now" }]),
+          { id: "Orders", title: "Order status" },
+          { id: "Menu", title: wt("wa.customerMenu") },
+        ],
       });
       return {
         ok: true,
@@ -484,7 +680,12 @@ export async function createWaSession(input: WhatsAppInboundInput) {
         replies: replies(),
       };
     } catch (e) {
+      if (httpStatusForError(e) >= 500) throw e;
       const msg = publicErrorMessage(e, waLocale);
+      if (confirmed && /amount|price|credit|quote|changed/i.test(msg)) {
+        await clearWaSession(db, mobile);
+        return sendKitchenMenuWa(slug, menu.serviceDate, wt("wa.checkoutPriceChanged"));
+      }
       if (!useLate && /cut-off passed/i.test(msg)) {
         await wa.send({
           to: from,

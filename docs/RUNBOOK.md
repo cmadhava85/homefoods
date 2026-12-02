@@ -21,7 +21,7 @@ Use this under pressure. Prefer **feature flags** and **Admin tools** before red
 |---------|------|----------------|
 | **Web** | Next.js UI | Public URL; proxies `/lm-api` → API |
 | **API** | Sync HTTP + webhooks | `GET /health` → `{ ok: true }` |
-| **Worker** | Outbox drain (WA, etc.) | Internal; needs ≥1 instance in prod |
+| **Worker** | Webhook recovery + outbox drain (WA, etc.) | Polling with CPU available, or push mode with a one-minute Scheduler fallback |
 | **Postgres** | Source of truth | Cloud SQL |
 | **Scheduler** | Cut-off + EOD (+ optional retention) | Calls API with `X-Internal-Token` |
 | **GCS** | Menu/concern photos | When `GCS_UPLOADS_BUCKET` set |
@@ -214,7 +214,7 @@ Customer workaround: do not manually mark paid in DB; worker reconcile / Admin p
 | App secret / signature | Inbound POST HMAC with `WHATSAPP_APP_SECRET` |
 | Access token expired | Rotate System User token → SM → sync Run |
 | `whatsapp_outbound_enabled` | Flag off → no worker sends |
-| Worker min instances | Must be ≥1 or outbox piles up |
+| Worker scheduling | Poll mode needs CPU available; push mode needs the one-minute `/drain` Scheduler fallback even when Pub/Sub wakes are enabled |
 
 Smoke: `node scripts/smoke-whatsapp.mjs`.
 
@@ -241,7 +241,8 @@ Multi-instance without GCS loses local disk files. Set `GCS_UPLOADS_BUCKET` (Ter
 2. Admin → Payouts → **Mark paid** + store UTR.  
 3. Export turnover CSV (Analytics) for compliance asks.  
 4. Route webhooks (`transfer.*`, `payout.*`) update status when unblocked.  
-5. Full payout options (Mark paid vs Route vs planned RazorpayX → cook UPI): [PAYOUTS.md](./PAYOUTS.md).
+5. If EOD reports `transfer_reconciliation_required` or a settlement is `PENDING_TRANSFER`, do **not** rerun the payout or Mark paid yet. Check Razorpay transfers for the settlement's `attemptRef`; the transfer webhook notes reconcile it automatically. Escalate unresolved/mismatched amounts before paying manually.
+6. Full payout options (Mark paid vs Route vs planned RazorpayX → cook UPI): [PAYOUTS.md](./PAYOUTS.md).
 
 ### H. Abuse / bad kitchen / refund
 
@@ -257,7 +258,7 @@ Multi-instance without GCS loses local disk files. Set `GCS_UPLOADS_BUCKET` (Ter
 - Scale Cloud Run / fix SQL connectivity (Cloud SQL connector: service account needs `roles/cloudsql.client`; no VPC connector is used).  
 - Worker `CONNECT_TIMEOUT` /cloudsql: keep `DB_POOL_MAX` small (default 2 on worker); recycle via `idle_timeout`.  
 - WA `#131030` (not in allowlist): outbox marks processed (non-retryable) — add test numbers in Meta or keep `MOCK_WHATSAPP=true` for non-pilot.  
-- Razorpay `Order not found for txn`: API returns **200 ignored** so dashboard retries stop; investigate orphan plinks separately.
+- Razorpay financial references not yet in the database: receipt stays retryable (503 on immediate failure); investigate orphan payments if the receipt reaches dead letter. Never mark an unmatched capture as paid manually.
 
 ---
 
@@ -269,6 +270,71 @@ Multi-instance without GCS loses local disk files. Set `GCS_UPLOADS_BUCKET` (Ter
 | Meta WhatsApp | `https://$API/webhooks/whatsapp` | Verify token + app secret signature |
 
 After URL or secret change: update dashboard **and** Secret Manager **and** Cloud Run revision.
+
+### Durable processing and recovery
+
+Deploy migration `0041_webhook_recovery.sql` **before** the API, then deploy the worker.
+The worker's `API_INTERNAL_URL` and `INTERNAL_JOB_TOKEN` must reach/authenticate the new API.
+In push mode keep the existing **one-minute `/drain` Scheduler fallback**: a Pub/Sub wake can
+be lost if the API crashes immediately after storing an inbound receipt. Poll mode must
+continue running with CPU available.
+
+1. Verify the provider HMAC over the exact request bytes.
+2. Commit the verified payload to `webhook_inbox` before processing or successful acknowledgment.
+3. In one database transaction, apply business changes, enqueue notifications and mark the
+   receipt `PROCESSED`. A mid-handler failure rolls all three back.
+4. The worker recovers due receipts before draining notifications, independently of provider
+   redelivery. A process crash releases its claim after five minutes. Failures back off; after
+   ten failed attempts the receipt becomes `DEAD_LETTER` and queues a `PaymentOpsAlert`.
+
+**Customer paid, then processing failed:** if receipt storage failed, the webhook returns
+non-2xx so Razorpay retries. If storage succeeded but the process died (even after a 200
+response), worker recovery replays the receipt. If processing committed but the HTTP response
+was lost, duplicate delivery returns the saved result without reapplying local money effects.
+Do not charge the customer again or manually mark orders paid to work around this.
+
+Inspect metadata, not raw payloads containing customer data:
+
+```sql
+SELECT id, provider, status, attempts, next_attempt_at, locked_until, last_error
+FROM webhook_inbox
+WHERE status <> 'PROCESSED'
+ORDER BY id;
+```
+
+After correcting the root cause, replay a selected incomplete/dead-letter receipt:
+
+```bash
+curl --fail-with-body -sS -X POST "$API_URL/internal/ops/webhooks/retry" \
+  -H "Content-Type: application/json" \
+  -H "X-Internal-Token: $INTERNAL_JOB_TOKEN" \
+  -H "X-Job-Caller: owner" \
+  -d '{"webhookId":123}'
+```
+
+An ADMIN session may call the same endpoint. Explicit replay is audited as `WEBHOOK_RETRY`;
+it resets the retry budget, but refuses active claims and already completed receipts (409).
+Body `{}` processes up to ten due receipts without resetting their retry budgets. Response
+`{ ok, scanned, processed, failed }` reports individual processing failures; `ok` alone
+does not mean all receipts succeeded. Alert on dead letters, growing/old pending receipts,
+and recovery job failures.
+
+WhatsApp processes every message/status in a Meta batch. Inbound dedupe claims are leased,
+not permanent crash markers. Real bot replies enter `WhatsAppReply` outbox rows in the same
+transaction as inbound actions; a Meta outage retries the reply, not the action. Outbound
+attempts are durably keyed per outbox message: confirmed sends and ambiguous outcomes are
+never blindly sent again.
+`whatsapp.send_accepted` logs the provider message ID and outbox ID: acceptance is **not**
+delivery. Status callbacks are retained in `whatsapp_delivery_events`; a new `failed` status
+logs `whatsapp.send_failed` and queues an ops alert (no WhatsApp-to-WhatsApp alert loop).
+An ambiguous send (`whatsapp.send_outcome_unknown`) is quarantined and alerted to prevent
+duplicates; verify delivery/provider logs before manually creating a replacement message.
+Check recipient consent, templates and the 24-hour window before resending.
+
+The guarantee is atomic local state plus at-least-once recovery for webhooks and
+**at-most-once attempts** for ambiguous WhatsApp sends; exactly-once external delivery is
+not available. An unknown send may have been delivered or may need a manually verified
+replacement. Gateway refund idempotency keys remain required.
 
 ---
 
@@ -331,9 +397,9 @@ Order:
 1. **Rotate** — run the script (all secrets, or one at a time).  
    - `DATABASE_URL`: `gcloud sql users set-password` on `localmeals-pg` / `localmeals`, then a new SM version with the rebuilt Unix-socket URL.  
    - `INTERNAL_JOB_TOKEN`: new SM version **and** update `X-Internal-Token` on Scheduler jobs (`localmeals-lunch-cutoff`, `breakfast-cutoff`, `dinner-cutoff`, `eod`, `expire-unpaid`).  
-   - Generated: `AUTH_SECRET`, `WHATSAPP_VERIFY_TOKEN`.  
-   - Vendor-issued (stdin/TTY): `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_APP_SECRET`.
-2. **Vendor dashboards** — Razorpay (API key + webhook secret) and Meta (access token, app secret, webhook verify token) must match SM before traffic resumes.
+   - Generated: `AUTH_SECRET`, `WHATSAPP_VERIFY_TOKEN`, `LOGISTICS_WEBHOOK_SECRET` (give the logistics value to Shadowfax as `X-Logistics-Secret`).  
+   - Vendor-issued (stdin/TTY): `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_APP_SECRET`, plus Shadowfax email values `SHADOWFAX_CLIENT_CODE` / `SHADOWFAX_API_TOKEN` (or `SHADOWFAX_CLIENT_ID` + `SHADOWFAX_CLIENT_SECRET`).
+2. **Vendor dashboards** — Razorpay (API key + webhook secret) and Meta (access token, app secret, webhook verify token) must match SM before traffic resumes. Shadowfax: webhook custom header = `LOGISTICS_WEBHOOK_SECRET`; outbound API token comes from their email into `SHADOWFAX_*`.
 3. **Redeploy** api + worker so Cloud Run mounts Secret Manager `:latest`.
 4. **Verify** — `/health` (and `/ready` when live), one Razorpay webhook delivery, WhatsApp verify challenge, Scheduler dry-run (`gcloud scheduler jobs run …`).
 5. **Disable old versions** — after soak, disable prior SM versions (`gcloud secrets versions disable …`). Do not destroy until you are sure no revision still pins an old number.

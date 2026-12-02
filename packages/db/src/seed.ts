@@ -132,13 +132,14 @@ async function main() {
       weekDiscountMinDays: 3,
       bio: "Home-style South Indian lunch from our OMR kitchen — cooked fresh before cut-off every day.",
       cuisineTags: ["South Indian", "Homestyle", "Veg"],
-      // Solo launch: SELF delivery, ₹25 delivery fee, no customer-arrange; platform fee ₹0 via solo env.
+      // Solo launch: SELF delivery, ₹25 delivery fee, no customer-arrange; 0% commission (own kitchen).
       deliveryType: "SELF" as const,
       flatSelfDeliveryFee: "25.00",
       maxSelfDistanceKm: "3.0",
       offerCookDelivery: true,
       pickupEnabled: false,
       offerCustomerArrange: false,
+      commissionBps: 0,
     },
     {
       mobileNumber: "+919876543211",
@@ -215,6 +216,9 @@ async function main() {
           ? {
               maxSelfDistanceKm: (cook as { maxSelfDistanceKm: string }).maxSelfDistanceKm,
             }
+          : {}),
+        ...("commissionBps" in cook
+          ? { commissionBps: (cook as { commissionBps: number }).commissionBps }
           : {}),
       })
       .where(eq(cookProfiles.slugHandle, cook.slugHandle));

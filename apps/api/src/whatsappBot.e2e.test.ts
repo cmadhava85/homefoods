@@ -15,8 +15,9 @@ import {
   isMockWhatsApp,
   resetWhatsAppProvider,
 } from "@localmeals/adapters";
-import { sql } from "drizzle-orm";
-import { closeDb, createDb } from "@localmeals/db";
+import { eq, sql } from "drizzle-orm";
+import { closeDb, createDb, dailyMenus, orders } from "@localmeals/db";
+import { serviceDateISO } from "@localmeals/domain";
 import { buildApp } from "./app.js";
 import { loginCook, testMobile, OPEN_LUNCH_MEAL_SETTINGS } from "./testHelpers.js";
 
@@ -29,13 +30,19 @@ process.env.MOCK_AUTH = "true";
 process.env.WHATSAPP_VERIFY_TOKEN = "localmeals-dev";
 resetWhatsAppProvider();
 
-type WaReply = { body?: string };
+type WaReply = { body?: string; list?: unknown };
 type WaResult = {
   ok?: boolean;
   intent?: string;
   publicId?: string;
   ticketId?: number;
   addressId?: number;
+  gatewayTxnId?: string;
+  count?: number;
+  needOrderChoice?: boolean;
+  needQuantity?: boolean;
+  needFulfillment?: boolean;
+  review?: boolean;
   replies?: WaReply[];
   error?: string;
   ignored?: boolean;
@@ -50,7 +57,8 @@ describe("WhatsApp bot e2e", () => {
     const res = await app.inject({
       method: "POST",
       url: "/webhooks/whatsapp",
-      payload: { from, text, ...extra },
+      // Force English so assertions stay stable even if the number was previously Tamil.
+      payload: { from, text, locale: "en", ...extra },
     });
     assert.equal(res.statusCode, 200, res.body);
     return res.json() as WaResult;
@@ -100,7 +108,7 @@ describe("WhatsApp bot e2e", () => {
     assert.equal(res.statusCode, 403);
   });
 
-  it("customer journey: Hi → Save → Menu → pick → Pay → Orders → Cancel", async () => {
+  it("customer journey: Hi → Save → guided checkout → Pay → Orders → Cancel", async () => {
     const from = testMobile("71");
     const mock = getWhatsAppProvider();
     assert.ok(isMockWhatsApp(mock));
@@ -119,21 +127,34 @@ describe("WhatsApp bot e2e", () => {
     assert.equal(addresses.intent, "ADDRESSES");
     assert.match(replyBody(addresses), /HOME|WA Bot E2E Tower 1/i);
 
+    const ordersBeforeCheckout = await db.query.orders.findMany({
+      where: eq(orders.customerMobile, from),
+    });
     const kitchenMenu = await wa(from, "Menu csk-homemade-delights");
     assert.equal(kitchenMenu.intent, "MENU");
     assert.match(replyBody(kitchenMenu), /Reply 1|tap below|1\./i);
 
-    const pick = await wa(from, "1");
-    assert.ok(["ORDER", "LATE", "PICK"].includes(pick.intent ?? ""), pick.intent);
-    assert.ok(pick.publicId || pick.error !== "no_address", JSON.stringify(pick));
-    if (!pick.publicId) {
-      // Late window or empty menu edge — fall back to explicit Order slug
-      const order = await wa(from, "Order csk-homemade-delights 1 HOME");
-      assert.equal(order.intent, "ORDER", JSON.stringify(order));
-      assert.ok(order.publicId, JSON.stringify(order));
-      Object.assign(pick, order);
-    }
+    const item = await wa(from, "1");
+    assert.equal(item.needQuantity, true, JSON.stringify(item));
+    const quantity = await wa(from, "1");
+    assert.equal(quantity.needFulfillment, true, JSON.stringify(quantity));
+    const review = await wa(from, "1");
+    assert.equal(review.review, true, JSON.stringify(review));
+    assert.equal(review.publicId, undefined, "an order must not exist before confirmation");
+    assert.match(replyBody(review), /review|confirm|உறுதி|சரிபார்க்க/i);
+    const ordersAtReview = await db.query.orders.findMany({
+      where: eq(orders.customerMobile, from),
+    });
+    assert.equal(ordersAtReview.length, ordersBeforeCheckout.length);
+
+    const pick = await wa(from, "Confirm order");
+    assert.ok(["ORDER", "LATE"].includes(pick.intent ?? ""), pick.intent);
     assert.ok(pick.publicId);
+    const confirmedOrder = await db.query.orders.findFirst({
+      where: eq(orders.publicId, pick.publicId),
+    });
+    assert.equal(confirmedOrder?.qty, 1);
+    assert.equal(confirmedOrder?.fulfillmentMode, "DELIVERY");
     assert.match(replyBody(pick), /Pay |Late request/i);
 
     const pay = await wa(from, "Pay");
@@ -141,9 +162,10 @@ describe("WhatsApp bot e2e", () => {
     assert.equal(pay.publicId, pick.publicId);
     assert.match(replyBody(pay), /Pay |http|plink_|mock/i);
 
-    const orders = await wa(from, "Orders");
-    assert.equal(orders.intent, "ORDERS");
-    assert.match(replyBody(orders), new RegExp(pick.publicId!, "i"));
+    const ordersReply = await wa(from, "Orders");
+    assert.equal(ordersReply.intent, "ORDERS");
+    // Public id may live in reply buttons rather than the body copy.
+    assert.match(JSON.stringify(ordersReply), new RegExp(pick.publicId!, "i"));
 
     const cancel = await wa(from, `Cancel ${pick.publicId}`);
     assert.equal(cancel.intent, "CANCEL");
@@ -160,10 +182,135 @@ describe("WhatsApp bot e2e", () => {
   it("guided Order slug without prior digit pick", async () => {
     const from = testMobile("72");
     await wa(from, "Save HOME Bot Order Tower 2");
-    const order = await wa(from, "Order csk-homemade-delights 1 HOME");
+    const review = await wa(from, "Order csk-homemade-delights 1 HOME");
+    assert.equal(review.review, true, JSON.stringify(review));
+    assert.equal(review.publicId, undefined);
+    assert.match(replyBody(review), /review|confirm|உறுதி|சரிபார்க்க/i);
+    const order = await wa(from, "Confirm order");
     assert.equal(order.intent, "ORDER", JSON.stringify(order));
     assert.ok(order.publicId, JSON.stringify(order));
     assert.match(replyBody(order), /Deliver to HOME|Pay /i);
+  });
+
+  it("asks the customer to reconfirm when the selected plate price changes", async () => {
+    const from = testMobile("77");
+    await wa(from, "Save HOME WA Menu Change Tower 3");
+    const initialMenu = await app.inject({
+      method: "GET",
+      url: "/kitchens/csk-homemade-delights/menu",
+    });
+    const item = initialMenu.json().menus[0] as { id: number; pricePaise: number };
+    const [savedItem] = await db
+      .select()
+      .from(dailyMenus)
+      .where(eq(dailyMenus.id, item.id));
+    assert.ok(savedItem);
+
+    try {
+      // Capture the plate price into the checkout session, then change it before confirm.
+      await wa(from, "Menu csk-homemade-delights");
+      const itemPick = await wa(from, "1");
+      assert.equal(itemPick.needQuantity, true, JSON.stringify(itemPick));
+      const quantityPick = await wa(from, "1");
+      assert.equal(quantityPick.needFulfillment, true, JSON.stringify(quantityPick));
+      const review = await wa(from, "1");
+      assert.equal(review.review, true, JSON.stringify(review));
+      assert.equal(review.publicId, undefined);
+
+      await db
+        .update(dailyMenus)
+        .set({ pricePaise: item.pricePaise + 100 })
+        .where(eq(dailyMenus.id, item.id));
+
+      const staleConfirm = await wa(from, "Confirm order");
+      assert.equal(staleConfirm.intent, "MENU");
+      assert.equal(staleConfirm.publicId, undefined);
+      assert.match(replyBody(staleConfirm), /price changed|updated menu/i);
+
+      const itemPick2 = await wa(from, "1");
+      assert.equal(itemPick2.needQuantity, true, JSON.stringify(itemPick2));
+      const quantityPick2 = await wa(from, "1");
+      assert.equal(quantityPick2.needFulfillment, true, JSON.stringify(quantityPick2));
+      const review2 = await wa(from, "1");
+      assert.equal(review2.review, true, JSON.stringify(review2));
+      const confirmedPick = await wa(from, "Confirm order");
+      assert.ok(confirmedPick.publicId, JSON.stringify(confirmedPick));
+      const cancelled = await wa(from, `Cancel ${confirmedPick.publicId}`);
+      assert.equal(cancelled.publicId, confirmedPick.publicId);
+    } finally {
+      await db
+        .update(dailyMenus)
+        .set({ pricePaise: savedItem.pricePaise })
+        .where(eq(dailyMenus.id, item.id));
+    }
+  });
+
+  it("requires an order choice before changing multiple cook orders", async () => {
+    const cookMobile = "+919876543210";
+    const orderIds: string[] = [];
+    for (const suffix of ["78", "79"]) {
+      const customer = testMobile(suffix);
+      await wa(customer, `Save HOME WA Cook Action ${suffix}`);
+      const review = await wa(customer, "Order csk-homemade-delights 1 HOME");
+      assert.equal(review.review, true, JSON.stringify(review));
+      assert.equal(review.publicId, undefined);
+      const created = await wa(customer, "Confirm order");
+      assert.ok(created.publicId && created.gatewayTxnId, JSON.stringify(created));
+      const paid = await app.inject({
+        method: "POST",
+        url: "/payments/mock-confirm",
+        payload: { gatewayTxnId: created.gatewayTxnId },
+      });
+      assert.equal(paid.statusCode, 200, paid.body);
+      await db
+        .update(orders)
+        .set({ serviceDate: serviceDateISO() })
+        .where(eq(orders.publicId, created.publicId));
+      orderIds.push(created.publicId);
+    }
+
+    const ambiguous = await wa(cookMobile, "Cooking");
+    assert.equal(ambiguous.intent, "COOK_COOKING");
+    assert.equal(ambiguous.needOrderChoice, true);
+    assert.match(replyBody(ambiguous), /Choose (a specific|one) order/i);
+
+    const dashboard = await wa(cookMobile, "Status");
+    assert.equal(dashboard.intent, "COOK_STATUS");
+    assert.match(replyBody(dashboard), /New paid:/);
+    assert.match(replyBody(dashboard), new RegExp(orderIds[0]!, "i"));
+    assert.ok(
+      dashboard.replies?.some((reply) => reply.list),
+      "dashboard should provide an interactive list of per-order actions",
+    );
+
+    const bulk = await wa(cookMobile, "Cook all 2");
+    assert.equal(bulk.error, "bulk_action_disabled");
+    for (const id of orderIds) {
+      const order = await db.query.orders.findFirst({ where: eq(orders.publicId, id) });
+      assert.equal(order?.status, "PAID", `${id} must not be changed by an ambiguous batch action`);
+    }
+
+    const started = await wa(cookMobile, `Cook ${orderIds[0]}`);
+    assert.equal(started.count, 1);
+    const first = await db.query.orders.findFirst({
+      where: eq(orders.publicId, orderIds[0]!),
+    });
+    const second = await db.query.orders.findFirst({
+      where: eq(orders.publicId, orderIds[1]!),
+    });
+    assert.equal(first?.status, "COOKING");
+    assert.equal(second?.status, "PAID");
+
+    await wa(cookMobile, `Cook ${orderIds[1]}`);
+    for (const id of orderIds) {
+      for (const command of [`Pack ${id}`, `Ship ${id}`, `Done ${id}`]) {
+        await wa(cookMobile, command);
+      }
+      const completed = await db.query.orders.findFirst({
+        where: eq(orders.publicId, id),
+      });
+      assert.equal(completed?.status, "DELIVERED");
+    }
   });
 
   it("Follow / Unfollow kitchen", async () => {
@@ -226,7 +373,7 @@ describe("WhatsApp bot e2e", () => {
     assert.ok(replyBody(body).length > 0);
   });
 
-  it("ignores empty Meta status-only webhook", async () => {
+  it("records Meta delivery-status-only webhooks", async () => {
     const res = await app.inject({
       method: "POST",
       url: "/webhooks/whatsapp",
@@ -236,7 +383,7 @@ describe("WhatsApp bot e2e", () => {
       },
     });
     assert.equal(res.statusCode, 200);
-    assert.equal((res.json() as WaResult).ignored, true);
+    assert.equal(res.json().statusCount, 1);
   });
 
   it("cook My menu lists plates", async () => {

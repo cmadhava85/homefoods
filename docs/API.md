@@ -52,6 +52,7 @@ Base: `http://127.0.0.1:4000`
 | POST | `/orders/:publicId/delivered` | → DELIVERED |
 | POST | `/internal/cutoffs/LUNCH` | Freeze cooks at/past their cut-off (`force: true` skips clock) |
 | POST | `/internal/settlements/eod` | Mock EOD payouts |
+| POST | `/internal/ops/webhooks/retry` | Internal token or ADMIN: `{}` recovers up to ten due receipts; `{ webhookId }` explicitly replays an incomplete/dead-letter receipt (audited; 409 if busy/complete). Returns `{ ok, scanned, processed, failed }` |
 | GET | `/admin/tickets` | Ticket inbox |
 | GET | `/admin/tickets/:id` | Ticket detail |
 | GET | `/admin/orders/:key` | Ops support: LM-… / checkoutId / trc_… / gatewayTxnId → order, payments, outbox, activity, Cloud Logging hint |
@@ -82,6 +83,12 @@ Base: `http://127.0.0.1:4000`
 | POST | `/admin/catering/bookings/:publicId/cook-paid` | Admin: `{ utr }` after COMPLETED |
 | POST | `/admin/catering/bookings/:publicId/retry-refund` | Admin: retry gateway refunds stuck in `REFUND_FAILED` (same amounts; never more) |
 | POST | `/internal/catering/balance-reminders` | Scheduler: one WA balance reminder ≤ 48 h before event |
+
+For `/orders` and `/orders/batch`, `Idempotency-Key` is scoped to the customer. Repeating
+the same request with the same key replays the original checkout, including after payment;
+reusing the key with a different request returns `409`. If link creation is still in flight,
+the retry returns `503`; retry with the same key. A failed link-creation attempt stays bound
+to its key, so use a new key to start a new checkout rather than risking a duplicate payment.
 
 Dates must be real calendar dates in `YYYY-MM-DD` format. PINs must contain exactly six digits;
 family payer invitations require a valid Indian mobile number. Catering manual payment and payout
@@ -141,6 +148,18 @@ Response includes `replies[]` (mock outbound) so the simulator can show the bot.
 2. Send image (or mock `{ imageBase64, mimeType }` / `{ imageUrl: "/uploads/…" }`) to attach photo, or `Skip`  
 3. `My menu` → list today’s plates  
 
-Meta Cloud API shape is also accepted (`entry[0].changes[0].value.messages[0]`, including `type: image`).
+Meta Cloud API envelopes process **all** `entry[].changes[].value.messages[]` (including
+`type: image`) and delivery `statuses[]`. Failed delivery callbacks are recorded and alert
+ops; accepting a send is not proof of delivery.
+
+Both WhatsApp and payment webhooks verify signatures before durably storing the exact payload.
+Business updates, notification outbox records and receipt completion commit together. A 200
+`{ ok: true, queued: true }` means the receipt is durable and processing is pending, not that
+the order is already paid. Completed redelivery returns the saved result with `duplicate: true`.
+Receipt storage failures and immediate processing failures return non-2xx. The worker retries
+stored failures/crashed claims even if the provider already received a successful response.
+Real bot replies are delivered asynchronously through the outbox; only mock responses contain
+the simulator's synchronous `replies[]`. See [RUNBOOK.md](./RUNBOOK.md#durable-processing-and-recovery)
+for deployment, retry and dead-letter procedures.
 
 Verify challenge: `GET /webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=…&hub.challenge=…`

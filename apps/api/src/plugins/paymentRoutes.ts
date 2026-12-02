@@ -9,11 +9,10 @@ import {
   RazorpayWebhookBody,
 } from "./paymentRoutes.contract.js";
 import {
-  classifyPaymentWebhook,
   getPaymentProvider,
   isMockPayments,
 } from "@localmeals/adapters";
-import { handlePaymentWebhook } from "../services/paymentWebhooks.js";
+import { processStoredWebhook, receiveWebhook } from "../services/webhookInbox.js";
 import { markOrderPaid } from "../services/orders.js";
 import { confirmPaymentFromGateway } from "../services/confirmPayment.js";
 
@@ -56,31 +55,14 @@ export async function paymentRoutes(
             event: LogEvent.WEBHOOK_HANDLER_FAILED,
             provider: "razorpay",
             reason: "body_shape",
-            issues: shape.error.issues.slice(0, 5),
+            issues: shape.error.issues.slice(0, 5).map(({ path, code, message }) => ({ path, code, message })),
           },
           "payment webhook body shape unexpected — continuing after signature OK",
         );
       }
       try {
-        const event = provider.parseWebhook?.(req.body) ?? classifyPaymentWebhook(req.body);
-        const result = await handlePaymentWebhook(db, event);
-        if (
-          result &&
-          typeof result === "object" &&
-          "ignored" in result &&
-          (result as { ignored?: boolean; reason?: string }).ignored &&
-          (result as { reason?: string }).reason === "order_not_found"
-        ) {
-          req.log.warn(
-            {
-              event: LogEvent.WEBHOOK_HANDLER_FAILED,
-              provider: "razorpay",
-              reason: "order_not_found",
-              gatewayTxnId: (result as { gatewayTxnId?: string }).gatewayTxnId,
-            },
-            "payment webhook: no matching order — acked so Razorpay stops retrying",
-          );
-        }
+        const receipt = await receiveWebhook(db, "razorpay", rawBody);
+        const { result } = await processStoredWebhook(db, receipt.id);
         return result;
       } catch (e) {
         req.log.error(

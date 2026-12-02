@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useLocale } from "@/components/LocaleProvider";
 import { BRAND_NAME } from "@/lib/brand";
+import { flagOn, useFeatureFlags } from "@/lib/features";
 import { hideCookOnboard, kitchensBrowseHref } from "@/lib/soloKitchen";
 
 const PIN_KEY = "lm_pin";
@@ -12,8 +13,9 @@ const PIN_KEY = "lm_pin";
 export default function HomePage() {
   const { t } = useLocale();
   const router = useRouter();
+  const flags = useFeatureFlags();
   const browse = kitchensBrowseHref();
-  const showCookCta = !hideCookOnboard();
+  const showCookCta = !hideCookOnboard() && flagOn(flags, "cook_apply_enabled");
   const [pinDraft, setPinDraft] = useState("");
   const [pinErr, setPinErr] = useState<string | null>(null);
 

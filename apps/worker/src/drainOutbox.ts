@@ -1,10 +1,14 @@
+import { createHash, randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import type { Db } from "@localmeals/db";
-import { outbox } from "@localmeals/db";
-import { getWhatsAppProvider, isNonRetryableWhatsAppError } from "@localmeals/adapters";
+import { outbox, whatsappOutboundAttempts } from "@localmeals/db";
+import { getWhatsAppProvider, isNonRetryableWhatsAppError, type WhatsAppTemplate } from "@localmeals/adapters";
 import {
   formatOrderPaidCookWa,
   formatOrderPaidCustomerWa,
+  ticketNotifyCook,
+  ticketNotifyPlatform,
+  type TicketOwner,
 } from "@localmeals/domain";
 import {
   LogEvent,
@@ -77,7 +81,12 @@ async function sendWa(
     const outbound = message.template
       ? { ...message, buttons: undefined }
       : message;
-    await wa.send(outbound);
+    const sent = await wa.send(outbound);
+    if (sent.messageId) {
+      logger.info({ event: "whatsapp.send_accepted", messageId: sent.messageId }, "whatsapp send accepted; delivery confirmed separately");
+    } else {
+      logger.warn({ event: "whatsapp.send_suppressed" }, "WhatsApp send was already sent or has an unknown outcome; not retrying");
+    }
   } catch (err) {
     logger.error(
       { err, event: LogEvent.WA_SEND_FAILED, to: maskMobile(message.to) },
@@ -87,12 +96,174 @@ async function sendWa(
   }
 }
 
+async function attemptNotification(
+  failures: unknown[],
+  send: () => Promise<void>,
+): Promise<boolean> {
+  try {
+    await send();
+    return true;
+  } catch (error) {
+    failures.push(error);
+    return false;
+  }
+}
+
+function throwNotificationFailures(failures: unknown[], message: string): void {
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, message);
+}
+
+function whatsappProviderForOutbox(
+  db: Db,
+  row: { id: number; eventName: string; payload: Record<string, unknown> },
+  logger: ReturnType<typeof rowLog>,
+  provider: ReturnType<typeof getWhatsAppProvider>,
+) {
+  return new Proxy(provider, {
+    get(target, property) {
+      if (property !== "send") {
+        const value = Reflect.get(target, property, target) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      }
+      return async (message: Parameters<typeof target.send>[0]) => {
+        const attemptKey = createHash("sha256")
+          .update(JSON.stringify([
+            row.id,
+            message.to,
+            message.body ?? null,
+            message.buttons ?? null,
+            message.template ?? null,
+          ]))
+          .digest("hex");
+        const leaseToken = randomUUID();
+        const [claim] = await db
+          .insert(whatsappOutboundAttempts)
+          .values({
+            attemptKey,
+            outboxId: row.id,
+            status: "CLAIMED",
+            leaseToken,
+            lockedUntil: new Date(Date.now() + 10 * 60_000),
+          })
+          .onConflictDoNothing()
+          .returning({ attemptKey: whatsappOutboundAttempts.attemptKey });
+
+        if (!claim) {
+          const existing = await db.query.whatsappOutboundAttempts.findFirst({
+            where: (t, { eq: e }) => e(t.attemptKey, attemptKey),
+          });
+          if (
+            existing?.status === "CLAIMED" &&
+            existing.lockedUntil != null &&
+            existing.lockedUntil <= new Date()
+          ) {
+            const [unknown] = await db
+              .update(whatsappOutboundAttempts)
+              .set({
+                status: "UNKNOWN",
+                leaseToken: null,
+                lockedUntil: null,
+                lastError: "Previous worker stopped after claiming the send; delivery outcome is unknown",
+                updatedAt: new Date(),
+              })
+              .where(sql`
+                ${whatsappOutboundAttempts.attemptKey} = ${attemptKey}
+                AND ${whatsappOutboundAttempts.status} = 'CLAIMED'
+                AND ${whatsappOutboundAttempts.lockedUntil} <= now()
+              `)
+              .returning({ attemptKey: whatsappOutboundAttempts.attemptKey });
+            if (unknown) {
+              await recordUnknownWhatsAppSend(db, row, attemptKey, "expired_send_claim");
+            }
+          }
+          return { messageId: "" };
+        }
+
+        try {
+          const sent = await target.send(message);
+          await db
+            .update(whatsappOutboundAttempts)
+            .set({
+              status: "SENT",
+              providerMessageId: sent.messageId,
+              leaseToken: null,
+              lockedUntil: null,
+              updatedAt: new Date(),
+            })
+            .where(sql`
+              ${whatsappOutboundAttempts.attemptKey} = ${attemptKey}
+              AND ${whatsappOutboundAttempts.leaseToken} = ${leaseToken}
+            `);
+          return sent;
+        } catch (err) {
+          const definiteFailure = isNonRetryableWhatsAppError(err);
+          await db
+            .update(whatsappOutboundAttempts)
+            .set({
+              status: definiteFailure ? "FAILED" : "UNKNOWN",
+              leaseToken: null,
+              lockedUntil: null,
+              lastError: (err instanceof Error ? err.message : String(err)).slice(0, 1000),
+              updatedAt: new Date(),
+            })
+            .where(sql`
+              ${whatsappOutboundAttempts.attemptKey} = ${attemptKey}
+              AND ${whatsappOutboundAttempts.leaseToken} = ${leaseToken}
+            `);
+          if (!definiteFailure) {
+            await recordUnknownWhatsAppSend(db, row, attemptKey, "provider_outcome_unknown");
+          }
+          throw err;
+        }
+      };
+    },
+  });
+}
+
+async function recordUnknownWhatsAppSend(
+  db: Db,
+  row: { id: number; eventName: string; payload: Record<string, unknown> },
+  attemptKey: string,
+  reason: string,
+) {
+  const alertPayload = {
+    reason: "whatsapp_delivery_unknown",
+    sourceEvent: row.eventName,
+    outboxId: row.id,
+    attemptKey,
+    publicId: row.payload.publicId ?? row.payload.orderPublicId,
+    checkoutId: row.payload.checkoutId,
+    orderId: row.payload.orderId,
+    details: reason,
+  };
+  await recordOutboxOpsFailure(db, {
+    eventName: row.eventName,
+    payload: row.payload,
+    reason: "whatsapp_delivery_unknown",
+    lastError: reason,
+  }).catch((err) => {
+    defaultLog.error({ err, outboxId: row.id }, "could not record unknown WhatsApp send in order timeline");
+  });
+  if (row.eventName !== "PaymentOpsAlert") {
+    await db.insert(outbox).values({ eventName: "PaymentOpsAlert", payload: alertPayload });
+  }
+}
+
 /**
  * Prefer approved Meta utility templates when configured (outside 24h window).
- * Env: WHATSAPP_TMPL_ORDER_PAID / ORDER_STATUS / REFUND / MENU_ALERT (+ optional _LANG).
+ * Env: WHATSAPP_TMPL_ORDER_PAID / ORDER_STATUS / REFUND / MENU_ALERT and cook order/late/cancel
+ * templates (+ optional _LANG).
  */
 function templateFromEnv(
-  kind: "ORDER_PAID" | "ORDER_STATUS" | "REFUND" | "MENU_ALERT",
+  kind:
+    | "ORDER_PAID"
+    | "ORDER_STATUS"
+    | "REFUND"
+    | "MENU_ALERT"
+    | "COOK_ORDER_PAID"
+    | "COOK_LATE_REQUEST"
+    | "COOK_CANCEL_REQUEST",
   bodyParams: string[],
 ): { name: string; language: string; bodyParams: string[] } | undefined {
   const name = (process.env[`WHATSAPP_TMPL_${kind}`] ?? "").trim();
@@ -123,8 +294,13 @@ const CUSTOMER_WINDOW_MS = 23.5 * 60 * 60 * 1000;
  * Inside the 24 h window a free-form message is free and needs no template; marketing templates
  * (e.g. MENU_ALERT) are charged even there. So use the template only when the window is closed.
  */
-async function templateOutsideWindow<T>(db: Db, to: string, tmpl: T | undefined): Promise<{ template?: T }> {
-  if (!tmpl) return {};
+async function templateOutsideWindow<T>(
+  db: Db,
+  to: string,
+  tmpl: T | undefined,
+  requiredTemplateEnv?: string,
+): Promise<{ template?: T }> {
+  if (!tmpl && (!requiredTemplateEnv || process.env.MOCK_WHATSAPP !== "false")) return {};
   const since = new Date(Date.now() - CUSTOMER_WINDOW_MS).toISOString();
   // Inbound stores +E.164; normalize so +91… / 91… still match the open window.
   const digits = to.replace(/\D/g, "");
@@ -137,7 +313,13 @@ async function templateOutsideWindow<T>(db: Db, to: string, tmpl: T | undefined)
     )}) AND created_at > ${since}::timestamptz
     LIMIT 1
   `)) as unknown as unknown[];
-  return rows.length > 0 ? {} : { template: tmpl };
+  if (rows.length > 0) return {};
+  if (!tmpl && requiredTemplateEnv) {
+    throw new Error(
+      `Missing approved WhatsApp template: set ${requiredTemplateEnv} for messages outside the 24-hour window`,
+    );
+  }
+  return tmpl ? { template: tmpl } : {};
 }
 
 /** Cache WA kill-switch so an idle worker does not hammer GET /meta/features every poll. */
@@ -212,11 +394,12 @@ export async function drainOutboxOnce(
   }));
   if (!rows.length) return { claimed: 0 };
 
-  const wa = getWhatsAppProvider();
+  const provider = getWhatsAppProvider();
   const waOut = await whatsappOutboundAllowed();
   for (const row of rows) {
     const payload = row.payload as Record<string, unknown>;
     const logger = rowLog(log, row, payload);
+    const wa = whatsappProviderForOutbox(db, row, logger, provider);
     const attempts = row.attempts ?? 0;
     if (attempts >= OUTBOX_MAX_ATTEMPTS) {
       logger.warn(
@@ -383,16 +566,33 @@ export async function drainOutboxOnce(
       if (row.eventName === "OrderPaid") {
         const cookMobile = str(payload.cookMobile);
         const customerMobile = str(payload.customerMobile);
+        const publicId = str(payload.publicId) || "order";
+        const itemName = str(payload.itemName) || "plate";
         const cookBody = formatOrderPaidCookWa(payload);
         const customerBody = formatOrderPaidCustomerWa(payload);
+        const sendFailures: unknown[] = [];
 
         if (cookMobile.length > 5) {
-          await sendWa(logger, wa, {
-            to: cookMobile,
-            body: cookBody,
-            buttons: ["Status", "Cooking", "Packed"],
+          const cookNotified = await attemptNotification(sendFailures, async () => {
+            const tmpl = templateFromEnv("COOK_ORDER_PAID", [
+              publicId,
+              `${payload.qty ?? 1}× ${itemName}`,
+            ]);
+            await sendWa(logger, wa, {
+              to: cookMobile,
+              body: cookBody,
+              buttons: [`Cook ${publicId}`, "Status"],
+              ...(await templateOutsideWindow(
+                db,
+                cookMobile,
+                tmpl,
+                "WHATSAPP_TMPL_COOK_ORDER_PAID",
+              )),
+            });
           });
-          logger.info({ event: LogEvent.OUTBOX_PROCESSED, channel: "whatsapp", toRole: "cook" }, "OrderPaid cook notified");
+          if (cookNotified) {
+            logger.info({ event: LogEvent.OUTBOX_PROCESSED, channel: "whatsapp", toRole: "cook" }, "OrderPaid cook notified");
+          }
         } else {
           logger.warn({ event: LogEvent.OUTBOX_SKIPPED, reason: "missing_cook_mobile" }, "OrderPaid skip cook");
         }
@@ -400,17 +600,22 @@ export async function drainOutboxOnce(
         // Customer confirmation for every paid order line (date + week day N of M)
         if (customerMobile.length > 5) {
           const tmpl = templateFromEnv("ORDER_PAID", [
-            str(payload.publicId) || "order",
-            str(payload.itemName) || "plate",
+            publicId,
+            itemName,
           ]);
-          await sendWa(logger, wa, {
-            to: customerMobile,
-            body: customerBody,
-            buttons: ["Orders", "Menu"],
-            ...(await templateOutsideWindow(db, customerMobile, tmpl)),
+          const customerNotified = await attemptNotification(sendFailures, async () => {
+            await sendWa(logger, wa, {
+              to: customerMobile,
+              body: customerBody,
+              buttons: ["Orders", "Menu"],
+              ...(await templateOutsideWindow(db, customerMobile, tmpl)),
+            });
           });
-          logger.info({ event: LogEvent.OUTBOX_PROCESSED, channel: "whatsapp", toRole: "customer" }, "OrderPaid customer notified");
+          if (customerNotified) {
+            logger.info({ event: LogEvent.OUTBOX_PROCESSED, channel: "whatsapp", toRole: "customer" }, "OrderPaid customer notified");
+          }
         }
+        throwNotificationFailures(sendFailures, "One or more paid-order WhatsApp notifications failed");
       }
 
       if (row.eventName === "OrderCancelled") {
@@ -472,12 +677,19 @@ export async function drainOutboxOnce(
           .filter(Boolean)
           .join("\n");
         if (cookMobile.length > 5) {
+          const tmpl = templateFromEnv("COOK_CANCEL_REQUEST", [pid || "order"]);
           await sendWa(logger, wa, {
             to: cookMobile,
             body,
             buttons: pid
               ? [`Accept ${pid}`, `Decline ${pid}`, "Status"]
               : ["Status"],
+            ...(await templateOutsideWindow(
+              db,
+              cookMobile,
+              tmpl,
+              "WHATSAPP_TMPL_COOK_CANCEL_REQUEST",
+            )),
           });
           logger.info({ event: LogEvent.OUTBOX_PROCESSED, channel: "whatsapp", toRole: "cook" }, "CancelRequested notified");
         }
@@ -601,12 +813,22 @@ export async function drainOutboxOnce(
           "Accept → customer pays. Decline → no charge.",
         ].join("\n");
         if (cookMobile.length > 5) {
+          const tmpl = templateFromEnv("COOK_LATE_REQUEST", [
+            pid || "request",
+            `${payload.qty ?? 1}× ${str(payload.itemName) || "plate"}`,
+          ]);
           await sendWa(logger, wa, {
             to: cookMobile,
             body,
             buttons: pid
               ? [`Accept ${pid}`, `Decline ${pid}`, "Late requests"]
               : ["Late requests", "Status"],
+            ...(await templateOutsideWindow(
+              db,
+              cookMobile,
+              tmpl,
+              "WHATSAPP_TMPL_COOK_LATE_REQUEST",
+            )),
           });
           logger.info({ event: LogEvent.OUTBOX_PROCESSED, channel: "whatsapp", toRole: "cook" }, "LateOrderRequested notified");
         }
@@ -746,6 +968,19 @@ export async function drainOutboxOnce(
         }
       }
 
+      if (row.eventName === "OrderRefundFailed") {
+        const customerMobile = str(payload.customerMobile);
+        const publicId = str(payload.publicId);
+        if (customerMobile.length > 5) {
+          await sendWa(logger, wa, {
+            to: customerMobile,
+            body: `Refund delayed · ${publicId}. Your bank refund has not completed. Our support team is reviewing it; please do not pay again.`,
+            buttons: ["Orders", "Help"],
+          });
+        }
+        logger.warn({ event: LogEvent.OUTBOX_PROCESSED, refundId: payload.refundId }, "OrderRefundFailed notified; ops review required");
+      }
+
       if (row.eventName === "OrderRefunded") {
         const customerMobile = str(payload.customerMobile);
         const notifySources = new Set(["gateway_webhook", "admin", "paid_after_terminal"]);
@@ -768,30 +1003,53 @@ export async function drainOutboxOnce(
       if (row.eventName === "TicketCreated") {
         const ticketId = payload.ticketId;
         const category = str(payload.category) || "OTHER";
+        const owner = (str(payload.owner) || "PLATFORM") as TicketOwner;
         const orderPublicId = str(payload.orderPublicId) || "—";
         const slaDueAt = str(payload.slaDueAt) || "—";
         const source = str(payload.source) || "WEB";
         const summary = str(payload.summary).slice(0, 160);
-        const admins = adminMobilesFromEnv();
-        const body = [
+        const cookMobile = str(payload.cookMobile);
+        const pingPlatform = ticketNotifyPlatform(owner, category);
+        const pingCook = ticketNotifyCook(owner, category) && cookMobile.length > 5;
+
+        const adminBody = [
           `New support ticket #${ticketId}`,
-          `Source: ${source} · ${category}`,
+          `Owner: ${owner} · ${source} · ${category}`,
           `Order: ${orderPublicId}`,
           `SLA due: ${slaDueAt}`,
           summary ? `Note: ${summary}` : null,
         ]
           .filter(Boolean)
           .join("\n");
-        for (const to of admins) {
-          await sendWa(logger, wa, { to, body });
+        const cookBody = [
+          `Customer concern for your kitchen · #${ticketId}`,
+          `Type: ${category}`,
+          `Order: ${orderPublicId}`,
+          summary ? `Note: ${summary}` : null,
+          "Please check the order on your cook desk. Ops may refund or hold payout if needed.",
+        ]
+          .filter(Boolean)
+          .join("\n");
+
+        let adminCount = 0;
+        if (pingPlatform) {
+          for (const to of adminMobilesFromEnv()) {
+            await sendWa(logger, wa, { to, body: adminBody });
+            adminCount += 1;
+          }
+        }
+        if (pingCook) {
+          await sendWa(logger, wa, { to: cookMobile, body: cookBody, buttons: ["Status", "Help"] });
         }
         logger.info(
           {
             event: LogEvent.OUTBOX_PROCESSED,
             channel: "whatsapp",
-            toRole: "admin",
             ticketId,
-            adminCount: admins.length,
+            owner,
+            category,
+            adminCount,
+            cookNotified: pingCook,
           },
           "TicketCreated notified",
         );
@@ -804,10 +1062,40 @@ export async function drainOutboxOnce(
             .filter(([k, v]) => k !== "reason" && !k.startsWith("_") && v != null)
             .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(",") : str(v)}`),
         ].join("\n");
-        for (const to of adminMobilesFromEnv()) {
+        // A failed admin alert must not create another WhatsApp alert and delivery-failure loop.
+        for (const to of payload.reason === "whatsapp_delivery_failed" ? [] : adminMobilesFromEnv()) {
           await sendWa(logger, wa, { to, body });
         }
-        logger.warn({ event: LogEvent.OUTBOX_PROCESSED, reason: payload.reason }, "PaymentOpsAlert");
+        logger.warn({ event: LogEvent.OUTBOX_PROCESSED, reason: payload.reason, messageId: payload.messageId }, "PaymentOpsAlert");
+      }
+
+      if (row.eventName === "WhatsAppReply") {
+        if (typeof payload.to !== "string" || typeof payload.body !== "string") {
+          throw new Error("Invalid queued WhatsApp reply");
+        }
+        const buttons = payload.buttons;
+        if (buttons != null && (!Array.isArray(buttons) || !buttons.every((v): v is string => typeof v === "string"))) {
+          throw new Error("Invalid queued WhatsApp buttons");
+        }
+        let template: WhatsAppTemplate | undefined;
+        if (payload.template != null) {
+          const value = payload.template;
+          if (typeof value !== "object" || !("name" in value) || typeof value.name !== "string") {
+            throw new Error("Invalid queued WhatsApp template");
+          }
+          template = { name: value.name };
+          if ("language" in value) {
+            if (typeof value.language !== "string") throw new Error("Invalid queued WhatsApp template language");
+            template.language = value.language;
+          }
+          if ("bodyParams" in value) {
+            if (!Array.isArray(value.bodyParams) || !value.bodyParams.every((v): v is string => typeof v === "string")) {
+              throw new Error("Invalid queued WhatsApp template parameters");
+            }
+            template.bodyParams = value.bodyParams;
+          }
+        }
+        await sendWa(logger, wa, { to: payload.to, body: payload.body, buttons: buttons ?? undefined, template });
       }
 
       if (row.eventName === "CookPayoutWebhook") {

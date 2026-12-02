@@ -23,7 +23,7 @@ import {
   listFollowedKitchens,
   unfollowKitchen,
 } from "../../services/kitchenFollow.js";
-import { publicErrorMessage } from "../../httpErrors.js";
+import { httpStatusForError, publicErrorMessage } from "../../httpErrors.js";
 import {
   localizedDishName,
   localizedMealPeriod,
@@ -78,20 +78,64 @@ export async function handleOrderFlow(s: WaSession): Promise<object> {
       });
       return { ok: true, intent, empty: true, replies: replies() };
     }
-    const formatLine = (o: (typeof history)[number]) => {
-      const total = (o.totalPaise / 100).toFixed(0);
-      const statusKey = `wa.status.${o.status}` as MsgKey;
-      const statusLabel = wt(statusKey) !== statusKey ? wt(statusKey) : o.status;
-      const payHint =
-        o.status === "AWAITING_PAYMENT" || o.status === "FAILED"
-          ? ` → Pay ${o.checkoutId ?? o.publicId}`
-          : o.cancellable
-            ? ` → Cancel ${o.publicId}`
-            : "";
-      return `• ${o.publicId} · ${o.serviceDate} · ${o.qty}× ${localizedDishName(waLocale, o)} · ${statusLabel} · ₹${total}${payHint}`;
+    const statusLabel = (status: string) => {
+      const key = `wa.status.${status}` as MsgKey;
+      return wt(key) !== key ? wt(key) : status.replaceAll("_", " ").toLowerCase();
     };
-    const lines = upcoming.map(formatLine);
-    const closedLines = recentClosed.map(formatLine);
+    const progressFor = (o: (typeof history)[number]) => {
+      if (
+        ["AWAITING_PAYMENT", "CONFIRMING_PAYMENT", "PENDING_APPROVAL", "CANCEL_REQUESTED",
+          "CANCELLED", "FAILED", "REFUNDED", "LOGISTICS_EXCEPTION"].includes(o.status)
+      ) {
+        return statusLabel(o.status);
+      }
+      const pickup = o.fulfillmentMode === "PICKUP";
+      const stages = pickup
+        ? [
+            wt("wa.progress.paid"),
+            wt("wa.progress.cooking"),
+            wt("wa.progress.readyPickup"),
+            wt("wa.progress.pickedUp"),
+          ]
+        : [
+            wt("wa.progress.paid"),
+            wt("wa.progress.cooking"),
+            wt("wa.progress.packed"),
+            wt("wa.progress.onTheWay"),
+            wt("wa.progress.delivered"),
+          ];
+      if (!pickup && o.status === "ASSIGNING_RIDER") {
+        stages[3] = wt("status.label.assigningRider");
+      } else if (o.status === "DELAYED") {
+        stages[3] = statusLabel("DELAYED");
+      }
+      const index =
+        o.status === "PAID" ? 0
+          : o.status === "COOKING" ? 1
+            : o.status === "PACKED" ? 2
+              : ["ASSIGNING_RIDER", "DISPATCHED", "DELAYED"].includes(o.status) ? 3
+                : o.status === "DELIVERED" ? stages.length - 1
+                  : 0;
+      return stages
+        .map((stage, i) => `${i <= index ? "✓" : "○"} ${stage}`)
+        .join(" → ");
+    };
+    const formatOrder = (o: (typeof history)[number]) => {
+      const total = (o.totalPaise / 100).toFixed(0);
+      const fulfillmentKey = `wa.fulfillmentMode.${o.fulfillmentMode}` as MsgKey;
+      const fulfillment = wt(fulfillmentKey);
+      const window = o.deliveryWindow ? ` · ${o.deliveryWindow}` : "";
+      return [
+        `• ${localizedDishName(waLocale, o)} · ${wt(o.qty === 1 ? "wa.quantity.one" : "wa.quantity.many", { qty: o.qty })}`,
+        `${o.kitchenName ?? "Kitchen"} · ${o.serviceDate} · ${statusLabel(o.status)}`,
+        `${fulfillment} · ₹${total}${window}`,
+        wt("wa.orderProgress", { progress: progressFor(o) }),
+      ]
+        .filter(Boolean)
+        .join("\n");
+    };
+    const lines = upcoming.map(formatOrder);
+    const closedLines = recentClosed.map(formatOrder);
     const unpaid = upcoming.find(
       (o) => o.status === "AWAITING_PAYMENT" || o.status === "FAILED",
     );
@@ -115,11 +159,21 @@ export async function handleOrderFlow(s: WaSession): Promise<object> {
       ]
         .filter((x) => x !== null && x !== undefined)
         .join("\n"),
-      buttons: [
-        unpaid ? `Pay ${unpaid.checkoutId ?? unpaid.publicId}` : null,
-        canCancel ? `Cancel ${canCancel.publicId}` : null,
-        "Menu",
-      ].filter(Boolean) as string[],
+      replyButtons: [
+        ...(unpaid
+          ? [{
+              id: `Pay ${unpaid.checkoutId ?? unpaid.publicId}`,
+              title: wt("wa.button.payNow"),
+            }]
+          : []),
+        ...(canCancel
+          ? [{
+              id: `Cancel ${canCancel.publicId}`,
+              title: wt("wa.button.cancel"),
+            }]
+          : []),
+        { id: "Menu", title: wt("wa.button.menu") },
+      ],
     });
     return {
       ok: true,
@@ -177,6 +231,7 @@ export async function handleOrderFlow(s: WaSession): Promise<object> {
       }
       return { ok: true, intent, slug, replies: replies() };
     } catch (e) {
+      if (httpStatusForError(e) >= 500) throw e;
       await wa.send({ to: from, body: publicErrorMessage(e, waLocale), buttons: ["Menu"] });
       return { ok: true, intent, error: publicErrorMessage(e, waLocale), replies: replies() };
     }
@@ -521,6 +576,7 @@ export async function handleOrderFlow(s: WaSession): Promise<object> {
         replies: replies(),
       };
     } catch (e) {
+      if (httpStatusForError(e) >= 500) throw e;
       await wa.send({
         to: from,
         body: publicErrorMessage(e, waLocale),
@@ -699,6 +755,7 @@ export async function handleOrderFlow(s: WaSession): Promise<object> {
       });
       return { ok: true, intent, needPublicId: true, replies: replies() };
     } catch (e) {
+      if (httpStatusForError(e) >= 500) throw e;
       await wa.send({
         to: from,
         body: publicErrorMessage(e, waLocale),

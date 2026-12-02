@@ -515,7 +515,11 @@ app.get("/me/favorites", async (req, reply) => {
   if (!user || user.role !== "CUSTOMER") {
     return reply.code(401).send({ error: "Sign in as customer" });
   }
-  return await listFavorites(db, user.mobile);
+  try {
+    return await listFavorites(db, user.mobile);
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
 });
 
 app.post("/me/kitchens/:slug/favorite", async (req, reply) => {
@@ -668,6 +672,12 @@ app.post("/orders/:publicId/concern/photo", {
   }
   const { publicId } = PublicIdParams.parse(req.params);
   try {
+    const { assertFeatureEnabled } = await import("../services/featureFlags.js");
+    await assertFeatureEnabled(
+      db,
+      "order_concerns_enabled",
+      "Order concerns are temporarily paused — contact support if you need help",
+    );
     const order = await getOrderByPublicId(db, publicId);
     if (!order) throw new Error("Order not found");
     const { assertCustomerOwnsOrder } = await import("../http/orderOwnership.js");

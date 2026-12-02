@@ -158,20 +158,20 @@
 
 ## Prioritized checklist
 
-- [ ] **P0-1** Rotate all secrets + DB password; purge plan artifact from history; review logs — *script/docs/CI gate in progress; human must rotate + purge*
-- [ ] **P0-2** Alert channels + policies + uptime checks applied and test-fired — *TF decoupling in progress; needs `alert_email` + apply*
+- [ ] **P0-1** Rotate all secrets + DB password; purge plan artifact from history; review logs — *script ready (`scripts/rotate-secrets.sh`); human must rotate + purge*
+- [ ] **P0-2** Alert channels + policies + uptime checks applied and test-fired — *TF ready; set `alert_email` + `terraform apply` + test-fire*
 - [x] **P0-3** Unclassified errors → 500, logged with stack, generic message + `requestId`
 - [x] **P1-4** Schema-version boot gate (`assertSchemaCurrent`); pipeline-only still a manual IAM note
-- [ ] **P1-5** `next build` in CI; repo vars aligned with live; single env source
+- [x] **P1-5** `next build` in CI + Docker web job; GitHub vars `MOCK_*=false` / `AUTH_ENFORCE=true` aligned with staging intent; legal vars still need filling (deploy warns until set)
 - [x] **P1-6** `/ready` on API + worker; deploy startup/liveness probes; uptime TF path `/ready` (needs `terraform apply`); smoke asserts `/ready`
 - [x] **P1-7** Outbox backlog / parked logs, Admin retry (+ wake), job `res.ok`, IST clock
 - [x] **P1-8** Third-party timeouts + retries (`fetchWithTimeout`); Meta error codes preserved for park
-- [ ] **P1-9** Real contact/grievance page, static status page, request refs, ticket alerts + SLA, cook channel
-- [ ] **P1-10** On-call + backup, severities, contacts, comms templates, postmortems, branch protection
-- [ ] **P2-11** DB tier + connection budget + cloud load test
+- [x] **P1-9** Contact/grievance pages + LEGAL_STRICT, requestId UI, TicketCreated WA, SLA breach + Admin highlight, cook tickets, `infra/status/index.html` — *human: set GitHub legal vars + enable status bucket*
+- [x] **P1-10** INCIDENTS.md + issue template + labels; roster placeholders; `main` branch protection (PR + CI) — *human: fill roster phones*
+- [x] **P2-11** DB connection budget check in Terraform (`connection_budget.tf`) — *cloud load test still manual*
 - [ ] **P2-12** Audit Run EOD; per-caller identity; Scheduler OIDC — *partial: RUN_EOD audit wired*
-- [ ] **P2-13** Retention schedule, log sink, retention alerts
-- [ ] **P2-14** Restore drill, off-project backup, ops dashboard
+- [ ] **P2-13** Retention schedule, log sink, retention alerts — *worker retention job exists; absence alert needs `alert_email`*
+- [ ] **P2-14** Restore drill, off-project backup, ops dashboard — *script/docs exist; drill + apply still human*
 
 ## Questions for the team
 

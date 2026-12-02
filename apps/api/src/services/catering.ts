@@ -52,6 +52,7 @@ import {
 import {
   PAYMENT_LINK_TTL_SEC,
   UNPAID_HOLD_TTL_SEC,
+  buildPaymentDescription,
   getPaymentProvider,
 } from "@localmeals/adapters";
 import { createServiceLogger, newTraceId } from "@localmeals/observability";
@@ -681,6 +682,11 @@ export async function ensureCateringPaymentLink(db: Db, booking: Booking) {
   const referenceId = `${booking.publicId}-${phase[0]}${attempt}`;
   const idempotencyKey = `cat|${booking.publicId}|${phase}|${attempt}`;
   const amountPaise = phase === "ADVANCE" ? booking.advancePaise : booking.balancePaise;
+  const cook = await db.query.cookProfiles.findFirst({
+    where: (t, { eq: e }) => e(t.id, booking.cookId),
+  });
+  const phaseLabel = phase === "ADVANCE" ? "Party advance" : "Party balance";
+  const comboLabel = booking.comboName?.trim() || "catering";
   const link = await pay.createPayment({
     orderPublicId: booking.publicId,
     referenceId,
@@ -689,6 +695,11 @@ export async function ensureCateringPaymentLink(db: Db, booking: Booking) {
     customerMobile: booking.customerMobile,
     idempotencyKey,
     traceId: booking.traceId,
+    description: buildPaymentDescription({
+      orderPublicId: booking.publicId,
+      kitchenName: cook?.kitchenName,
+      summary: `${phaseLabel} · ${booking.plates}× ${comboLabel}`,
+    }),
     notes: { kind: "CATERING", phase },
     expireAtUnix:
       Math.floor(Date.now() / 1000) +

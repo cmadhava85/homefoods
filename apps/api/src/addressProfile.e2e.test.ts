@@ -195,23 +195,33 @@ describe("address + profile e2e", () => {
       payload: {
         from: m,
         text: "Save HOME E2E WA Tower 9, Flat 202",
+        locale: "en",
       },
     });
     assert.equal(save.statusCode, 200, save.body);
     assert.equal(save.json().intent, "SAVE_ADDRESS");
     assert.ok(save.json().addressId);
 
-    // No address label → auto-use the HOME just saved, straight to Pay
+    // No address label → auto-use the HOME just saved, then confirm to create + pay
+    const review = await app.inject({
+      method: "POST",
+      url: "/webhooks/whatsapp",
+      payload: { from: m, text: "Order csk-homemade-delights 1", locale: "en" },
+    });
+    assert.equal(review.statusCode, 200, review.body);
+    assert.equal(review.json().intent, "ORDER");
+    assert.equal(review.json().publicId, undefined, "order must not exist before confirmation");
+    assert.ok(review.json().review, review.body);
+    assert.match(review.json().replies[0].body, /Deliver to HOME|விநியோகம்:\s*HOME/i);
+
     const pick = await app.inject({
       method: "POST",
       url: "/webhooks/whatsapp",
-      payload: { from: m, text: "Order csk-homemade-delights 1" },
+      payload: { from: m, text: "Confirm order", locale: "en" },
     });
     assert.equal(pick.statusCode, 200, pick.body);
-    assert.equal(pick.json().intent, "ORDER");
     assert.ok(pick.json().publicId, pick.body);
-    assert.match(pick.json().replies[0].body, /Deliver to HOME/i);
-    assert.match(pick.json().replies[0].body, /Pay /i);
+    assert.match(pick.json().replies[0].body, /Pay |தொடுங்கள்|இணைப்பு/i);
 
     const order = await app.inject({
       method: "GET",

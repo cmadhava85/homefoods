@@ -23,6 +23,7 @@ type Ticket = {
   orderId: number | null;
   orderStatus?: string | null;
   category: string;
+  owner?: "COOK" | "PLATFORM";
   source?: string | null;
   cookId?: string | null;
   slaDueAt?: string | null;
@@ -51,6 +52,16 @@ type Pricing = {
   cookCommissionBps: number;
   maxPlatformFeePaise: number;
   maxCookCommissionBps: number;
+  updatedAt: string | null;
+  updatedBy: string | null;
+};
+
+type SessionPolicy = {
+  customerHours: number;
+  cookHours: number;
+  adminHours: number;
+  minHours: number;
+  maxHours: number;
   updatedAt: string | null;
   updatedBy: string | null;
 };
@@ -273,12 +284,17 @@ function AdminInner() {
         : t("admin.unpaidDays", { n: days });
   const [tab, setTab] = useState<Tab>("payouts");
   const [tickets, setTickets] = useState<Ticket[]>([]);
+  const [ticketOwnerFilter, setTicketOwnerFilter] = useState<"ALL" | "PLATFORM" | "COOK">("ALL");
   const [cooks, setCooks] = useState<Cook[]>([]);
   const [settlements, setSettlements] = useState<Settlement[]>([]);
   const [features, setFeatures] = useState<FeatureFlag[]>([]);
   const [pricing, setPricing] = useState<Pricing | null>(null);
   const [feeDraft, setFeeDraft] = useState("");
   const [commissionPctDraft, setCommissionPctDraft] = useState("");
+  const [sessionPolicy, setSessionPolicy] = useState<SessionPolicy | null>(null);
+  const [customerSessionDraft, setCustomerSessionDraft] = useState("");
+  const [cookSessionDraft, setCookSessionDraft] = useState("");
+  const [adminSessionDraft, setAdminSessionDraft] = useState("");
   const [cookCommissionDraft, setCookCommissionDraft] = useState<Record<string, string>>({});
   const [adsEnabled, setAdsEnabled] = useState(false);
   const [adCampaigns, setAdCampaigns] = useState<AdCampaign[]>([]);
@@ -371,6 +387,23 @@ function AdminInner() {
       })
       .catch((e) => setErr((e as Error).message));
   }, [applyPricing]);
+
+  const applySessionPolicy = useCallback((p: SessionPolicy) => {
+    setSessionPolicy(p);
+    setCustomerSessionDraft(String(p.customerHours));
+    setCookSessionDraft(String(p.cookHours));
+    setAdminSessionDraft(String(p.adminHours));
+  }, []);
+
+  const refreshSessionPolicy = useCallback(() => {
+    return authFetch("/admin/session-policy")
+      .then(async (r) => {
+        const json = await r.json();
+        if (!r.ok) throw new Error(json.error ?? "Failed to load session policy");
+        applySessionPolicy(json as SessionPolicy);
+      })
+      .catch((e) => setErr((e as Error).message));
+  }, [applySessionPolicy]);
 
   const refreshSettlements = useCallback(() => {
     return authFetch(`/admin/settlements?filter=${settleFilter}`)
@@ -528,6 +561,48 @@ function AdminInner() {
     }
   }
 
+  async function saveSessionPolicy() {
+    const parseHours = (raw: string, label: string) => {
+      const n = Number(raw.trim());
+      if (!raw.trim() || !Number.isInteger(n)) {
+        setErr(`${label}: enter a whole number of hours`);
+        return null;
+      }
+      const min = sessionPolicy?.minHours ?? 1;
+      const max = sessionPolicy?.maxHours ?? 168;
+      if (n < min || n > max) {
+        setErr(`${label}: must be between ${min} and ${max} hours`);
+        return null;
+      }
+      return n;
+    };
+    const customerHours = parseHours(customerSessionDraft, "Customer session");
+    if (customerHours == null) return;
+    const cookHours = parseHours(cookSessionDraft, "Cook session");
+    if (cookHours == null) return;
+    const adminHours = parseHours(adminSessionDraft, "Admin session");
+    if (adminHours == null) return;
+    setBusy("session-policy");
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await authFetch("/admin/session-policy", {
+        method: "PATCH",
+        body: JSON.stringify({ customerHours, cookHours, adminHours }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Could not save session policy");
+      applySessionPolicy(json as SessionPolicy);
+      setMsg(
+        `Session policy saved: customer ${json.customerHours}h · cook ${json.cookHours}h · admin ${json.adminHours}h (new sign-ins)`,
+      );
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  }
+
   /** Ops actions: a readable error on failure, the raw result on success. */
   function showActionResult(res: Response, json: Record<string, unknown>) {
     if (!res.ok) {
@@ -552,6 +627,7 @@ function AdminInner() {
     void refreshSettlements();
     void refreshFeatures();
     void refreshPricing();
+    void refreshSessionPolicy();
   }
 
   useEffect(() => {
@@ -1119,6 +1195,54 @@ function AdminInner() {
             </div>
           </div>
           <div className="card">
+            <strong>{t("admin.sessionPolicyTitle")}</strong>
+            <p className="muted" style={{ margin: "0.35rem 0 0" }}>
+              {t("admin.sessionPolicyBlurb", {
+                min: String(sessionPolicy?.minHours ?? 1),
+                max: String(sessionPolicy?.maxHours ?? 168),
+              })}
+            </p>
+            <label className="order-field" style={{ marginTop: "0.55rem" }}>
+              {t("admin.sessionCustomerHours")}
+              <input
+                inputMode="numeric"
+                value={customerSessionDraft}
+                onChange={(e) => setCustomerSessionDraft(e.target.value)}
+              />
+            </label>
+            <label className="order-field" style={{ marginTop: "0.55rem" }}>
+              {t("admin.sessionCookHours")}
+              <input
+                inputMode="numeric"
+                value={cookSessionDraft}
+                onChange={(e) => setCookSessionDraft(e.target.value)}
+              />
+            </label>
+            <label className="order-field" style={{ marginTop: "0.55rem" }}>
+              {t("admin.sessionAdminHours")}
+              <input
+                inputMode="numeric"
+                value={adminSessionDraft}
+                onChange={(e) => setAdminSessionDraft(e.target.value)}
+              />
+            </label>
+            {sessionPolicy?.updatedBy ? (
+              <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.8rem" }}>
+                {t("admin.sessionPolicyUpdatedBy", { by: sessionPolicy.updatedBy })}
+              </p>
+            ) : null}
+            <div className="actions">
+              <button
+                type="button"
+                className="btn"
+                disabled={busy === "session-policy" || !sessionPolicy}
+                onClick={() => void saveSessionPolicy()}
+              >
+                {busy === "session-policy" ? t("admin.saving") : t("admin.saveSessionPolicy")}
+              </button>
+            </div>
+          </div>
+          <div className="card">
             <strong>{t("admin.featureToggles")}</strong>
             <p className="muted" style={{ margin: "0.35rem 0 0" }}>
               {t("admin.featureBlurb")}
@@ -1681,8 +1805,25 @@ function AdminInner() {
       {tab === "tickets" ? (
         <section>
           <h2>{t("admin.tabTickets")}</h2>
-          {tickets.length === 0 ? <p className="muted">{t("admin.noTickets")}</p> : null}
-          {tickets.map((ticket) => {
+          <div className="seg" role="group" aria-label="Ticket owner" style={{ marginBottom: "0.75rem" }}>
+            {(["ALL", "PLATFORM", "COOK"] as const).map((f) => (
+              <button
+                key={f}
+                type="button"
+                className={ticketOwnerFilter === f ? "on" : ""}
+                onClick={() => setTicketOwnerFilter(f)}
+              >
+                {f === "ALL" ? "All" : f === "PLATFORM" ? "Platform" : "Cook"}
+              </button>
+            ))}
+          </div>
+          {tickets.filter((tk) => ticketOwnerFilter === "ALL" || tk.owner === ticketOwnerFilter)
+            .length === 0 ? (
+            <p className="muted">{t("admin.noTickets")}</p>
+          ) : null}
+          {tickets
+            .filter((tk) => ticketOwnerFilter === "ALL" || tk.owner === ticketOwnerFilter)
+            .map((ticket) => {
             const slaPast =
               ticket.status === "OPEN" &&
               ticket.slaDueAt != null &&
@@ -1694,8 +1835,9 @@ function AdminInner() {
                   #{ticket.id} {ticket.summary}
                 </strong>
                 <span className="chip">{ticket.status}</span>
+                <span className="chip">{ticket.owner === "COOK" ? "→ Cook" : "→ Platform"}</span>
                 {slaPast ? <span className="chip tone-warn">SLA past due</span> : null}
-                {ticket.source === "COOK" ? <span className="chip">Cook</span> : null}
+                {ticket.source === "COOK" ? <span className="chip">From cook</span> : null}
               </div>
               <p className="muted">
                 {ticket.category} · orderId {ticket.orderId ?? "—"}

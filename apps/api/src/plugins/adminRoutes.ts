@@ -33,6 +33,7 @@ import {
   AdminOrdersQuery,
   AdminPayoutDetailsBody,
   AdminPricingBody,
+  AdminSessionPolicyBody,
   AdminSettlementsQuery,
   AdminTicketPatchBody,
   AdminTurnoverQuery,
@@ -326,6 +327,27 @@ app.patch("/admin/pricing", async (req, reply) => {
     const body = AdminPricingBody.parse(req.body ?? {});
     const { setPlatformPricing } = await import("../services/platformSettings.js");
     return await setPlatformPricing(db, { ...body, actor: user?.mobile ?? "admin" });
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+app.get("/admin/session-policy", async (req, reply) => {
+  try {
+    assertAuthed(req, ["ADMIN"]);
+    const { getSessionPolicyForAdmin } = await import("../services/platformSettings.js");
+    return await getSessionPolicyForAdmin(db);
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+app.patch("/admin/session-policy", async (req, reply) => {
+  try {
+    const user = assertAuthed(req, ["ADMIN"]);
+    const body = AdminSessionPolicyBody.parse(req.body ?? {});
+    const { setSessionPolicy } = await import("../services/platformSettings.js");
+    return await setSessionPolicy(db, { ...body, actor: user?.mobile ?? "admin" });
   } catch (e) {
     return sendCaughtError(reply, e);
   }

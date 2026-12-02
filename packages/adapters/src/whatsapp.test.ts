@@ -3,11 +3,13 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import {
   extractInboundWhatsApp,
+  extractWhatsAppWebhook,
   isNonRetryableWhatsAppError,
   isWhatsAppConfigured,
   MetaWhatsAppProvider,
   MockWhatsAppProvider,
   parseCancelCommand,
+  parseCookOrderAction,
   parseCookMenuAdd,
   parseDeliverCommand,
   parseLateDecideCommand,
@@ -67,6 +69,9 @@ describe("parseWhatsAppIntent", () => {
     assert.equal(parseWhatsAppIntent("Language Tamil").intent, "LANGUAGE");
     assert.equal(parseWhatsAppIntent("தமிழ்").intent, "LANGUAGE");
     assert.equal(parseWhatsAppIntent("1").intent, "PICK");
+    assert.equal(parseWhatsAppIntent("Confirm & pay").intent, "CHECKOUT_CONFIRM");
+    assert.equal(parseWhatsAppIntent("Edit order").intent, "CHECKOUT_EDIT");
+    assert.equal(parseWhatsAppIntent("Back").intent, "CHECKOUT_BACK");
     assert.equal(parseWhatsAppIntent("Hi").intent, "MENU");
     assert.equal(parseWhatsAppIntent("Help").intent, "HELP");
     assert.equal(parseWhatsAppIntent("need help").intent, "HELP");
@@ -81,6 +86,23 @@ describe("parseWhatsAppIntent", () => {
     assert.equal(parseWhatsAppIntent("Menu today").intent, "COOK_MENU_LIST");
     assert.equal(parseWhatsAppIntent("Skip").intent, "COOK_MENU_SKIP");
     assert.equal(parseWhatsAppIntent("Cancel requests").intent, "COOK_CANCEL_LIST");
+    assert.equal(parseWhatsAppIntent("Cook LM-72A1417C34").intent, "COOK_COOKING");
+    assert.equal(parseWhatsAppIntent("Pack LM-72A1417C34").intent, "COOK_PACK");
+    assert.equal(parseWhatsAppIntent("Ship LM-72A1417C34").intent, "COOK_DISPATCH");
+    assert.equal(parseWhatsAppIntent("Cook all 6").intent, "COOK_COOKING");
+    assert.equal(parseWhatsAppIntent("Done LM-72A1417C34").intent, "COOK_DELIVER");
+  });
+});
+
+describe("parseCookOrderAction", () => {
+  it("distinguishes per-order actions from explicitly counted batches", () => {
+    assert.deepEqual(parseCookOrderAction("Cook LM-72A1417C34"), {
+      mode: "ORDER",
+      publicId: "LM-72A1417C34",
+    });
+    assert.deepEqual(parseCookOrderAction("Packed all 6"), { mode: "ALL", count: 6 });
+    assert.equal(parseCookOrderAction("Cook all 0"), undefined);
+    assert.equal(parseCookOrderAction("Cooking"), undefined);
   });
 });
 
@@ -352,9 +374,195 @@ describe("extractInboundWhatsApp", () => {
     assert.equal(metaImg.text, "plate");
     assert.equal(metaImg.image?.mediaId, "media_123");
   });
+
+  it("uses the full Meta button id when its visible title is truncated", () => {
+    const command = "Order csk-homemade-delights 1";
+    const inbound = extractInboundWhatsApp({
+      entry: [{
+        changes: [{
+          value: {
+            messages: [{
+              from: "919876543211",
+              type: "interactive",
+              interactive: {
+                button_reply: {
+                  id: `btn_0_${command}`,
+                  title: command.slice(0, 20),
+                },
+              },
+            }],
+          },
+        }],
+      }],
+    });
+
+    assert.equal(inbound.text, command);
+    const parsed = parseOrderCommand(inbound.text ?? "");
+    assert.equal(parsed.slug, "csk-homemade-delights");
+    assert.equal(parsed.itemIndex, 1);
+  });
 });
 
 describe("MetaWhatsAppProvider", () => {
+  it("supports short customer-facing button labels with full action ids", async () => {
+    const previous = {
+      fetch: globalThis.fetch,
+      phoneId: process.env.WHATSAPP_PHONE_NUMBER_ID,
+      token: process.env.WHATSAPP_ACCESS_TOKEN,
+    };
+    process.env.WHATSAPP_PHONE_NUMBER_ID = "test-phone";
+    process.env.WHATSAPP_ACCESS_TOKEN = "test-token";
+    let payload: Record<string, unknown> | undefined;
+    globalThis.fetch = (async (_url, init) => {
+      payload = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return Response.json({ messages: [{ id: "wamid.test" }] });
+    }) as typeof fetch;
+    try {
+      const actionId = "Confirm order LM-72A1417C34";
+      await new MetaWhatsAppProvider().send({
+        to: "+919876543211",
+        body: "Review your order",
+        replyButtons: [{ id: actionId, title: "Confirm & pay" }],
+      });
+      assert.ok(payload);
+      const button = (
+        payload.interactive as {
+          action: { buttons: Array<{ reply: { id: string; title: string } }> };
+        }
+      ).action.buttons[0]!.reply;
+      assert.deepEqual(button, { id: actionId, title: "Confirm & pay" });
+      const inbound = extractInboundWhatsApp({
+        entry: [{
+          changes: [{
+            value: {
+              messages: [{
+                from: "919876543211",
+                type: "interactive",
+                interactive: { button_reply: button },
+              }],
+            },
+          }],
+        }],
+      });
+      assert.equal(inbound.text, actionId);
+    } finally {
+      globalThis.fetch = previous.fetch;
+      if (previous.phoneId === undefined) delete process.env.WHATSAPP_PHONE_NUMBER_ID;
+      else process.env.WHATSAPP_PHONE_NUMBER_ID = previous.phoneId;
+      if (previous.token === undefined) delete process.env.WHATSAPP_ACCESS_TOKEN;
+      else process.env.WHATSAPP_ACCESS_TOKEN = previous.token;
+    }
+  });
+
+  it("sends interactive lists and routes the selected row id", async () => {
+    const previous = {
+      fetch: globalThis.fetch,
+      phoneId: process.env.WHATSAPP_PHONE_NUMBER_ID,
+      token: process.env.WHATSAPP_ACCESS_TOKEN,
+    };
+    process.env.WHATSAPP_PHONE_NUMBER_ID = "test-phone";
+    process.env.WHATSAPP_ACCESS_TOKEN = "test-token";
+    let payload: Record<string, unknown> | undefined;
+    globalThis.fetch = (async (_url, init) => {
+      payload = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return Response.json({ messages: [{ id: "wamid.test" }] });
+    }) as typeof fetch;
+    try {
+      const actionId = "Order csk-homemade-delights 1";
+      await new MetaWhatsAppProvider().send({
+        to: "+919876543211",
+        body: "Choose a plate",
+        list: {
+          buttonText: "Choose plate",
+          sections: [{
+            title: "Available today",
+            rows: [{ id: actionId, title: "Sambar rice", description: "₹80 · Veg" }],
+          }],
+        },
+      });
+      assert.ok(payload);
+      const row = (
+        payload.interactive as {
+          action: {
+            sections: Array<{ rows: Array<{ id: string; title: string }> }>;
+          };
+        }
+      ).action.sections[0]!.rows[0]!;
+      assert.equal(row.id, actionId);
+      const inbound = extractInboundWhatsApp({
+        entry: [{
+          changes: [{
+            value: {
+              messages: [{
+                from: "919876543211",
+                type: "interactive",
+                interactive: { list_reply: { id: row.id, title: row.title } },
+              }],
+            },
+          }],
+        }],
+      });
+      assert.equal(inbound.text, actionId);
+    } finally {
+      globalThis.fetch = previous.fetch;
+      if (previous.phoneId === undefined) delete process.env.WHATSAPP_PHONE_NUMBER_ID;
+      else process.env.WHATSAPP_PHONE_NUMBER_ID = previous.phoneId;
+      if (previous.token === undefined) delete process.env.WHATSAPP_ACCESS_TOKEN;
+      else process.env.WHATSAPP_ACCESS_TOKEN = previous.token;
+    }
+  });
+
+  it("round-trips the full button command when Meta limits the visible title", async () => {
+    const previous = {
+      fetch: globalThis.fetch,
+      phoneId: process.env.WHATSAPP_PHONE_NUMBER_ID,
+      token: process.env.WHATSAPP_ACCESS_TOKEN,
+    };
+    process.env.WHATSAPP_PHONE_NUMBER_ID = "test-phone";
+    process.env.WHATSAPP_ACCESS_TOKEN = "test-token";
+    let payload: Record<string, unknown> | undefined;
+    globalThis.fetch = (async (_url, init) => {
+      payload = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return Response.json({ messages: [{ id: "wamid.test" }] });
+    }) as typeof fetch;
+    try {
+      const command = "Order csk-homemade-delights 1";
+      await new MetaWhatsAppProvider().send({
+        to: "+919876543211",
+        body: "Choose a plate",
+        buttons: [command],
+      });
+      assert.ok(payload);
+      const button = (
+        payload.interactive as {
+          action: { buttons: Array<{ reply: { id: string; title: string } }> };
+        }
+      ).action.buttons[0]!.reply;
+      assert.equal(button.title, command.slice(0, 20));
+      const inbound = extractInboundWhatsApp({
+        entry: [{
+          changes: [{
+            value: {
+              messages: [{
+                from: "919876543211",
+                type: "interactive",
+                interactive: { button_reply: button },
+              }],
+            },
+          }],
+        }],
+      });
+      assert.equal(inbound.text, command);
+      assert.equal(parseOrderCommand(inbound.text ?? "").slug, "csk-homemade-delights");
+    } finally {
+      globalThis.fetch = previous.fetch;
+      if (previous.phoneId === undefined) delete process.env.WHATSAPP_PHONE_NUMBER_ID;
+      else process.env.WHATSAPP_PHONE_NUMBER_ID = previous.phoneId;
+      if (previous.token === undefined) delete process.env.WHATSAPP_ACCESS_TOKEN;
+      else process.env.WHATSAPP_ACCESS_TOKEN = previous.token;
+    }
+  });
+
   it("verifies X-Hub-Signature-256", () => {
     process.env.WHATSAPP_APP_SECRET = "app_secret";
     const wa = new MetaWhatsAppProvider();
@@ -401,6 +609,23 @@ describe("isNonRetryableWhatsAppError", () => {
 });
 
 describe("MetaWhatsAppProvider HTTP errors", () => {
+  it("does not invent a successful message id when Meta returns no accepted message", async () => {
+    const previousFetch = globalThis.fetch;
+    const previousPhone = process.env.WHATSAPP_PHONE_NUMBER_ID;
+    const previousToken = process.env.WHATSAPP_ACCESS_TOKEN;
+    process.env.WHATSAPP_PHONE_NUMBER_ID = "test-phone";
+    process.env.WHATSAPP_ACCESS_TOKEN = "test-token";
+    globalThis.fetch = async () => Response.json({ messages: [] });
+    try {
+      await assert.rejects(new MetaWhatsAppProvider().send({ to: "+919800000001", body: "test" }), /delivery is unconfirmed/);
+    } finally {
+      globalThis.fetch = previousFetch;
+      if (previousPhone == null) delete process.env.WHATSAPP_PHONE_NUMBER_ID;
+      else process.env.WHATSAPP_PHONE_NUMBER_ID = previousPhone;
+      if (previousToken == null) delete process.env.WHATSAPP_ACCESS_TOKEN;
+      else process.env.WHATSAPP_ACCESS_TOKEN = previousToken;
+    }
+  });
   it("preserves (#131030) from 400 body so outbox can park", async () => {
     const prev = {
       MOCK_WHATSAPP: process.env.MOCK_WHATSAPP,
@@ -436,5 +661,25 @@ describe("MetaWhatsAppProvider HTTP errors", () => {
       else process.env.WHATSAPP_ACCESS_TOKEN = prev.WHATSAPP_ACCESS_TOKEN;
       globalThis.fetch = prev.fetch;
     }
+  });
+
+  describe("Meta webhook batches", () => {
+    it("extracts every entry/change/message and the delivery failures in the same envelope", () => {
+      const msg = (id: string) => ({ id, from: "919800000001", text: { body: "Menu" } });
+      const result = extractWhatsAppWebhook({
+        entry: [
+          { changes: [{ value: { messages: [msg("a"), msg("b")] } }, { value: { messages: [msg("c")] } }] },
+          { changes: [{ value: { statuses: [{ id: "outgoing", status: "failed", timestamp: "1000", errors: [{ code: 131047 }] }] } }] },
+        ],
+      });
+      assert.deepEqual(result.messages.map((m) => m.messageId), ["a", "b", "c"]);
+      assert.equal(result.statuses[0].status, "failed");
+      assert.deepEqual(result.statuses[0].errors, [{ code: 131047 }]);
+    });
+
+    it("surfaces malformed message/status data instead of acknowledging a dropped item", () => {
+      assert.throws(() => extractWhatsAppWebhook({ entry: [{ changes: [{ value: { messages: [{ text: { body: "Menu" } }] } }] }] }), /no sender/);
+      assert.throws(() => extractWhatsAppWebhook({ entry: [{ changes: [{ value: { statuses: [{ id: "x" }] } }] }] }), /Invalid WhatsApp delivery/);
+    });
   });
 });

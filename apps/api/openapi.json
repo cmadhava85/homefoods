@@ -5036,7 +5036,20 @@
                 "area_waitlist_enabled",
                 "recommendations_enabled",
                 "referrals_enabled",
-                "loyalty_enabled"
+                "loyalty_enabled",
+                "favorites_enabled",
+                "cancel_after_cutoff_enabled",
+                "order_concerns_enabled",
+                "order_address_change_enabled",
+                "customer_arrange_enabled",
+                "week_cart_enabled",
+                "account_deletion_enabled",
+                "cook_apply_enabled",
+                "cook_intake_pause_enabled",
+                "menu_templates_enabled",
+                "cook_identity_enabled",
+                "cook_wa_menu_enabled",
+                "cook_tickets_enabled"
               ]
             }
           }
@@ -7448,6 +7461,284 @@
         }
       }
     },
+    "/admin/session-policy": {
+      "get": {
+        "operationId": "adminGetSessionPolicy",
+        "summary": "JWT / cookie lifetimes for customer, cook, and admin sessions",
+        "tags": [
+          "Admin"
+        ],
+        "x-access": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "customerHours": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 168
+                    },
+                    "cookHours": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 168
+                    },
+                    "adminHours": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 168
+                    },
+                    "minHours": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 168
+                    },
+                    "maxHours": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 168
+                    },
+                    "updatedAt": {
+                      "type": "string",
+                      "maxLength": 40,
+                      "description": "ISO-8601 timestamp",
+                      "nullable": true
+                    },
+                    "updatedBy": {
+                      "type": "string",
+                      "maxLength": 80,
+                      "nullable": true
+                    }
+                  },
+                  "required": [
+                    "customerHours",
+                    "cookHours",
+                    "adminHours",
+                    "minHours",
+                    "maxHours",
+                    "updatedAt",
+                    "updatedBy"
+                  ],
+                  "additionalProperties": false,
+                  "description": "JWT / lm_session lifetimes by role (hours)"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in / invalid credentials or signature",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Signed in but not allowed for this resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "adminSetSessionPolicy",
+        "summary": "Change session lifetimes by role (applies to newly issued tokens only)",
+        "tags": [
+          "Admin"
+        ],
+        "x-access": "admin",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "customerHours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 168,
+                    "description": "Customer JWT / cookie lifetime in hours"
+                  },
+                  "cookHours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 168,
+                    "description": "Cook desk JWT / cookie lifetime in hours"
+                  },
+                  "adminHours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 168,
+                    "description": "Admin JWT / cookie lifetime in hours"
+                  }
+                },
+                "additionalProperties": false,
+                "description": "Session lifetimes by role (at least one field)"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "customerHours": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 168
+                    },
+                    "cookHours": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 168
+                    },
+                    "adminHours": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 168
+                    },
+                    "minHours": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 168
+                    },
+                    "maxHours": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 168
+                    },
+                    "updatedAt": {
+                      "type": "string",
+                      "maxLength": 40,
+                      "description": "ISO-8601 timestamp",
+                      "nullable": true
+                    },
+                    "updatedBy": {
+                      "type": "string",
+                      "maxLength": 80,
+                      "nullable": true
+                    }
+                  },
+                  "required": [
+                    "customerHours",
+                    "cookHours",
+                    "adminHours",
+                    "minHours",
+                    "maxHours",
+                    "updatedAt",
+                    "updatedBy"
+                  ],
+                  "additionalProperties": false,
+                  "description": "JWT / lm_session lifetimes by role (hours)"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (validation or business rule)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in / invalid credentials or signature",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Signed in but not allowed for this resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/settlements": {
       "get": {
         "operationId": "adminListSettlements",
@@ -8463,6 +8754,13 @@
                           "OTHER"
                         ]
                       },
+                      "owner": {
+                        "type": "string",
+                        "enum": [
+                          "COOK",
+                          "PLATFORM"
+                        ]
+                      },
                       "status": {
                         "type": "string",
                         "enum": [
@@ -8538,6 +8836,7 @@
                       "cookId",
                       "customerMobile",
                       "category",
+                      "owner",
                       "status",
                       "source",
                       "summary",
@@ -8675,6 +8974,13 @@
                         "DELAY",
                         "DOOR_NO_ANSWER",
                         "OTHER"
+                      ]
+                    },
+                    "owner": {
+                      "type": "string",
+                      "enum": [
+                        "COOK",
+                        "PLATFORM"
                       ]
                     },
                     "status": {
@@ -9086,6 +9392,7 @@
                     "cookId",
                     "customerMobile",
                     "category",
+                    "owner",
                     "status",
                     "source",
                     "summary",
@@ -9222,6 +9529,13 @@
                       "RESOLVED",
                       "CLOSED"
                     ]
+                  },
+                  "owner": {
+                    "type": "string",
+                    "enum": [
+                      "COOK",
+                      "PLATFORM"
+                    ]
                   }
                 },
                 "additionalProperties": false,
@@ -9278,6 +9592,13 @@
                         "OTHER"
                       ]
                     },
+                    "owner": {
+                      "type": "string",
+                      "enum": [
+                        "COOK",
+                        "PLATFORM"
+                      ]
+                    },
                     "status": {
                       "type": "string",
                       "enum": [
@@ -9329,6 +9650,7 @@
                     "cookId",
                     "customerMobile",
                     "category",
+                    "owner",
                     "status",
                     "source",
                     "summary",
@@ -24362,9 +24684,246 @@
       }
     },
     "/cooks/{slug}/tickets": {
+      "get": {
+        "operationId": "listCookTickets",
+        "summary": "Cook desk: customer concerns routed to this kitchen (owner=COOK)",
+        "tags": [
+          "Cook desk"
+        ],
+        "x-access": "cook",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "description": "Kitchen slug, e.g. csk-homemade-delights",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 50,
+              "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "tickets": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 2147483647,
+                            "description": "Numeric id"
+                          },
+                          "category": {
+                            "type": "string",
+                            "enum": [
+                              "MISSING_DELIVERY",
+                              "QUALITY",
+                              "WRONG_ITEM",
+                              "PAYMENT",
+                              "FOODBORNE",
+                              "COOK_OPS",
+                              "DELAY",
+                              "DOOR_NO_ANSWER",
+                              "OTHER"
+                            ]
+                          },
+                          "owner": {
+                            "type": "string",
+                            "enum": [
+                              "COOK"
+                            ]
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": [
+                              "OPEN",
+                              "RESOLVED",
+                              "CLOSED"
+                            ]
+                          },
+                          "summary": {
+                            "type": "string",
+                            "maxLength": 4000
+                          },
+                          "source": {
+                            "type": "string",
+                            "maxLength": 40
+                          },
+                          "photoUrl": {
+                            "type": "string",
+                            "maxLength": 2048,
+                            "description": "URL",
+                            "nullable": true
+                          },
+                          "createdAt": {
+                            "type": "string",
+                            "maxLength": 40,
+                            "description": "ISO-8601 timestamp"
+                          },
+                          "slaDueAt": {
+                            "type": "string",
+                            "maxLength": 40,
+                            "description": "ISO-8601 timestamp",
+                            "nullable": true
+                          },
+                          "order": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 2147483647,
+                                "description": "Numeric id"
+                              },
+                              "publicId": {
+                                "type": "string",
+                                "maxLength": 20
+                              },
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "DRAFT",
+                                  "PENDING_APPROVAL",
+                                  "AWAITING_PAYMENT",
+                                  "CONFIRMING_PAYMENT",
+                                  "PAID",
+                                  "CANCEL_REQUESTED",
+                                  "COOKING",
+                                  "PACKED",
+                                  "ASSIGNING_RIDER",
+                                  "DISPATCHED",
+                                  "DELAYED",
+                                  "DELIVERED",
+                                  "RETURNED_TO_KITCHEN",
+                                  "LOGISTICS_EXCEPTION",
+                                  "CANCELLED",
+                                  "REFUNDED",
+                                  "FAILED"
+                                ],
+                                "description": "Order lifecycle state"
+                              },
+                              "itemName": {
+                                "type": "string",
+                                "maxLength": 100
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "publicId",
+                              "status",
+                              "itemName"
+                            ],
+                            "additionalProperties": false,
+                            "nullable": true
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "category",
+                          "owner",
+                          "status",
+                          "summary",
+                          "source",
+                          "createdAt",
+                          "order"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "maxItems": 50
+                    }
+                  },
+                  "required": [
+                    "tickets"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (validation or business rule)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in / invalid credentials or signature",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Signed in but not allowed for this resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
       "post": {
         "operationId": "createCookTicket",
-        "summary": "Cook desk: report an issue (creates a support ticket, source COOK)",
+        "summary": "Cook desk: report an issue (creates a support ticket, source COOK → platform)",
         "tags": [
           "Cook desk"
         ],
@@ -24466,13 +25025,21 @@
                     "source": {
                       "type": "string",
                       "maxLength": 40
+                    },
+                    "owner": {
+                      "type": "string",
+                      "enum": [
+                        "COOK",
+                        "PLATFORM"
+                      ]
                     }
                   },
                   "required": [
                     "ok",
                     "ticketId",
                     "status",
-                    "source"
+                    "source",
+                    "owner"
                   ],
                   "additionalProperties": false
                 }
@@ -27268,6 +27835,141 @@
         }
       }
     },
+    "/internal/ops/logistics/reconcile": {
+      "post": {
+        "operationId": "reconcilePartnerShipments",
+        "summary": "Poll due partner shipments when carrier callbacks are delayed or lost",
+        "tags": [
+          "Internal jobs"
+        ],
+        "x-access": "internal",
+        "security": [
+          {
+            "internalToken": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "not": {}
+                  },
+                  {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "scanned": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 1000000,
+                      "description": "Count"
+                    },
+                    "reconciled": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 1000000,
+                      "description": "Count"
+                    },
+                    "failed": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 1000000,
+                      "description": "Count"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "scanned",
+                    "reconciled",
+                    "failed"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (validation or business rule)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in / invalid credentials or signature",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Signed in but not allowed for this resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/internal/ops/refunds": {
       "post": {
         "operationId": "opsRefundOrder",
@@ -27829,6 +28531,18 @@
                           "minimum": 0,
                           "maximum": 1000000,
                           "description": "Count"
+                        },
+                        "webhookReceipts": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 1000000,
+                          "description": "Count"
+                        },
+                        "whatsappDeliveryEvents": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 1000000,
+                          "description": "Count"
                         }
                       },
                       "required": [
@@ -27837,7 +28551,9 @@
                         "authRevocations",
                         "waCheckoutSessions",
                         "outboxProcessed",
-                        "rateLimitBuckets"
+                        "rateLimitBuckets",
+                        "webhookReceipts",
+                        "whatsappDeliveryEvents"
                       ],
                       "additionalProperties": false,
                       "description": "purge mode"
@@ -27880,6 +28596,152 @@
           },
           "403": {
             "description": "Signed in but not allowed for this resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/ops/webhooks/retry": {
+      "post": {
+        "operationId": "retryWebhookInbox",
+        "summary": "Recover due webhook receipts, expired claims, or an operator-selected dead letter",
+        "tags": [
+          "Internal jobs"
+        ],
+        "x-access": "internal",
+        "security": [
+          {
+            "internalToken": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "webhookId": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Explicitly retry this incomplete receipt, including dead letters; omit for due work"
+                  }
+                },
+                "additionalProperties": false,
+                "description": "Replay stored, signature-verified webhooks"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "scanned": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 1000000,
+                      "description": "Count"
+                    },
+                    "processed": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 1000000,
+                      "description": "Count"
+                    },
+                    "failed": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 1000000,
+                      "description": "Count"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "scanned",
+                    "processed",
+                    "failed"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (validation or business rule)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in / invalid credentials or signature",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Signed in but not allowed for this resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Requested receipt is complete, busy, or missing",
             "content": {
               "application/json": {
                 "schema": {
@@ -38188,7 +39050,7 @@
     "/orders/{publicId}/concern": {
       "post": {
         "operationId": "raiseOrderConcern",
-        "summary": "Raise a concern on a paid order (creates a support ticket)",
+        "summary": "Raise a concern (payment anytime in pay-flow/pre-delivery; food/cook only after delivery)",
         "tags": [
           "Orders"
         ],
@@ -41609,7 +42471,7 @@
     "/orders/{publicId}/rider-assigned": {
       "post": {
         "operationId": "markOrderRiderAssigned",
-        "summary": "Partner rider found: ASSIGNING_RIDER → DISPATCHED",
+        "summary": "Legacy route; partner pickup state is controlled by carrier callbacks",
         "tags": [
           "Cook desk"
         ],
@@ -41987,6 +42849,16 @@
               }
             }
           },
+          "409": {
+            "description": "Partner pickup must be confirmed by the carrier",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Rate limited",
             "content": {
@@ -42231,10 +43103,25 @@
                     "status": {
                       "type": "string",
                       "enum": [
+                        "DRAFT",
+                        "PENDING_APPROVAL",
                         "AWAITING_PAYMENT",
-                        "PAID"
+                        "CONFIRMING_PAYMENT",
+                        "PAID",
+                        "CANCEL_REQUESTED",
+                        "COOKING",
+                        "PACKED",
+                        "ASSIGNING_RIDER",
+                        "DISPATCHED",
+                        "DELAYED",
+                        "DELIVERED",
+                        "RETURNED_TO_KITCHEN",
+                        "LOGISTICS_EXCEPTION",
+                        "CANCELLED",
+                        "REFUNDED",
+                        "FAILED"
                       ],
-                      "description": "PAID when credit covered the whole cart"
+                      "description": "Current status of the replayed checkout"
                     },
                     "orders": {
                       "type": "array",
@@ -46068,51 +46955,13 @@
                         true
                       ]
                     },
-                    "publicId": {
-                      "type": "string",
-                      "minLength": 4,
-                      "maxLength": 20,
-                      "pattern": "^LM-[A-Za-z0-9]{1,17}$",
-                      "description": "Order public id, e.g. LM-72A1417C34"
-                    },
-                    "status": {
-                      "type": "string",
-                      "enum": [
-                        "DRAFT",
-                        "PENDING_APPROVAL",
-                        "AWAITING_PAYMENT",
-                        "CONFIRMING_PAYMENT",
-                        "PAID",
-                        "CANCEL_REQUESTED",
-                        "COOKING",
-                        "PACKED",
-                        "ASSIGNING_RIDER",
-                        "DISPATCHED",
-                        "DELAYED",
-                        "DELIVERED",
-                        "RETURNED_TO_KITCHEN",
-                        "LOGISTICS_EXCEPTION",
-                        "CANCELLED",
-                        "REFUNDED",
-                        "FAILED"
-                      ],
-                      "description": "Order lifecycle state"
-                    },
-                    "partnerShipmentId": {
-                      "type": "string",
-                      "maxLength": 100,
-                      "nullable": true
-                    },
-                    "traceId": {
-                      "type": "string",
-                      "maxLength": 40
+                    "queued": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
                     "ok",
-                    "publicId",
-                    "status",
-                    "partnerShipmentId"
+                    "queued"
                   ],
                   "additionalProperties": false
                 }
@@ -46149,16 +46998,6 @@
               }
             }
           },
-          "404": {
-            "description": "Unknown shipment / order",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
           "429": {
             "description": "Rate limited",
             "content": {
@@ -46171,6 +47010,16 @@
           },
           "500": {
             "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Callback could not be durably stored",
             "content": {
               "application/json": {
                 "schema": {
@@ -46742,6 +47591,12 @@
                     "kind": {
                       "type": "string",
                       "maxLength": 40
+                    },
+                    "queued": {
+                      "type": "boolean"
+                    },
+                    "duplicate": {
+                      "type": "boolean"
                     },
                     "event": {
                       "type": "string",
@@ -47856,11 +48711,10 @@
                     }
                   },
                   "required": [
-                    "ok",
-                    "kind"
+                    "ok"
                   ],
                   "additionalProperties": false,
-                  "description": "Acknowledgement (unknown orders are acked so Razorpay stops retrying)"
+                  "description": "Persisted acknowledgement; processing failures are retained for independent recovery"
                 }
               }
             }
@@ -48049,414 +48903,606 @@
                     "type": "array",
                     "items": {
                       "type": "object",
-                      "additionalProperties": {
-                        "anyOf": [
-                          {
-                            "anyOf": [
-                              {
-                                "type": "string",
-                                "maxLength": 4000
-                              },
-                              {
-                                "type": "number",
-                                "minimum": -1000000000000000,
-                                "maximum": 1000000000000000
-                              },
-                              {
-                                "type": "boolean"
-                              },
-                              {
-                                "enum": [
-                                  "null"
-                                ],
-                                "nullable": true
-                              }
-                            ]
-                          },
-                          {
-                            "type": "array",
-                            "items": {
-                              "anyOf": [
-                                {
-                                  "anyOf": [
-                                    {
-                                      "type": "string",
-                                      "maxLength": 4000
-                                    },
-                                    {
-                                      "type": "number",
-                                      "minimum": -1000000000000000,
-                                      "maximum": 1000000000000000
-                                    },
-                                    {
-                                      "type": "boolean"
-                                    },
-                                    {
-                                      "enum": [
-                                        "null"
-                                      ],
-                                      "nullable": true
-                                    }
-                                  ]
-                                },
-                                {
-                                  "type": "array",
-                                  "items": {
-                                    "anyOf": [
-                                      {
-                                        "anyOf": [
-                                          {
-                                            "type": "string",
-                                            "maxLength": 4000
-                                          },
-                                          {
-                                            "type": "number",
-                                            "minimum": -1000000000000000,
-                                            "maximum": 1000000000000000
-                                          },
-                                          {
-                                            "type": "boolean"
-                                          },
-                                          {
-                                            "enum": [
-                                              "null"
-                                            ],
-                                            "nullable": true
-                                          }
-                                        ]
-                                      },
-                                      {
-                                        "type": "array",
-                                        "items": {
-                                          "anyOf": [
-                                            {
-                                              "type": "string",
-                                              "maxLength": 4000
-                                            },
-                                            {
-                                              "type": "number",
-                                              "minimum": -1000000000000000,
-                                              "maximum": 1000000000000000
-                                            },
-                                            {
-                                              "type": "boolean"
-                                            },
-                                            {
-                                              "enum": [
-                                                "null"
-                                              ],
-                                              "nullable": true
-                                            }
-                                          ]
-                                        },
-                                        "maxItems": 100
-                                      },
-                                      {
-                                        "type": "object",
-                                        "additionalProperties": {
-                                          "anyOf": [
-                                            {
-                                              "type": "string",
-                                              "maxLength": 4000
-                                            },
-                                            {
-                                              "type": "number",
-                                              "minimum": -1000000000000000,
-                                              "maximum": 1000000000000000
-                                            },
-                                            {
-                                              "type": "boolean"
-                                            },
-                                            {
-                                              "enum": [
-                                                "null"
-                                              ],
-                                              "nullable": true
-                                            }
-                                          ]
-                                        }
-                                      }
-                                    ]
-                                  },
-                                  "maxItems": 100
-                                },
-                                {
-                                  "type": "object",
-                                  "additionalProperties": {
-                                    "anyOf": [
-                                      {
-                                        "anyOf": [
-                                          {
-                                            "type": "string",
-                                            "maxLength": 4000
-                                          },
-                                          {
-                                            "type": "number",
-                                            "minimum": -1000000000000000,
-                                            "maximum": 1000000000000000
-                                          },
-                                          {
-                                            "type": "boolean"
-                                          },
-                                          {
-                                            "enum": [
-                                              "null"
-                                            ],
-                                            "nullable": true
-                                          }
-                                        ]
-                                      },
-                                      {
-                                        "type": "array",
-                                        "items": {
-                                          "anyOf": [
-                                            {
-                                              "type": "string",
-                                              "maxLength": 4000
-                                            },
-                                            {
-                                              "type": "number",
-                                              "minimum": -1000000000000000,
-                                              "maximum": 1000000000000000
-                                            },
-                                            {
-                                              "type": "boolean"
-                                            },
-                                            {
-                                              "enum": [
-                                                "null"
-                                              ],
-                                              "nullable": true
-                                            }
-                                          ]
-                                        },
-                                        "maxItems": 100
-                                      },
-                                      {
-                                        "type": "object",
-                                        "additionalProperties": {
-                                          "anyOf": [
-                                            {
-                                              "type": "string",
-                                              "maxLength": 4000
-                                            },
-                                            {
-                                              "type": "number",
-                                              "minimum": -1000000000000000,
-                                              "maximum": 1000000000000000
-                                            },
-                                            {
-                                              "type": "boolean"
-                                            },
-                                            {
-                                              "enum": [
-                                                "null"
-                                              ],
-                                              "nullable": true
-                                            }
-                                          ]
-                                        }
-                                      }
-                                    ]
-                                  }
-                                }
-                              ]
-                            },
-                            "maxItems": 100
-                          },
-                          {
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "maxLength": 100
+                        },
+                        "changes": {
+                          "type": "array",
+                          "items": {
                             "type": "object",
-                            "additionalProperties": {
-                              "anyOf": [
-                                {
-                                  "anyOf": [
-                                    {
-                                      "type": "string",
-                                      "maxLength": 4000
-                                    },
-                                    {
-                                      "type": "number",
-                                      "minimum": -1000000000000000,
-                                      "maximum": 1000000000000000
-                                    },
-                                    {
-                                      "type": "boolean"
-                                    },
-                                    {
-                                      "enum": [
-                                        "null"
-                                      ],
-                                      "nullable": true
-                                    }
-                                  ]
-                                },
-                                {
-                                  "type": "array",
-                                  "items": {
-                                    "anyOf": [
-                                      {
-                                        "anyOf": [
-                                          {
-                                            "type": "string",
-                                            "maxLength": 4000
-                                          },
-                                          {
-                                            "type": "number",
-                                            "minimum": -1000000000000000,
-                                            "maximum": 1000000000000000
-                                          },
-                                          {
-                                            "type": "boolean"
-                                          },
-                                          {
-                                            "enum": [
-                                              "null"
-                                            ],
-                                            "nullable": true
-                                          }
-                                        ]
-                                      },
-                                      {
-                                        "type": "array",
-                                        "items": {
-                                          "anyOf": [
-                                            {
-                                              "type": "string",
-                                              "maxLength": 4000
-                                            },
-                                            {
-                                              "type": "number",
-                                              "minimum": -1000000000000000,
-                                              "maximum": 1000000000000000
-                                            },
-                                            {
-                                              "type": "boolean"
-                                            },
-                                            {
-                                              "enum": [
-                                                "null"
-                                              ],
-                                              "nullable": true
-                                            }
-                                          ]
-                                        },
-                                        "maxItems": 100
-                                      },
-                                      {
-                                        "type": "object",
-                                        "additionalProperties": {
-                                          "anyOf": [
-                                            {
-                                              "type": "string",
-                                              "maxLength": 4000
-                                            },
-                                            {
-                                              "type": "number",
-                                              "minimum": -1000000000000000,
-                                              "maximum": 1000000000000000
-                                            },
-                                            {
-                                              "type": "boolean"
-                                            },
-                                            {
-                                              "enum": [
-                                                "null"
-                                              ],
-                                              "nullable": true
-                                            }
-                                          ]
-                                        }
-                                      }
-                                    ]
+                            "properties": {
+                              "field": {
+                                "type": "string",
+                                "maxLength": 40
+                              },
+                              "value": {
+                                "type": "object",
+                                "properties": {
+                                  "messaging_product": {
+                                    "type": "string",
+                                    "maxLength": 40
                                   },
-                                  "maxItems": 100
-                                },
-                                {
-                                  "type": "object",
-                                  "additionalProperties": {
-                                    "anyOf": [
-                                      {
-                                        "anyOf": [
-                                          {
-                                            "type": "string",
-                                            "maxLength": 4000
-                                          },
-                                          {
-                                            "type": "number",
-                                            "minimum": -1000000000000000,
-                                            "maximum": 1000000000000000
-                                          },
-                                          {
-                                            "type": "boolean"
-                                          },
-                                          {
-                                            "enum": [
-                                              "null"
-                                            ],
-                                            "nullable": true
-                                          }
-                                        ]
-                                      },
-                                      {
-                                        "type": "array",
-                                        "items": {
-                                          "anyOf": [
-                                            {
+                                  "messages": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "id": {
+                                          "type": "string",
+                                          "maxLength": 512
+                                        },
+                                        "from": {
+                                          "type": "string",
+                                          "maxLength": 20
+                                        },
+                                        "type": {
+                                          "type": "string",
+                                          "maxLength": 40
+                                        },
+                                        "timestamp": {
+                                          "type": "string",
+                                          "maxLength": 40
+                                        },
+                                        "text": {
+                                          "type": "object",
+                                          "properties": {
+                                            "body": {
                                               "type": "string",
-                                              "maxLength": 4000
-                                            },
-                                            {
-                                              "type": "number",
-                                              "minimum": -1000000000000000,
-                                              "maximum": 1000000000000000
-                                            },
-                                            {
-                                              "type": "boolean"
-                                            },
-                                            {
-                                              "enum": [
-                                                "null"
-                                              ],
-                                              "nullable": true
+                                              "maxLength": 4096
                                             }
+                                          },
+                                          "required": [
+                                            "body"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "image": {
+                                          "type": "object",
+                                          "properties": {
+                                            "id": {
+                                              "type": "string",
+                                              "maxLength": 200
+                                            },
+                                            "mime_type": {
+                                              "type": "string",
+                                              "maxLength": 100
+                                            },
+                                            "caption": {
+                                              "type": "string",
+                                              "maxLength": 4096
+                                            }
+                                          },
+                                          "additionalProperties": false
+                                        },
+                                        "button": {
+                                          "type": "object",
+                                          "properties": {
+                                            "text": {
+                                              "type": "string",
+                                              "maxLength": 200
+                                            },
+                                            "payload": {
+                                              "type": "string",
+                                              "maxLength": 500
+                                            }
+                                          },
+                                          "additionalProperties": false
+                                        },
+                                        "interactive": {
+                                          "type": "object",
+                                          "properties": {
+                                            "type": {
+                                              "type": "string",
+                                              "maxLength": 40
+                                            },
+                                            "button_reply": {
+                                              "type": "object",
+                                              "properties": {
+                                                "id": {
+                                                  "type": "string",
+                                                  "maxLength": 256
+                                                },
+                                                "title": {
+                                                  "type": "string",
+                                                  "maxLength": 200
+                                                }
+                                              },
+                                              "additionalProperties": false
+                                            },
+                                            "list_reply": {
+                                              "type": "object",
+                                              "properties": {
+                                                "id": {
+                                                  "type": "string",
+                                                  "maxLength": 256
+                                                },
+                                                "title": {
+                                                  "type": "string",
+                                                  "maxLength": 200
+                                                }
+                                              },
+                                              "additionalProperties": false
+                                            }
+                                          },
+                                          "additionalProperties": false
+                                        }
+                                      },
+                                      "required": [
+                                        "from"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "maxItems": 1000
+                                  },
+                                  "statuses": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "id": {
+                                          "type": "string",
+                                          "maxLength": 512
+                                        },
+                                        "status": {
+                                          "type": "string",
+                                          "enum": [
+                                            "sent",
+                                            "delivered",
+                                            "read",
+                                            "failed",
+                                            "deleted"
                                           ]
                                         },
-                                        "maxItems": 100
-                                      },
-                                      {
-                                        "type": "object",
-                                        "additionalProperties": {
-                                          "anyOf": [
-                                            {
-                                              "type": "string",
-                                              "maxLength": 4000
+                                        "timestamp": {
+                                          "type": "string",
+                                          "maxLength": 40
+                                        },
+                                        "recipient_id": {
+                                          "type": "string",
+                                          "maxLength": 20
+                                        },
+                                        "errors": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "object",
+                                            "additionalProperties": {
+                                              "anyOf": [
+                                                {
+                                                  "anyOf": [
+                                                    {
+                                                      "type": "string",
+                                                      "maxLength": 4000
+                                                    },
+                                                    {
+                                                      "type": "number",
+                                                      "minimum": -1000000000000000,
+                                                      "maximum": 1000000000000000
+                                                    },
+                                                    {
+                                                      "type": "boolean"
+                                                    },
+                                                    {
+                                                      "enum": [
+                                                        "null"
+                                                      ],
+                                                      "nullable": true
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "array",
+                                                  "items": {
+                                                    "anyOf": [
+                                                      {
+                                                        "anyOf": [
+                                                          {
+                                                            "type": "string",
+                                                            "maxLength": 4000
+                                                          },
+                                                          {
+                                                            "type": "number",
+                                                            "minimum": -1000000000000000,
+                                                            "maximum": 1000000000000000
+                                                          },
+                                                          {
+                                                            "type": "boolean"
+                                                          },
+                                                          {
+                                                            "enum": [
+                                                              "null"
+                                                            ],
+                                                            "nullable": true
+                                                          }
+                                                        ]
+                                                      },
+                                                      {
+                                                        "type": "array",
+                                                        "items": {
+                                                          "anyOf": [
+                                                            {
+                                                              "anyOf": [
+                                                                {
+                                                                  "type": "string",
+                                                                  "maxLength": 4000
+                                                                },
+                                                                {
+                                                                  "type": "number",
+                                                                  "minimum": -1000000000000000,
+                                                                  "maximum": 1000000000000000
+                                                                },
+                                                                {
+                                                                  "type": "boolean"
+                                                                },
+                                                                {
+                                                                  "enum": [
+                                                                    "null"
+                                                                  ],
+                                                                  "nullable": true
+                                                                }
+                                                              ]
+                                                            },
+                                                            {
+                                                              "type": "array",
+                                                              "items": {
+                                                                "anyOf": [
+                                                                  {
+                                                                    "type": "string",
+                                                                    "maxLength": 4000
+                                                                  },
+                                                                  {
+                                                                    "type": "number",
+                                                                    "minimum": -1000000000000000,
+                                                                    "maximum": 1000000000000000
+                                                                  },
+                                                                  {
+                                                                    "type": "boolean"
+                                                                  },
+                                                                  {
+                                                                    "enum": [
+                                                                      "null"
+                                                                    ],
+                                                                    "nullable": true
+                                                                  }
+                                                                ]
+                                                              },
+                                                              "maxItems": 100
+                                                            },
+                                                            {
+                                                              "type": "object",
+                                                              "additionalProperties": {
+                                                                "anyOf": [
+                                                                  {
+                                                                    "type": "string",
+                                                                    "maxLength": 4000
+                                                                  },
+                                                                  {
+                                                                    "type": "number",
+                                                                    "minimum": -1000000000000000,
+                                                                    "maximum": 1000000000000000
+                                                                  },
+                                                                  {
+                                                                    "type": "boolean"
+                                                                  },
+                                                                  {
+                                                                    "enum": [
+                                                                      "null"
+                                                                    ],
+                                                                    "nullable": true
+                                                                  }
+                                                                ]
+                                                              }
+                                                            }
+                                                          ]
+                                                        },
+                                                        "maxItems": 100
+                                                      },
+                                                      {
+                                                        "type": "object",
+                                                        "additionalProperties": {
+                                                          "anyOf": [
+                                                            {
+                                                              "anyOf": [
+                                                                {
+                                                                  "type": "string",
+                                                                  "maxLength": 4000
+                                                                },
+                                                                {
+                                                                  "type": "number",
+                                                                  "minimum": -1000000000000000,
+                                                                  "maximum": 1000000000000000
+                                                                },
+                                                                {
+                                                                  "type": "boolean"
+                                                                },
+                                                                {
+                                                                  "enum": [
+                                                                    "null"
+                                                                  ],
+                                                                  "nullable": true
+                                                                }
+                                                              ]
+                                                            },
+                                                            {
+                                                              "type": "array",
+                                                              "items": {
+                                                                "anyOf": [
+                                                                  {
+                                                                    "type": "string",
+                                                                    "maxLength": 4000
+                                                                  },
+                                                                  {
+                                                                    "type": "number",
+                                                                    "minimum": -1000000000000000,
+                                                                    "maximum": 1000000000000000
+                                                                  },
+                                                                  {
+                                                                    "type": "boolean"
+                                                                  },
+                                                                  {
+                                                                    "enum": [
+                                                                      "null"
+                                                                    ],
+                                                                    "nullable": true
+                                                                  }
+                                                                ]
+                                                              },
+                                                              "maxItems": 100
+                                                            },
+                                                            {
+                                                              "type": "object",
+                                                              "additionalProperties": {
+                                                                "anyOf": [
+                                                                  {
+                                                                    "type": "string",
+                                                                    "maxLength": 4000
+                                                                  },
+                                                                  {
+                                                                    "type": "number",
+                                                                    "minimum": -1000000000000000,
+                                                                    "maximum": 1000000000000000
+                                                                  },
+                                                                  {
+                                                                    "type": "boolean"
+                                                                  },
+                                                                  {
+                                                                    "enum": [
+                                                                      "null"
+                                                                    ],
+                                                                    "nullable": true
+                                                                  }
+                                                                ]
+                                                              }
+                                                            }
+                                                          ]
+                                                        }
+                                                      }
+                                                    ]
+                                                  },
+                                                  "maxItems": 100
+                                                },
+                                                {
+                                                  "type": "object",
+                                                  "additionalProperties": {
+                                                    "anyOf": [
+                                                      {
+                                                        "anyOf": [
+                                                          {
+                                                            "type": "string",
+                                                            "maxLength": 4000
+                                                          },
+                                                          {
+                                                            "type": "number",
+                                                            "minimum": -1000000000000000,
+                                                            "maximum": 1000000000000000
+                                                          },
+                                                          {
+                                                            "type": "boolean"
+                                                          },
+                                                          {
+                                                            "enum": [
+                                                              "null"
+                                                            ],
+                                                            "nullable": true
+                                                          }
+                                                        ]
+                                                      },
+                                                      {
+                                                        "type": "array",
+                                                        "items": {
+                                                          "anyOf": [
+                                                            {
+                                                              "anyOf": [
+                                                                {
+                                                                  "type": "string",
+                                                                  "maxLength": 4000
+                                                                },
+                                                                {
+                                                                  "type": "number",
+                                                                  "minimum": -1000000000000000,
+                                                                  "maximum": 1000000000000000
+                                                                },
+                                                                {
+                                                                  "type": "boolean"
+                                                                },
+                                                                {
+                                                                  "enum": [
+                                                                    "null"
+                                                                  ],
+                                                                  "nullable": true
+                                                                }
+                                                              ]
+                                                            },
+                                                            {
+                                                              "type": "array",
+                                                              "items": {
+                                                                "anyOf": [
+                                                                  {
+                                                                    "type": "string",
+                                                                    "maxLength": 4000
+                                                                  },
+                                                                  {
+                                                                    "type": "number",
+                                                                    "minimum": -1000000000000000,
+                                                                    "maximum": 1000000000000000
+                                                                  },
+                                                                  {
+                                                                    "type": "boolean"
+                                                                  },
+                                                                  {
+                                                                    "enum": [
+                                                                      "null"
+                                                                    ],
+                                                                    "nullable": true
+                                                                  }
+                                                                ]
+                                                              },
+                                                              "maxItems": 100
+                                                            },
+                                                            {
+                                                              "type": "object",
+                                                              "additionalProperties": {
+                                                                "anyOf": [
+                                                                  {
+                                                                    "type": "string",
+                                                                    "maxLength": 4000
+                                                                  },
+                                                                  {
+                                                                    "type": "number",
+                                                                    "minimum": -1000000000000000,
+                                                                    "maximum": 1000000000000000
+                                                                  },
+                                                                  {
+                                                                    "type": "boolean"
+                                                                  },
+                                                                  {
+                                                                    "enum": [
+                                                                      "null"
+                                                                    ],
+                                                                    "nullable": true
+                                                                  }
+                                                                ]
+                                                              }
+                                                            }
+                                                          ]
+                                                        },
+                                                        "maxItems": 100
+                                                      },
+                                                      {
+                                                        "type": "object",
+                                                        "additionalProperties": {
+                                                          "anyOf": [
+                                                            {
+                                                              "anyOf": [
+                                                                {
+                                                                  "type": "string",
+                                                                  "maxLength": 4000
+                                                                },
+                                                                {
+                                                                  "type": "number",
+                                                                  "minimum": -1000000000000000,
+                                                                  "maximum": 1000000000000000
+                                                                },
+                                                                {
+                                                                  "type": "boolean"
+                                                                },
+                                                                {
+                                                                  "enum": [
+                                                                    "null"
+                                                                  ],
+                                                                  "nullable": true
+                                                                }
+                                                              ]
+                                                            },
+                                                            {
+                                                              "type": "array",
+                                                              "items": {
+                                                                "anyOf": [
+                                                                  {
+                                                                    "type": "string",
+                                                                    "maxLength": 4000
+                                                                  },
+                                                                  {
+                                                                    "type": "number",
+                                                                    "minimum": -1000000000000000,
+                                                                    "maximum": 1000000000000000
+                                                                  },
+                                                                  {
+                                                                    "type": "boolean"
+                                                                  },
+                                                                  {
+                                                                    "enum": [
+                                                                      "null"
+                                                                    ],
+                                                                    "nullable": true
+                                                                  }
+                                                                ]
+                                                              },
+                                                              "maxItems": 100
+                                                            },
+                                                            {
+                                                              "type": "object",
+                                                              "additionalProperties": {
+                                                                "anyOf": [
+                                                                  {
+                                                                    "type": "string",
+                                                                    "maxLength": 4000
+                                                                  },
+                                                                  {
+                                                                    "type": "number",
+                                                                    "minimum": -1000000000000000,
+                                                                    "maximum": 1000000000000000
+                                                                  },
+                                                                  {
+                                                                    "type": "boolean"
+                                                                  },
+                                                                  {
+                                                                    "enum": [
+                                                                      "null"
+                                                                    ],
+                                                                    "nullable": true
+                                                                  }
+                                                                ]
+                                                              }
+                                                            }
+                                                          ]
+                                                        }
+                                                      }
+                                                    ]
+                                                  }
+                                                }
+                                              ]
                                             },
-                                            {
-                                              "type": "number",
-                                              "minimum": -1000000000000000,
-                                              "maximum": 1000000000000000
-                                            },
-                                            {
-                                              "type": "boolean"
-                                            },
-                                            {
-                                              "enum": [
-                                                "null"
-                                              ],
-                                              "nullable": true
-                                            }
-                                          ]
+                                            "description": "JSON object (bounded depth)"
+                                          },
+                                          "maxItems": 20
                                         }
-                                      }
-                                    ]
+                                      },
+                                      "required": [
+                                        "id",
+                                        "status"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "maxItems": 1000
                                   }
-                                }
-                              ]
-                            }
-                          }
-                        ]
+                                },
+                                "additionalProperties": false
+                              }
+                            },
+                            "required": [
+                              "value"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "maxItems": 100
+                        }
                       },
-                      "description": "JSON object (bounded depth)"
+                      "required": [
+                        "changes"
+                      ],
+                      "additionalProperties": false
                     },
                     "maxItems": 20
                   },
@@ -48523,6 +49569,15 @@
                     },
                     "duplicate": {
                       "type": "boolean"
+                    },
+                    "queued": {
+                      "type": "boolean"
+                    },
+                    "statusCount": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 1000000,
+                      "description": "Count"
                     },
                     "ignored": {
                       "type": "boolean"

@@ -4,7 +4,10 @@ import { waCheckoutSessions, type Db } from "@localmeals/db";
 export type WaCheckoutStep =
   | "PICK_KITCHEN"
   | "PICK_ITEM"
+  | "PICK_QUANTITY"
+  | "PICK_FULFILLMENT"
   | "PICK_ADDRESS"
+  | "PICK_REVIEW"
   | "AWAIT_ADDRESS"
   | "AWAIT_MENU_PHOTO";
 
@@ -14,11 +17,18 @@ export type WaCheckoutPayload = {
   kitchenName?: string;
   items?: Array<{ n: number; menuItemId: number; name: string; pricePaise: number }>;
   itemIndex?: number;
+  quantity?: number;
+  serviceDate?: string;
+  menuItemId?: number;
+  menuItemName?: string;
+  menuItemPricePaise?: number;
   forceLate?: boolean;
   fulfillmentMode?: "DELIVERY" | "PICKUP" | "CUSTOMER_ARRANGE";
+  addressLabel?: "HOME" | "OFFICE" | "OTHER";
   payerMobile?: string | null;
+  expectedChargePaise?: number;
+  expectedCreditPaise?: number;
   /** Cook WA menu photo attach after Add. */
-  menuItemId?: number;
   itemName?: string;
 };
 

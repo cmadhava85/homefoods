@@ -1143,10 +1143,44 @@ export const cookOperations = defineOperations([
     }),
   },
   {
+    method: "get",
+    path: "/cooks/:slug/tickets",
+    operationId: "listCookTickets",
+    summary: "Cook desk: customer concerns routed to this kitchen (owner=COOK)",
+    tags: TAGS,
+    access: "cook",
+    params: SlugParams,
+    response: z.object({
+      tickets: z
+        .array(
+          z.object({
+            id: Id,
+            category: TicketCategory,
+            owner: z.literal("COOK"),
+            status: TicketStatus,
+            summary: Text(4000),
+            source: Text(40),
+            photoUrl: Url.nullable().optional(),
+            createdAt: IsoDateTime,
+            slaDueAt: IsoDateTime.nullable().optional(),
+            order: z
+              .object({
+                id: Id,
+                publicId: Text(20),
+                status: OrderStatus,
+                itemName: Text(100),
+              })
+              .nullable(),
+          }),
+        )
+        .max(50),
+    }),
+  },
+  {
     method: "post",
     path: "/cooks/:slug/tickets",
     operationId: "createCookTicket",
-    summary: "Cook desk: report an issue (creates a support ticket, source COOK)",
+    summary: "Cook desk: report an issue (creates a support ticket, source COOK → platform)",
     tags: TAGS,
     access: "cook",
     params: SlugParams,
@@ -1156,6 +1190,7 @@ export const cookOperations = defineOperations([
       ticketId: Id,
       status: TicketStatus,
       source: Text(40),
+      owner: z.enum(["COOK", "PLATFORM"]),
     }),
   },
   {
@@ -1195,12 +1230,13 @@ export const cookOperations = defineOperations([
     method: "post",
     path: "/orders/:publicId/rider-assigned",
     operationId: "markOrderRiderAssigned",
-    summary: "Partner rider found: ASSIGNING_RIDER → DISPATCHED",
+    summary: "Legacy route; partner pickup state is controlled by carrier callbacks",
     tags: TAGS,
     access: "cook",
     params: OrderParams,
     body: NoBody,
     response: OrderRow,
+    errors: { 409: "Partner pickup must be confirmed by the carrier" },
   },
   {
     method: "post",

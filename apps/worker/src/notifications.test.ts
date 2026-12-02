@@ -17,6 +17,7 @@ import {
   platformEventLedger,
   users,
   waInboundDedupe,
+  whatsappOutboundAttempts,
 } from "@localmeals/db";
 import {
   getWhatsAppProvider,
@@ -56,6 +57,9 @@ describe("worker outbox notifications", () => {
   });
   after(async () => {
     delete process.env.WHATSAPP_TMPL_ORDER_PAID;
+    delete process.env.WHATSAPP_TMPL_COOK_ORDER_PAID;
+    delete process.env.WHATSAPP_TMPL_COOK_LATE_REQUEST;
+    delete process.env.WHATSAPP_TMPL_COOK_CANCEL_REQUEST;
     await closeDb(db);
   });
 
@@ -65,6 +69,18 @@ describe("worker outbox notifications", () => {
     payload: (m: string) => Record<string, unknown>;
     expect: Array<{ body: RegExp; buttons?: string[] }>;
   }> = [
+    {
+      name: "WhatsAppReply sends a committed bot reply with its buttons",
+      event: "WhatsAppReply",
+      payload: (m) => ({ to: m, body: "Your saved address is ready", buttons: ["Menu", "Orders"] }),
+      expect: [{ body: /Your saved address is ready/, buttons: ["Menu", "Orders"] }],
+    },
+    {
+      name: "OrderRefundFailed warns the customer without claiming a successful refund",
+      event: "OrderRefundFailed",
+      payload: (m) => ({ customerMobile: m, publicId: "LM-RF01", refundId: "rfnd_failed" }),
+      expect: [{ body: /Refund delayed · LM-RF01[\s\S]*not completed[\s\S]*do not pay again/, buttons: ["Orders", "Help"] }],
+    },
     {
       name: "OrderCreated (web) skips pay WA — customer is already on the pay screen",
       event: "OrderCreated",
@@ -336,25 +352,45 @@ describe("worker outbox notifications", () => {
     });
   }
 
-  it("TicketCreated WhatsApps every ADMIN_MOBILES number", async () => {
+  it("TicketCreated routes PLATFORM to admins and COOK to kitchen", async () => {
     const a = mobile();
     const b = mobile();
+    const cook = mobile();
     const prev = process.env.ADMIN_MOBILES;
     process.env.ADMIN_MOBILES = `${a},${b}`;
     try {
-      const row = await enqueue("TicketCreated", {
+      const platform = await enqueue("TicketCreated", {
         ticketId: 42,
-        category: "QUALITY",
+        category: "PAYMENT",
+        owner: "PLATFORM",
         orderPublicId: "LM-TK01",
         source: "WEB",
-        summary: "Cold rice",
+        summary: "UPI deducted unpaid",
+        cookMobile: cook,
         slaDueAt: "2031-01-02T10:00:00.000Z",
       });
       await drainOutboxOnce(db, allowed);
       assert.equal(sentTo(a).length, 1);
       assert.equal(sentTo(b).length, 1);
-      assert.match(sentTo(a)[0].body ?? "", /New support ticket #42[\s\S]*QUALITY[\s\S]*LM-TK01[\s\S]*SLA due/);
-      assert.ok((await reload(row.id)).processedAt);
+      assert.equal(sentTo(cook).length, 0, "payment tickets stay with platform");
+      assert.match(sentTo(a)[0].body ?? "", /Owner: PLATFORM[\s\S]*PAYMENT[\s\S]*LM-TK01/);
+      assert.ok((await reload(platform.id)).processedAt);
+
+      const kitchen = await enqueue("TicketCreated", {
+        ticketId: 43,
+        category: "QUALITY",
+        owner: "COOK",
+        orderPublicId: "LM-TK02",
+        source: "WEB",
+        summary: "Cold rice",
+        cookMobile: cook,
+        slaDueAt: "2031-01-02T10:00:00.000Z",
+      });
+      await drainOutboxOnce(db, allowed);
+      assert.equal(sentTo(a).length, 1, "cook-owned food ticket does not spam admins");
+      assert.equal(sentTo(cook).length, 1);
+      assert.match(sentTo(cook)[0].body ?? "", /Customer concern[\s\S]*QUALITY[\s\S]*LM-TK02/);
+      assert.ok((await reload(kitchen.id)).processedAt);
     } finally {
       if (prev === undefined) delete process.env.ADMIN_MOBILES;
       else process.env.ADMIN_MOBILES = prev;
@@ -363,19 +399,121 @@ describe("worker outbox notifications", () => {
 
   it("OrderPaid notifies cook and customer; uses the template when configured", async () => {
     process.env.WHATSAPP_TMPL_ORDER_PAID = "order_paid_v1";
+    process.env.WHATSAPP_TMPL_COOK_ORDER_PAID = "cook_order_paid_v1";
     try {
       const cook = mobile();
       const customer = mobile();
       await enqueue("OrderPaid", { cookMobile: cook, customerMobile: customer, publicId: "LM-LL17", itemName: "Meals", qty: 1, serviceDate: "2031-01-02" });
       await drainOutboxOnce(db, allowed);
       assert.equal(sentTo(cook).length, 1);
-      assert.deepEqual(sentTo(cook)[0].buttons, ["Status", "Cooking", "Packed"]);
+      assert.deepEqual(sentTo(cook)[0].template, {
+        name: "cook_order_paid_v1",
+        language: "en",
+        bodyParams: ["LM-LL17", "1× Meals"],
+      });
+      assert.equal(sentTo(cook)[0].buttons, undefined);
       const c = sentTo(customer);
       assert.equal(c.length, 1);
       assert.deepEqual(c[0].template, { name: "order_paid_v1", language: "en", bodyParams: ["LM-LL17", "Meals"] });
       assert.equal(c[0].buttons, undefined, "template path must not pretend reply buttons were sent");
     } finally {
       delete process.env.WHATSAPP_TMPL_ORDER_PAID;
+      delete process.env.WHATSAPP_TMPL_COOK_ORDER_PAID;
+    }
+  });
+
+  it("uses approved cook templates for late and cancellation requests", async () => {
+    process.env.WHATSAPP_TMPL_COOK_LATE_REQUEST = "cook_late_request_v1";
+    process.env.WHATSAPP_TMPL_COOK_CANCEL_REQUEST = "cook_cancel_request_v1";
+    try {
+      const cook = mobile();
+      await enqueue("LateOrderRequested", {
+        cookMobile: cook,
+        publicId: "LM-LATE01",
+        itemName: "Sambar rice",
+        qty: 2,
+      });
+      await enqueue("CancelRequested", { cookMobile: cook, publicId: "LM-CANCEL01" });
+      await drainOutboxOnce(db, allowed);
+      assert.deepEqual(sentTo(cook).find((message) => message.template?.name === "cook_late_request_v1")?.template, {
+        name: "cook_late_request_v1",
+        language: "en",
+        bodyParams: ["LM-LATE01", "2× Sambar rice"],
+      });
+      assert.deepEqual(sentTo(cook).find((message) => message.template?.name === "cook_cancel_request_v1")?.template, {
+        name: "cook_cancel_request_v1",
+        language: "en",
+        bodyParams: ["LM-CANCEL01"],
+      });
+    } finally {
+      delete process.env.WHATSAPP_TMPL_COOK_LATE_REQUEST;
+      delete process.env.WHATSAPP_TMPL_COOK_CANCEL_REQUEST;
+    }
+  });
+
+  it("surfaces missing cook templates for notifications outside the 24-hour window", async () => {
+    const previousMock = process.env.MOCK_WHATSAPP;
+    delete process.env.WHATSAPP_TMPL_COOK_LATE_REQUEST;
+    process.env.MOCK_WHATSAPP = "false";
+    const cook = mobile();
+    const row = await enqueue("LateOrderRequested", {
+      cookMobile: cook,
+      publicId: "LM-NOTMPL01",
+      itemName: "Meals",
+    });
+    try {
+      await drainOutboxOnce(db, allowed);
+      const failed = await reload(row.id);
+      assert.equal(failed.processedAt, null);
+      assert.match(failed.lastError ?? "", /WHATSAPP_TMPL_COOK_LATE_REQUEST/);
+      assert.equal(sentTo(cook).length, 0);
+    } finally {
+      if (previousMock === undefined) delete process.env.MOCK_WHATSAPP;
+      else process.env.MOCK_WHATSAPP = previousMock;
+    }
+  });
+
+  it("notifies the customer even when sending the paid-order cook alert fails", async () => {
+    process.env.WHATSAPP_TMPL_COOK_ORDER_PAID = "cook_order_paid_v1";
+    const cook = mobile();
+    const customer = mobile();
+    const row = await enqueue("OrderPaid", {
+      cookMobile: cook,
+      customerMobile: customer,
+      publicId: "LM-ISOLATE01",
+      itemName: "Meals",
+      qty: 1,
+    });
+    const realSend = wa.send.bind(wa);
+    wa.send = async (message) => {
+      if (message.to === cook) throw new Error("Cook WhatsApp unavailable");
+      return realSend(message);
+    };
+    try {
+      await drainOutboxOnce(db, allowed);
+      assert.equal(sentTo(customer).length, 1);
+      assert.match(sentTo(customer)[0].body ?? "", /LM-ISOLATE01/);
+      const failed = await reload(row.id);
+      assert.equal(failed.processedAt, null, "failed cook alert remains retryable");
+      assert.equal(failed.attempts, 1);
+    } finally {
+      wa.send = realSend;
+      delete process.env.WHATSAPP_TMPL_COOK_ORDER_PAID;
+    }
+  });
+
+  it("delivery-failure alerts do not send more WhatsApps and create an alert loop", async () => {
+    const admin = mobile();
+    const previous = process.env.ADMIN_MOBILES;
+    process.env.ADMIN_MOBILES = admin;
+    try {
+      const row = await enqueue("PaymentOpsAlert", { reason: "whatsapp_delivery_failed", messageId: "wamid.failed.admin" });
+      await drainOutboxOnce(db, allowed);
+      assert.equal(sentTo(admin).length, 0);
+      assert.ok((await reload(row.id)).processedAt);
+    } finally {
+      if (previous == null) delete process.env.ADMIN_MOBILES;
+      else process.env.ADMIN_MOBILES = previous;
     }
   });
 
@@ -465,7 +603,7 @@ describe("worker outbox notifications", () => {
     assert.equal(r.lastError, "whatsapp_outbound_disabled");
   });
 
-  it("a transient send failure is retried later (attempts++, not processed)", async () => {
+  it("an ambiguous send failure is quarantined instead of blindly resending", async () => {
     const to = mobile();
     const row = await enqueue("OrderPaymentFailed", { customerMobile: to, publicId: "LM-NN19" });
     const realSend = wa.send.bind(wa);
@@ -482,6 +620,35 @@ describe("worker outbox notifications", () => {
     assert.equal(r.attempts, 1);
     assert.equal(r.processedAt, null);
     assert.equal(r.lastError, "Meta 500");
+    const attempts = await db.select().from(whatsappOutboundAttempts)
+      .where(eq(whatsappOutboundAttempts.outboxId, row.id));
+    assert.equal(attempts.length, 1);
+    assert.equal(attempts[0]?.status, "UNKNOWN");
+  });
+
+  it("does not resend a bot reply when Meta accepted it but the response was lost", async () => {
+    const to = mobile();
+    const row = await enqueue("WhatsAppReply", {
+      to, body: "Address saved", template: { name: "saved_address", language: "en", bodyParams: ["HOME"] },
+    });
+    const realSend = wa.send.bind(wa);
+    wa.send = async (message) => {
+      await realSend(message);
+      throw new Error("Meta response timed out after acceptance");
+    };
+    try {
+      await drainOutboxOnce(db, allowed);
+    } finally {
+      wa.send = realSend;
+    }
+    const failed = await reload(row.id);
+    assert.equal(failed.processedAt, null);
+    assert.equal(failed.attempts, 1);
+    await db.update(outbox).set({ lockedUntil: null }).where(eq(outbox.id, row.id));
+    await drainOutboxOnce(db, allowed);
+    assert.ok((await reload(row.id)).processedAt);
+    assert.equal(sentTo(to).length, 1);
+    assert.deepEqual(sentTo(to)[0].template, { name: "saved_address", language: "en", bodyParams: ["HOME"] });
   });
 
   it("a non-retryable Meta error settles the row instead of retrying forever", async () => {

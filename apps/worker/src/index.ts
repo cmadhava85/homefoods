@@ -18,6 +18,8 @@ import { drainOutboxOnce } from "./drainOutbox.js";
 import { drainUntilEmpty } from "./drainUntilEmpty.js";
 import { recordTicketSlaBreachedOnce } from "./opsLedger.js";
 import { reconcileStuckConfirmingPayments } from "./reconcileConfirming.js";
+import { retryWebhookInbox } from "./retryWebhooks.js";
+import { reconcilePartnerShipments } from "./reconcileLogistics.js";
 
 const flushTelemetry = await startTelemetry("localmeals-worker");
 
@@ -62,6 +64,10 @@ async function processOutbox() {
   if (outboxInFlight) return;
   outboxInFlight = true;
   try {
+    await retryWebhookInbox(apiBase, { logger: log });
+    await reconcilePartnerShipments(apiBase, { logger: log }).catch((err) => {
+      log.error({ err }, "partner shipment reconciliation failed");
+    });
     await drainOutboxOnce(db, { apiBase, logger: log });
     await logOutboxBacklog();
   } finally {
@@ -255,6 +261,10 @@ function runDrainCycle() {
   const cycle = drainChain.then(async () => {
     outboxInFlight = true;
     try {
+      await retryWebhookInbox(apiBase, { logger: log });
+      await reconcilePartnerShipments(apiBase, { logger: log }).catch((err) => {
+        log.error({ err }, "partner shipment reconciliation failed");
+      });
       const result = await drainUntilEmpty(db, { apiBase, logger: log });
       await maybeRunScheduled().catch((err) => log.error({ err }, "scheduled jobs failed"));
       await maybeScanStuck();

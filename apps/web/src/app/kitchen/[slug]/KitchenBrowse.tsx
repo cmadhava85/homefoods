@@ -142,6 +142,8 @@ export function KitchenBrowse({
   const cateringOn = flagOn(flags, "catering_enabled");
   const plansOn = flagOn(flags, "repeat_plans_enabled");
   const multiCartOn = flagOn(flags, "multi_kitchen_cart_enabled");
+  const favoritesOn = flagOn(flags, "favorites_enabled");
+  const weekCartOn = flagOn(flags, "week_cart_enabled");
   const planParam = searchParams.get("plan");
   const checkoutParam = searchParams.get("checkout") === "1";
 
@@ -372,8 +374,14 @@ export function KitchenBrowse({
       .then(async (r) => {
         const json = await r.json();
         if (!r.ok || cancelled) return;
-        setAddresses((json.addresses as SavedAddress[]) ?? []);
-        setAddressId("");
+        const list = (json.addresses as SavedAddress[]) ?? [];
+        setAddresses(list);
+        // Pre-select DEFAULT (or first) so week cart / checkout radios are checked.
+        setAddressId((prev) => {
+          if (prev && list.some((a) => String(a.id) === prev)) return prev;
+          const def = list.find((a) => a.isDefault) ?? list[0];
+          return def ? String(def.id) : "";
+        });
       })
       .catch(() => undefined);
     authFetch("/me/kitchens")
@@ -389,24 +397,26 @@ export function KitchenBrowse({
         setFavorited(Boolean(hit?.favorited));
       })
       .catch(() => undefined);
-    authFetch("/me/favorites")
-      .then(async (r) => {
-        const json = await r.json();
-        if (!r.ok || cancelled) return;
-        const dishes = (json.dishes as Array<{ cookSlug: string; itemName: string }>) ?? [];
-        setFavoriteDishes(
-          new Set(
-            dishes.filter((d) => d.cookSlug === slug).map((d) => d.itemName.toLowerCase()),
-          ),
-        );
-        const kitchens = (json.kitchens as Array<{ slugHandle: string }>) ?? [];
-        if (kitchens.some((k) => k.slugHandle === slug)) setFavorited(true);
-      })
-      .catch(() => undefined);
+    if (favoritesOn) {
+      authFetch("/me/favorites")
+        .then(async (r) => {
+          const json = await r.json();
+          if (!r.ok || cancelled) return;
+          const dishes = (json.dishes as Array<{ cookSlug: string; itemName: string }>) ?? [];
+          setFavoriteDishes(
+            new Set(
+              dishes.filter((d) => d.cookSlug === slug).map((d) => d.itemName.toLowerCase()),
+            ),
+          );
+          const kitchens = (json.kitchens as Array<{ slugHandle: string }>) ?? [];
+          if (kitchens.some((k) => k.slugHandle === slug)) setFavorited(true);
+        })
+        .catch(() => undefined);
+    }
     return () => {
       cancelled = true;
     };
-  }, [user, slug]);
+  }, [user, slug, favoritesOn]);
 
   useEffect(() => {
     if (!user || user.role !== "CUSTOMER") {
@@ -625,8 +635,12 @@ export function KitchenBrowse({
     if (!confirmAnotherOrderIfNeeded(line.serviceDate)) return;
     setCheckoutErr(null);
     setCart((prev) => {
+      // Week cart off → keep a single service date (replace prior days).
+      const base = weekCartOn
+        ? prev
+        : prev.filter((p) => p.serviceDate === line.serviceDate);
       // One plate per meal per day — breakfast + lunch + dinner same date is OK.
-      const withoutSlot = prev.filter(
+      const withoutSlot = base.filter(
         (p) => !(p.serviceDate === line.serviceDate && p.mealType === mealType),
       );
       const mealRank: Record<MealType, number> = { BREAKFAST: 0, LUNCH: 1, DINNER: 2 };
@@ -671,6 +685,13 @@ export function KitchenBrowse({
   useEffect(() => {
     if (addressId || !needsAddress) setCheckoutErr(null);
   }, [addressId, effectiveFulfillment]);
+
+  // After cart clear / reload gaps, keep a deliverable address selected.
+  useEffect(() => {
+    if (addressId || addresses.length === 0) return;
+    const def = addresses.find((a) => a.isDefault) ?? addresses[0];
+    if (def) setAddressId(String(def.id));
+  }, [addresses, addressId]);
 
   async function checkout() {
     if (!user || user.role !== "CUSTOMER") {
@@ -1041,7 +1062,9 @@ export function KitchenBrowse({
               </span>
             )}
             <div className="kitchen-hero-titles">
-              <p className="kitchen-kicker">{t("kitchen.kicker")}</p>
+              <p className="kitchen-kicker">
+                {isSoloKitchenMode() ? t("kitchen.kickerSolo") : t("kitchen.kicker")}
+              </p>
               <h1>{data.cook.kitchenName}</h1>
               {data.cook.cuisineTags && data.cook.cuisineTags.length > 0 ? (
                 <p className="kitchen-cuisine muted">{data.cook.cuisineTags.join(" · ")}</p>
@@ -1049,14 +1072,17 @@ export function KitchenBrowse({
             </div>
           </div>
           <div className="kitchen-hero-actions">
-            <button
-              type="button"
-              className={`btn sm kitchen-favorite${favorited ? " on" : ""}`}
-              disabled={favoriteBusy}
-              onClick={() => void toggleFavoriteKitchen()}
-            >
-              {favoriteBusy ? "…" : favorited ? t("kitchen.saved") : t("kitchen.save")}
-            </button>
+            {/* Solo = own kitchen site — "Save kitchen" is a marketplace bookmark; keep Follow for WA. */}
+            {favoritesOn && !isSoloKitchenMode() ? (
+              <button
+                type="button"
+                className={`btn sm kitchen-favorite${favorited ? " on" : ""}`}
+                disabled={favoriteBusy}
+                onClick={() => void toggleFavoriteKitchen()}
+              >
+                {favoriteBusy ? "…" : favorited ? t("kitchen.saved") : t("kitchen.save")}
+              </button>
+            ) : null}
             {followOn ? (
               <button
                 type="button"
@@ -1214,7 +1240,7 @@ export function KitchenBrowse({
               : ""}
           </p>
         ) : null}
-        {multiCartOn && otherCarts > 0 ? (
+        {multiCartOn && !isSoloKitchenMode() && otherCarts > 0 ? (
           <p className="muted">
             {t("growth.cartOthers")} <Link href="/cart">{t("growth.cartSeeAll")}</Link>
           </p>
@@ -1496,21 +1522,23 @@ export function KitchenBrowse({
                         <div>
                           <div className="plate-name-row">
                             <strong className="plate-name">{dish}</strong>
-                            <button
-                              type="button"
-                              className={`btn sm secondary plate-favorite${
-                                favoriteDishes.has(m.itemName.toLowerCase()) ? " on" : ""
-                              }`}
-                              disabled={dishFavoriteBusy === m.itemName.toLowerCase()}
-                              aria-label={
-                                favoriteDishes.has(m.itemName.toLowerCase())
-                                  ? t("kitchen.unsaveDish")
-                                  : t("kitchen.saveDish")
-                              }
-                              onClick={() => void toggleFavoriteDish(m.itemName, m.itemNameTa)}
-                            >
-                              {favoriteDishes.has(m.itemName.toLowerCase()) ? "★" : "☆"}
-                            </button>
+                            {favoritesOn ? (
+                              <button
+                                type="button"
+                                className={`btn sm secondary plate-favorite${
+                                  favoriteDishes.has(m.itemName.toLowerCase()) ? " on" : ""
+                                }`}
+                                disabled={dishFavoriteBusy === m.itemName.toLowerCase()}
+                                aria-label={
+                                  favoriteDishes.has(m.itemName.toLowerCase())
+                                    ? t("kitchen.unsaveDish")
+                                    : t("kitchen.saveDish")
+                                }
+                                onClick={() => void toggleFavoriteDish(m.itemName, m.itemNameTa)}
+                              >
+                                {favoriteDishes.has(m.itemName.toLowerCase()) ? "★" : "☆"}
+                              </button>
+                            ) : null}
                           </div>
                           <p className="plate-when muted">
                             {t("kitchen.plateWhen", {

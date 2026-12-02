@@ -2,7 +2,8 @@ import { expect, test } from "@playwright/test";
 import { confirmPayDialog } from "./helpers";
 
 function uniqueMobile() {
-  return `+91${String(Date.now()).slice(-10)}`.slice(0, 13);
+  const tail = `${Date.now()}`.slice(-9);
+  return `+919${tail}`;
 }
 
 test.describe("customer address → checkout", () => {
@@ -32,7 +33,7 @@ test.describe("customer address → checkout", () => {
     await expect(addForm.locator("#checkout-pin")).toHaveAttribute("aria-invalid", "true");
     await addForm.locator("#checkout-pin").fill("600119");
     await saveAddr.click();
-    await expect(page.locator(".checkout-address select").first()).toContainText(line1, {
+    await expect(page.locator(".checkout-address").getByText(line1).first()).toBeVisible({
       timeout: 10_000,
     });
 

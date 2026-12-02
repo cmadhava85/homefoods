@@ -81,25 +81,37 @@ const CONCERN_CATEGORIES: ConcernCategory[] = [
   "OTHER",
 ];
 
-const CONCERN_STATUSES = new Set([
-  "PAID",
-  "COOKING",
-  "PACKED",
-  "ASSIGNING_RIDER",
-  "DISPATCHED",
+/** Food / cook / quality — only after delivery (or post-fulfillment exception). */
+const FULL_CONCERN_STATUSES = new Set([
   "DELIVERED",
-  "DELAYED",
   "RETURNED_TO_KITCHEN",
   "LOGISTICS_EXCEPTION",
   "REFUNDED",
 ]);
 
-/** Unpaid or uncertain payments: only a payment problem can be reported. */
-const PAYMENT_CONCERN_STATUSES = new Set([
+/** Unpaid / pay-flow: payment problem only. */
+const UNPAID_PAYMENT_CONCERN_STATUSES = new Set([
   "AWAITING_PAYMENT",
   "CONFIRMING_PAYMENT",
   "FAILED",
   "CANCELLED",
+]);
+
+/** Paid but not delivered yet — payment problem only (no food/cook tickets). */
+const PRE_DELIVERY_PAYMENT_CONCERN_STATUSES = new Set([
+  "PAID",
+  "COOKING",
+  "PACKED",
+  "ASSIGNING_RIDER",
+  "DISPATCHED",
+  "DELAYED",
+  "PENDING_APPROVAL",
+  "CANCEL_REQUESTED",
+]);
+
+const PAYMENT_CONCERN_STATUSES = new Set([
+  ...UNPAID_PAYMENT_CONCERN_STATUSES,
+  ...PRE_DELIVERY_PAYMENT_CONCERN_STATUSES,
 ]);
 
 const PAST_STATUSES = new Set([
@@ -174,7 +186,9 @@ function OrdersInner() {
     roleOnOrder: o.roleOnOrder,
   });
   const [orders, setOrders] = useState<HistoryOrder[]>([]);
-  const plansOn = flagOn(useFeatureFlags(), "repeat_plans_enabled");
+  const flags = useFeatureFlags();
+  const plansOn = flagOn(flags, "repeat_plans_enabled");
+  const concernsOn = flagOn(flags, "order_concerns_enabled");
   const [plans, setPlans] = useState<RepeatPlan[]>([]);
 
   useEffect(() => {
@@ -429,7 +443,9 @@ function OrdersInner() {
     const primaryPay = payButton(o);
     const paymentConcern = PAYMENT_CONCERN_STATUSES.has(o.status);
     const showConcern =
-      (CONCERN_STATUSES.has(o.status) || paymentConcern) && o.roleOnOrder !== "PAYER";
+      concernsOn &&
+      (FULL_CONCERN_STATUSES.has(o.status) || paymentConcern) &&
+      o.roleOnOrder !== "PAYER";
     const showReorder = o.canReorder && o.cookSlug && !primaryPay;
     return (
       <article

@@ -44,6 +44,7 @@ import {
 } from "@localmeals/domain";
 import { buildMultiStopMapsUrl, getWhatsAppProvider } from "@localmeals/adapters";
 import { enqueueOutbox } from "./outboxEnqueue.js";
+import { notifyOrderStatus } from "./orderStatusNotifications.js";
 import {
   loadMealSettingsRows,
   scheduleForCook,
@@ -337,6 +338,12 @@ export async function setCookIntakePause(
   cookSlug: string,
   input: { paused: boolean },
 ) {
+  const { assertFeatureEnabled } = await import("./featureFlags.js");
+  await assertFeatureEnabled(
+    db,
+    "cook_intake_pause_enabled",
+    "Intake pause is temporarily unavailable",
+  );
   const cook = await requireCookBySlug(db, cookSlug);
   const today = serviceDateISO();
   const intakePausedDate = input.paused ? today : null;
@@ -434,6 +441,14 @@ export async function setCookFulfillmentOffers(
     pickupLandmark?: string | null;
   },
 ) {
+  if (input.customerArrange === true) {
+    const { assertFeatureEnabled } = await import("./featureFlags.js");
+    await assertFeatureEnabled(
+      db,
+      "customer_arrange_enabled",
+      "Customer-arrange fulfillment is turned off by admin",
+    );
+  }
   const cook = await requireCookBySlug(db, cookSlug);
   const landmark =
     input.pickupLandmark !== undefined
@@ -1048,55 +1063,10 @@ export async function getCookWhatsAppFeed(db: Db, cookSlug: string, limit = 20) 
   return { cookMobile: cook.mobileNumber, messages: feed };
 }
 
-async function notifyOrderStatus(
-  db: Db,
-  order: {
-    id: number;
-    publicId: string;
-    customerMobile: string;
-    itemName: string;
-    qty: number;
-    status: string;
-    cookId: string;
-    fulfillmentMode?: string | null;
-  },
-  toStatus: string,
-) {
-  const cook = await db.query.cookProfiles.findFirst({
-    where: (t, { eq: e }) => e(t.id, order.cookId),
-  });
-  const { getFeatureFlags } = await import("./featureFlags.js");
-  const { isFeatureEnabled } = await import("@localmeals/domain");
-  const flags = await getFeatureFlags(db);
-  const leanPlatformOn = isFeatureEnabled(flags, "lean_wa_status_enabled");
-  let leanWaOptIn = false;
-  if (leanPlatformOn) {
-    const row = await db.query.users.findFirst({
-      where: (t, { eq: eqm }) => eqm(t.mobileNumber, order.customerMobile),
-    });
-    const consents = (row?.consents ?? {}) as Record<string, boolean>;
-    leanWaOptIn = consents.leanWaStatus === true;
-  }
-  await enqueueOutbox(db, "OrderStatusChanged", {
-      orderId: order.id,
-      publicId: order.publicId,
-      customerMobile: order.customerMobile,
-      cookMobile: cook?.mobileNumber ?? null,
-      kitchenName: cook?.kitchenName ?? null,
-      itemName: order.itemName,
-      qty: order.qty,
-      fromStatus: order.status,
-      toStatus,
-      fulfillmentMode: order.fulfillmentMode ?? "DELIVERY",
-      leanWaOptIn,
-    });
-}
-
 /** Partner path: cook confirms rider found (mock or ops). */
 export async function markPartnerRiderAssigned(db: Db, publicId: string, cookId: string) {
   const { confirmPartnerRiderAssigned } = await import("./partnerLogistics.js");
   const updated = await confirmPartnerRiderAssigned(db, publicId, { cookId });
-  await notifyOrderStatus(db, updated, "DISPATCHED");
   return updated;
 }
 
@@ -1119,6 +1089,10 @@ export async function advanceOrderKitchenStatus(
   }
   const activityChannel = opts.channel ?? "WEB_STOREFRONT";
 
+  if (to === "DELIVERED" && order.logisticsMode === "PARTNER") {
+    throw DomainError.conflict("Only a confirmed partner delivery can mark this order delivered");
+  }
+
   if (
     to === "DISPATCHED" &&
     order.fulfillmentMode !== "PICKUP" &&
@@ -1129,9 +1103,12 @@ export async function advanceOrderKitchenStatus(
     });
     if (!cook) throw new Error("Cook not found");
     const { cookUsesPartnerDelivery, dispatchViaPartner } = await import("./partnerLogistics.js");
-    if (await cookUsesPartnerDelivery(db, cook.id)) {
+    const usePartner = await cookUsesPartnerDelivery(db, cook.id);
+    if (cook.deliveryType === "PARTNER" && !usePartner) {
+      throw DomainError.conflict("Partner delivery is disabled; do not dispatch this order as self-delivery");
+    }
+    if (usePartner) {
       const res = await dispatchViaPartner(db, order, cook);
-      await notifyOrderStatus(db, order, res.status);
       return res.order;
     }
   }
@@ -1206,13 +1183,15 @@ export async function markDispatched(
   );
   const { cookUsesPartnerDelivery, dispatchViaPartner } = await import("./partnerLogistics.js");
   const usePartner = await cookUsesPartnerDelivery(db, cook.id);
+  if (cook.deliveryType === "PARTNER" && !usePartner) {
+    throw DomainError.conflict("Partner delivery is disabled; do not dispatch these orders as self-delivery");
+  }
 
   const publicIds: string[] = [];
   let partnerAssigned = 0;
   for (const o of toDispatch) {
     if (usePartner) {
       const res = await dispatchViaPartner(db, o, cook);
-      await notifyOrderStatus(db, o, res.status);
       publicIds.push(res.order.publicId);
       partnerAssigned += 1;
     } else {
@@ -1297,9 +1276,11 @@ export async function getCookDayStatus(db: Db, cookSlug: string, serviceDate = s
           "CANCEL_REQUESTED",
           "COOKING",
           "PACKED",
+          "ASSIGNING_RIDER",
           "DISPATCHED",
           "DELIVERED",
           "DELAYED",
+          "LOGISTICS_EXCEPTION",
         ]),
       ),
     orderBy: (t, { asc }) => [asc(t.createdAt)],
@@ -1667,11 +1648,21 @@ async function upsertCookSavedPlate(
   return row;
 }
 
+async function assertMenuTemplatesOn(db: Db) {
+  const { assertFeatureEnabled } = await import("./featureFlags.js");
+  await assertFeatureEnabled(
+    db,
+    "menu_templates_enabled",
+    "Menu templates and saved plates are temporarily paused",
+  );
+}
+
 export async function listCookSavedPlates(
   db: Db,
   cookSlug: string,
   mealType: MealPeriod = "LUNCH",
 ) {
+  await assertMenuTemplatesOn(db);
   const cook = await requireCookBySlug(db, cookSlug);
   const rows = await db.query.cookSavedPlates.findMany({
     where: (t, { eq: e, and: a }) => a(e(t.cookId, cook.id), e(t.mealType, mealType)),
@@ -1710,6 +1701,7 @@ export async function saveCookSavedPlate(
     fromMenuId?: number;
   },
 ) {
+  await assertMenuTemplatesOn(db);
   const cook = await requireCookBySlug(db, cookSlug);
   let itemName = input.itemName?.trim() ?? "";
   let itemNameTa = input.itemNameTa?.trim() || null;
@@ -1752,6 +1744,7 @@ export async function saveCookSavedPlate(
 }
 
 export async function deleteCookSavedPlate(db: Db, cookSlug: string, savedId: number) {
+  await assertMenuTemplatesOn(db);
   const cook = await requireCookBySlug(db, cookSlug);
   const existing = await db.query.cookSavedPlates.findFirst({
     where: (t, { eq: e, and: a }) => a(e(t.id, savedId), e(t.cookId, cook.id)),
@@ -1774,6 +1767,7 @@ export async function postCookSavedPlate(
     dayOfWeek?: number | null;
   } = {},
 ) {
+  await assertMenuTemplatesOn(db);
   const cook = await requireCookBySlug(db, cookSlug);
   const saved = await db.query.cookSavedPlates.findFirst({
     where: (t, { eq: e, and: a }) => a(e(t.id, savedId), e(t.cookId, cook.id)),
@@ -1839,6 +1833,7 @@ export async function listCookMenuTemplates(
   cookSlug: string,
   mealType: MealPeriod = "LUNCH",
 ) {
+  await assertMenuTemplatesOn(db);
   const cook = await requireCookBySlug(db, cookSlug);
   const rows = await db.query.cookMenuTemplates.findMany({
     where: (t, { eq: e, and: a }) => a(e(t.cookId, cook.id), e(t.mealType, mealType)),
@@ -1868,6 +1863,7 @@ export async function saveCookMenuTemplate(
     fromServiceDate?: string | null;
   },
 ) {
+  await assertMenuTemplatesOn(db);
   const cook = await requireCookBySlug(db, cookSlug);
   const mealType = input.mealType ?? "LUNCH";
   const name = input.name.trim().slice(0, 80);
@@ -1913,6 +1909,7 @@ export async function saveCookMenuTemplate(
 }
 
 export async function deleteCookMenuTemplate(db: Db, cookSlug: string, templateId: number) {
+  await assertMenuTemplatesOn(db);
   const cook = await requireCookBySlug(db, cookSlug);
   const existing = await db.query.cookMenuTemplates.findFirst({
     where: (t, { eq: e, and: a }) => a(e(t.id, templateId), e(t.cookId, cook.id)),
@@ -1935,6 +1932,7 @@ export async function postCookMenuTemplate(
     dayOfWeek?: number | null;
   } = {},
 ) {
+  await assertMenuTemplatesOn(db);
   const cook = await requireCookBySlug(db, cookSlug);
   const template = await db.query.cookMenuTemplates.findFirst({
     where: (t, { eq: e, and: a }) => a(e(t.id, templateId), e(t.cookId, cook.id)),
