@@ -7,9 +7,9 @@ import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { and, eq, inArray } from "drizzle-orm";
 import { cookProfiles, createDb, closeDb, customerCredits, cutoffLocks, dailyMenus, outbox, payments, orders } from "@localmeals/db";
-import { addDaysISO, convenienceFeePaise, GATEWAY_FEE_BPS, lineGatewayPaise, lineTotalPaise, serviceDateISO } from "@localmeals/domain";
+import { convenienceFeePaise, GATEWAY_FEE_BPS, lineGatewayPaise, lineTotalPaise, serviceDateISO } from "@localmeals/domain";
 import { buildApp } from "./app.js";
-import { customerWithAddress, loginCook, testMobile, OPEN_LUNCH_MEAL_SETTINGS } from "./testHelpers.js";
+import { customerWithAddress, loginCook, testMobile, OPEN_LUNCH_MEAL_SETTINGS, openLunchMenu, openLunchMenuPair } from "./testHelpers.js";
 import { setFeatureFlag } from "./services/featureFlags.js";
 import { markOrderPaid } from "./services/orders.js";
 import { addCredit, creditBalancePaise, lockCustomerCredit } from "./services/credits.js";
@@ -29,11 +29,21 @@ describe("convenience fee + wallet credit + pickup QR", () => {
   let cook: typeof cookProfiles.$inferSelect;
 
   async function place(c: { headers: { authorization: string }; mobile: string; addressId: number }, extra: Record<string, unknown> = {}) {
+    const open = await openLunchMenu(app, SLUG);
     const res = await app.inject({
       method: "POST",
       url: "/orders",
       headers: c.headers,
-      payload: { customerMobile: c.mobile, cookSlug: SLUG, menuItemId, qty: 1, spice: "NORMAL", addressId: c.addressId, ...extra },
+      payload: {
+        customerMobile: c.mobile,
+        cookSlug: SLUG,
+        menuItemId: open.menuItemId,
+        serviceDate: open.serviceDate,
+        qty: 1,
+        spice: "NORMAL",
+        addressId: c.addressId,
+        ...extra,
+      },
     });
     assert.equal(res.statusCode, 200, res.body);
     return res.json() as typeof orders.$inferSelect & { paymentUrl?: string; qrImageUrl?: string | null };
@@ -55,8 +65,7 @@ describe("convenience fee + wallet credit + pickup QR", () => {
     // Paid orders must stay PAID (cancellable) — clear any cut-off lock other suites left for today.
     await db.delete(cutoffLocks).where(eq(cutoffLocks.serviceDate, serviceDateISO()));
     await db.update(cookProfiles).set({ maxDailyCapacity: 100_000 }).where(eq(cookProfiles.id, cook.id));
-    const menu = await app.inject({ method: "GET", url: `/kitchens/${SLUG}/menu` });
-    menuItemId = menu.json().menus[0].id;
+    menuItemId = (await openLunchMenu(app, SLUG)).menuItemId;
     await setFeatureFlag(db, { key: "wallet_credit_enabled", enabled: true, actor: "test" });
   });
 
@@ -167,7 +176,8 @@ describe("convenience fee + wallet credit + pickup QR", () => {
     for (const kind of ["single", "batch"] as const) {
       const c = await customerWithAddress(app, testMobile(kind === "single" ? "92" : "94"));
       await addCredit(db, { mobile: c.mobile, amountPaise: 550, reason: "TEST", key: `test_cap_${c.mobile}` });
-      const line = { menuItemId, serviceDate: serviceDateISO(), qty: 1, spice: "NORMAL" };
+      const open = await openLunchMenu(app, SLUG);
+      const line = { menuItemId: open.menuItemId, serviceDate: open.serviceDate, qty: 1, spice: "NORMAL" };
       const common = {
         customerMobile: c.mobile,
         cookSlug: SLUG,
@@ -198,7 +208,8 @@ describe("convenience fee + wallet credit + pickup QR", () => {
       useCredit: true,
       expectedCreditPaise: 250,
     };
-    const line = { menuItemId, serviceDate: serviceDateISO(), qty: 1, spice: "NORMAL" };
+    const open = await openLunchMenu(app, SLUG);
+    const line = { menuItemId: open.menuItemId, serviceDate: open.serviceDate, qty: 1, spice: "NORMAL" };
 
     for (const [url, payload] of [
       ["/orders", { ...common, ...line }],
@@ -217,7 +228,8 @@ describe("convenience fee + wallet credit + pickup QR", () => {
     for (const kind of ["single", "batch"] as const) {
       const c = await customerWithAddress(app, testMobile(kind === "single" ? "95" : "96"));
       await addCredit(db, { mobile: c.mobile, amountPaise: 550, reason: "TEST", key: `test_replay_${c.mobile}` });
-      const line = { menuItemId, serviceDate: serviceDateISO(), qty: 1, spice: "NORMAL" };
+      const open = await openLunchMenu(app, SLUG);
+      const line = { menuItemId: open.menuItemId, serviceDate: open.serviceDate, qty: 1, spice: "NORMAL" };
       const common = {
         customerMobile: c.mobile,
         cookSlug: SLUG,
@@ -253,11 +265,7 @@ describe("convenience fee + wallet credit + pickup QR", () => {
   });
 
   it("keeps abandoned batch lines intact if the confirmed credit cannot be applied", async () => {
-    const tomorrow = addDaysISO(serviceDateISO(), 1);
-    const nextMenu = await db.query.dailyMenus.findFirst({
-      where: and(eq(dailyMenus.cookId, cook.id), eq(dailyMenus.serviceDate, tomorrow), eq(dailyMenus.mealType, "LUNCH")),
-    });
-    assert.ok(nextMenu);
+    const { day0, day1 } = await openLunchMenuPair(app, SLUG);
     const c = await customerWithAddress(app, testMobile("97"));
     await addCredit(db, { mobile: c.mobile, amountPaise: 250, reason: "TEST", key: `test_rollback_${c.mobile}` });
     const headers = { ...c.headers, "idempotency-key": `credit-rollback-${c.mobile}` };
@@ -268,8 +276,8 @@ describe("convenience fee + wallet credit + pickup QR", () => {
       useCredit: true,
       expectedCreditPaise: 250,
       lines: [
-        { menuItemId, serviceDate: serviceDateISO(), qty: 1, spice: "NORMAL" },
-        { menuItemId: nextMenu.id, serviceDate: tomorrow, qty: 1, spice: "NORMAL" },
+        { menuItemId: day0.menuItemId, serviceDate: day0.serviceDate, qty: 1, spice: "NORMAL" },
+        { menuItemId: day1.menuItemId, serviceDate: day1.serviceDate, qty: 1, spice: "NORMAL" },
       ],
     };
     const first = await app.inject({ method: "POST", url: "/orders/batch", headers, payload });
@@ -300,20 +308,16 @@ describe("convenience fee + wallet credit + pickup QR", () => {
   it("quotes exactly what single and batch checkout charge, without creating anything", async () => {
     await setFeatureFlag(db, { key: "convenience_fee_enabled", enabled: true, actor: "test" });
     try {
-      const tomorrow = addDaysISO(serviceDateISO(), 1);
-      const nextMenu = await db.query.dailyMenus.findFirst({
-        where: and(eq(dailyMenus.cookId, cook.id), eq(dailyMenus.serviceDate, tomorrow), eq(dailyMenus.mealType, "LUNCH")),
-      });
-      assert.ok(nextMenu);
+      const { day0, day1 } = await openLunchMenuPair(app, SLUG);
       for (const kind of ["single", "batch"] as const) {
         const c = await customerWithAddress(app, testMobile(kind === "single" ? "98" : "99"));
         await addCredit(db, { mobile: c.mobile, amountPaise: 250, reason: "TEST", key: `test_quote_${c.mobile}` });
         const common = { customerMobile: c.mobile, cookSlug: SLUG, addressId: c.addressId, useCredit: true };
-        const today = { menuItemId, serviceDate: serviceDateISO(), qty: 1, spice: "NORMAL" };
+        const firstDay = { menuItemId: day0.menuItemId, serviceDate: day0.serviceDate, qty: 1, spice: "NORMAL" };
         const payload =
           kind === "single"
-            ? { ...common, ...today }
-            : { ...common, lines: [today, { menuItemId: nextMenu.id, serviceDate: tomorrow, qty: 2, spice: "NORMAL" }] };
+            ? { ...common, ...firstDay }
+            : { ...common, lines: [firstDay, { menuItemId: day1.menuItemId, serviceDate: day1.serviceDate, qty: 2, spice: "NORMAL" }] };
         const url = kind === "single" ? "/orders" : "/orders/batch";
 
         const quoteRes = await app.inject({ method: "POST", url: `${url}/quote`, headers: c.headers, payload });
@@ -350,7 +354,16 @@ describe("convenience fee + wallet credit + pickup QR", () => {
 
   it("rejects checkout when the amount to pay changed after the quote", async () => {
     const c = await customerWithAddress(app, testMobile("81"));
-    const payload = { customerMobile: c.mobile, cookSlug: SLUG, menuItemId, qty: 1, spice: "NORMAL", addressId: c.addressId };
+    const open = await openLunchMenu(app, SLUG);
+    const payload = {
+      customerMobile: c.mobile,
+      cookSlug: SLUG,
+      menuItemId: open.menuItemId,
+      serviceDate: open.serviceDate,
+      qty: 1,
+      spice: "NORMAL",
+      addressId: c.addressId,
+    };
     const quote = (await app.inject({ method: "POST", url: "/orders/quote", headers: c.headers, payload })).json();
     await setFeatureFlag(db, { key: "convenience_fee_enabled", enabled: true, actor: "test" });
     try {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { FastifyInstance } from "fastify";
 import { sql } from "drizzle-orm";
+import { addDaysISO, isBeforeCutoff, serviceDateISO } from "@localmeals/domain";
 import { createDb } from "@localmeals/db";
 
 /** Clear Postgres rate-limit buckets so OTP login tests are not flaky across suites. */
@@ -36,19 +37,83 @@ export function testMobile(prefix = "99") {
 }
 
 /**
- * Keep LUNCH orderable in afternoon tests. Cut-off must be before delivery start on
- * the same day (23:59 + noon window = previous-night cut-off).
+ * Keep LUNCH orderable under MEAL_DELIVERY_BANDS (11:00–15:30).
+ *
+ * A late wall-clock cut-off (23:50) with a noon delivery window means the cut-off
+ * falls on the **previous calendar night** — so *today* closes after that, while
+ * *tomorrow* stays open until tonight 23:50. Prefer {@link nextOpenLunchServiceDate}
+ * (or omit serviceDate so createOrder picks the next open slot).
  */
 export const OPEN_LUNCH_MEAL_SETTINGS = {
   cutoffHour: 23,
   cutoffMinute: 50,
   deliveryWindow: {
-    startHour: 23,
-    startMinute: 55,
-    endHour: 23,
-    endMinute: 59,
+    startHour: 12,
+    startMinute: 0,
+    endHour: 13,
+    endMinute: 0,
   },
 } as const;
+
+/** Next LUNCH service date still open under {@link OPEN_LUNCH_MEAL_SETTINGS}. */
+export function nextOpenLunchServiceDate(now = new Date()): string {
+  const today = serviceDateISO(now);
+  const cutoff = {
+    hour: OPEN_LUNCH_MEAL_SETTINGS.cutoffHour,
+    minute: OPEN_LUNCH_MEAL_SETTINGS.cutoffMinute,
+  };
+  const window = OPEN_LUNCH_MEAL_SETTINGS.deliveryWindow;
+  for (let i = 0; i <= 7; i++) {
+    const d = addDaysISO(today, i);
+    if (isBeforeCutoff("LUNCH", now, d, cutoff, window)) return d;
+  }
+  throw new Error("No open lunch service date in the next week under OPEN_LUNCH_MEAL_SETTINGS");
+}
+
+/**
+ * Menu + service date for an orderable lunch day.
+ * Uses the kitchen menu default (next open day with plates) so tests do not
+ * depend on a specific calendar date being seeded.
+ */
+export async function openLunchMenu(
+  app: FastifyInstance,
+  slug: string,
+): Promise<{ serviceDate: string; menuItemId: number }> {
+  const res = await app.inject({
+    method: "GET",
+    url: `/kitchens/${slug}/menu`,
+  });
+  assert.equal(res.statusCode, 200, res.body);
+  const body = res.json() as { serviceDate?: string; menus?: Array<{ id: number }>; orderingOpen?: boolean };
+  assert.ok(body.orderingOpen !== false, `Lunch ordering closed for ${slug} (${body.serviceDate})`);
+  const menuItemId = body.menus?.[0]?.id;
+  assert.ok(menuItemId && body.serviceDate, `No open lunch menu for ${slug}`);
+  return { serviceDate: body.serviceDate, menuItemId };
+}
+
+/** Two distinct open lunch days with plates (for batch / week-cart tests). */
+export async function openLunchMenuPair(
+  app: FastifyInstance,
+  slug: string,
+): Promise<{
+  day0: { serviceDate: string; menuItemId: number };
+  day1: { serviceDate: string; menuItemId: number };
+}> {
+  const day0 = await openLunchMenu(app, slug);
+  for (let i = 1; i <= 7; i++) {
+    const serviceDate = addDaysISO(day0.serviceDate, i);
+    const res = await app.inject({
+      method: "GET",
+      url: `/kitchens/${slug}/menu?date=${serviceDate}`,
+    });
+    assert.equal(res.statusCode, 200, res.body);
+    const menuItemId = res.json().menus?.[0]?.id as number | undefined;
+    if (menuItemId) {
+      return { day0, day1: { serviceDate, menuItemId } };
+    }
+  }
+  throw new Error(`No second lunch menu day for ${slug} after ${day0.serviceDate}`);
+}
 
 /** Mock OTP login as CUSTOMER; returns bearer headers + mobile. */
 export async function loginCustomer(

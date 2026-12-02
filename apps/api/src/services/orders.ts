@@ -712,7 +712,7 @@ function menusForServiceDate<
 export async function getKitchenMenu(
   db: Db,
   slug: string,
-  serviceDate = serviceDateISO(),
+  serviceDate?: string,
   mealType: MealPeriod = "LUNCH",
 ) {
   const cook = await db.query.cookProfiles.findFirst({
@@ -720,15 +720,34 @@ export async function getKitchenMenu(
   });
   if (!cook) return null;
   const schedule = await scheduleForCook(db, cook, mealType);
+  const rows = await db.query.dailyMenus.findMany({
+    where: (t, { eq: e }) => e(t.cookId, cook.id),
+  });
+  // When the caller omits a date, show the next still-open day that has plates
+  // (today if before cut-off). Afternoon/CI clients otherwise land on a closed
+  // "today" plate or an empty next calendar day.
+  let date = serviceDate ?? serviceDateISO();
+  if (!serviceDate && schedule.enabled) {
+    for (let i = 0; i <= 7; i++) {
+      const d = addDaysISO(serviceDateISO(), i);
+      if (!isBeforeCutoff(mealType, new Date(), d, schedule.cutoff, schedule.deliveryWindow)) {
+        continue;
+      }
+      if (menusForServiceDate(rows, d, mealType).length > 0) {
+        date = d;
+        break;
+      }
+    }
+  }
   if (!schedule.enabled) {
     return {
       cook: publicCookDto(cook),
       menus: [],
-      serviceDate,
+      serviceDate: date,
       mealType,
       mealLabel: mealLabel(mealType),
-      dayOfWeek: dayOfWeekForServiceDate(serviceDate),
-      dayLabel: WEEKDAY_SHORT[dayOfWeekForServiceDate(serviceDate)],
+      dayOfWeek: dayOfWeekForServiceDate(date),
+      dayLabel: WEEKDAY_SHORT[dayOfWeekForServiceDate(date)],
       lunchCutoff: formatCutoffLabel(schedule.cutoff),
       cutoff: formatCutoffLabel(schedule.cutoff),
       deliveryWindow: formatDeliveryWindowLabel(schedule.deliveryWindow),
@@ -736,15 +755,12 @@ export async function getKitchenMenu(
       mealEnabled: false,
     };
   }
-  const dayOfWeek = dayOfWeekForServiceDate(serviceDate);
-  const rows = await db.query.dailyMenus.findMany({
-    where: (t, { eq: e }) => e(t.cookId, cook.id),
-  });
-  const menus = menusForServiceDate(rows, serviceDate, mealType);
+  const dayOfWeek = dayOfWeekForServiceDate(date);
+  const menus = menusForServiceDate(rows, date, mealType);
   return {
     cook: publicCookDto(cook),
     menus,
-    serviceDate,
+    serviceDate: date,
     mealType,
     mealLabel: mealLabel(mealType),
     dayOfWeek,
@@ -755,7 +771,7 @@ export async function getKitchenMenu(
     orderingOpen: isBeforeCutoff(
       mealType,
       new Date(),
-      serviceDate,
+      date,
       schedule.cutoff,
       schedule.deliveryWindow,
     ),
@@ -1460,7 +1476,20 @@ export async function createOrder(
   if (!menu || menu.cookId !== cook.id) throw new Error("Menu item not found");
   if (!menu.isAvailable) throw new Error("That plate is not available");
 
-  const serviceDate = input.serviceDate ?? menu.serviceDate ?? serviceDateISO();
+  const mealType = (menu.mealType ?? "LUNCH") as MealPeriod;
+  const schedule = await scheduleForCook(db, cook, mealType);
+  if (!schedule.enabled) {
+    throw new Error(`${mealLabel(mealType)} is not offered by this kitchen`);
+  }
+
+  // Prefer explicit date, then the plate’s dated day, else next still-open slot.
+  // getKitchenMenu (no date) already advances browse to that open day after cut-off.
+  let serviceDate = input.serviceDate ?? menu.serviceDate ?? null;
+  if (!serviceDate) {
+    const slot = await nextOpenSlotForCook(db, cook, mealType);
+    serviceDate = slot.nextServiceDate ?? serviceDateISO();
+  }
+
   assertIntakeOpen(cook.intakePausedDate, serviceDate);
   assertAdvanceServiceDate(serviceDate);
   assertMenuAppliesToDate(menu, serviceDate);
@@ -1468,11 +1497,6 @@ export async function createOrder(
   const { fulfillmentMode, pickupLandmark, deliveryPaise: fulfillDeliveryPaise } =
     await resolveCheckoutFulfillment(db, cook, input.fulfillmentMode);
 
-  const mealType = (menu.mealType ?? "LUNCH") as MealPeriod;
-  const schedule = await scheduleForCook(db, cook, mealType);
-  if (!schedule.enabled) {
-    throw new Error(`${mealLabel(mealType)} is not offered by this kitchen`);
-  }
   if (
     !input.allowAfterCutoff &&
     !isBeforeCutoff(mealType, new Date(), serviceDate, schedule.cutoff, schedule.deliveryWindow)

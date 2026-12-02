@@ -9,7 +9,7 @@ import { eq } from "drizzle-orm";
 import { cookProfiles, createDb, closeDb, cutoffLocks, orders, settlements } from "@localmeals/db";
 import { commissionPaise, lineFoodNetPaise, serviceDateISO } from "@localmeals/domain";
 import { buildApp } from "./app.js";
-import { customerWithAddress, loginAdmin, loginCook, testMobile, OPEN_LUNCH_MEAL_SETTINGS } from "./testHelpers.js";
+import { customerWithAddress, loginAdmin, loginCook, testMobile, OPEN_LUNCH_MEAL_SETTINGS, openLunchMenu } from "./testHelpers.js";
 import { setFeatureFlag } from "./services/featureFlags.js";
 import { getPlatformPricing, setPlatformPricing } from "./services/platformSettings.js";
 import { markOrderPaid } from "./services/orders.js";
@@ -33,11 +33,20 @@ describe("admin pricing: platform fee + cook commission", () => {
 
   async function place() {
     const c = await customerWithAddress(app, testMobile("83"));
+    const open = await openLunchMenu(app, SLUG);
     const res = await app.inject({
       method: "POST",
       url: "/orders",
       headers: c.headers,
-      payload: { customerMobile: c.mobile, cookSlug: SLUG, menuItemId, qty: 2, spice: "NORMAL", addressId: c.addressId },
+      payload: {
+        customerMobile: c.mobile,
+        cookSlug: SLUG,
+        menuItemId: open.menuItemId,
+        serviceDate: open.serviceDate,
+        qty: 2,
+        spice: "NORMAL",
+        addressId: c.addressId,
+      },
     });
     assert.equal(res.statusCode, 200, res.body);
     return res.json() as typeof orders.$inferSelect;
@@ -48,16 +57,17 @@ describe("admin pricing: platform fee + cook commission", () => {
     original = await getPlatformPricing(db);
     admin = await loginAdmin(app);
     const cookHeaders = (await loginCook(app, SLUG)).headers;
-    await app.inject({
+    const cut = await app.inject({
       method: "PATCH",
       url: `/cooks/${SLUG}/meal-settings/LUNCH`,
       headers: cookHeaders,
       payload: OPEN_LUNCH_MEAL_SETTINGS,
     });
+    assert.equal(cut.statusCode, 200, cut.body);
     cook = (await db.query.cookProfiles.findFirst({ where: eq(cookProfiles.slugHandle, SLUG) }))!;
     await db.delete(cutoffLocks).where(eq(cutoffLocks.serviceDate, serviceDateISO()));
     await db.update(cookProfiles).set({ maxDailyCapacity: 100_000 }).where(eq(cookProfiles.id, cook.id));
-    menuItemId = (await app.inject({ method: "GET", url: `/kitchens/${SLUG}/menu` })).json().menus[0].id;
+    menuItemId = (await openLunchMenu(app, SLUG)).menuItemId;
     await setFeatureFlag(db, { key: "eod_settlement_enabled", enabled: true, actor: "test" });
   });
 
@@ -129,7 +139,7 @@ describe("admin pricing: platform fee + cook commission", () => {
     // Rate changes after the order must not touch it.
     await setPlatformPricing(db, { cookCommissionBps: 200, actor: "test" });
 
-    const date = serviceDateISO();
+    const date = o.serviceDate;
     await runEodSettlement(db, date); // flush other delivered lines for this cook/day
     const before = await db.query.settlements.findFirst({
       where: (t, { and: a, eq: e }) => a(e(t.cookId, cook.id), e(t.businessDate, date)),

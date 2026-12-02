@@ -46,7 +46,7 @@ import {
   customerWithAddress,
   loginAdmin,
   loginCook,
-  testMobile, OPEN_LUNCH_MEAL_SETTINGS } from "./testHelpers.js";
+  testMobile, OPEN_LUNCH_MEAL_SETTINGS, openLunchMenu } from "./testHelpers.js";
 
 process.env.LUNCH_CUTOFF_HOUR = "23";
 process.env.LUNCH_CUTOFF_MINUTE = "59";
@@ -731,7 +731,7 @@ describe("money lifecycle + concurrency regressions", () => {
       customerMobile: c.mobile,
       cookSlug: SLUG,
       addressId: c.addressId,
-      lines: [{ menuItemId, serviceDate: serviceDateISO(), qty: 1, spice: "NORMAL" }],
+      lines: [await openLunchMenu(app, SLUG).then((o) => ({ menuItemId: o.menuItemId, serviceDate: o.serviceDate, qty: 1, spice: "NORMAL" as const }))],
     };
 
     for (const [url, payload, cancel] of [
