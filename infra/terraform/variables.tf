@@ -51,8 +51,8 @@ variable "db_pitr_enabled" {
 
 variable "db_log_retention_days" {
   type        = number
-  description = "Days of transaction logs kept for PITR (1-7 on ENTERPRISE)"
-  default     = 7
+  description = "Days of transaction logs kept for PITR (1-7 on ENTERPRISE). Solo default 3."
+  default     = 3
   validation {
     condition     = var.db_log_retention_days >= 1 && var.db_log_retention_days <= 7
     error_message = "db_log_retention_days must be 1-7 on ENTERPRISE edition."
@@ -61,8 +61,14 @@ variable "db_log_retention_days" {
 
 variable "db_backup_retained_count" {
   type        = number
-  description = "Number of automated daily backups to keep"
-  default     = 14
+  description = "Number of automated daily backups to keep (solo lean: 7)"
+  default     = 7
+}
+
+variable "db_query_insights_enabled" {
+  type        = bool
+  description = "Cloud SQL Query Insights (tiny storage/overhead). Off for solo."
+  default     = false
 }
 
 variable "db_disk_size_gb" {
@@ -218,8 +224,8 @@ variable "web_origin" {
 
 variable "worker_min_instances" {
   type        = number
-  description = "Prod solo: 1 (outbox). Staging sleep: 0. API/web stay at 0."
-  default     = 1
+  description = "Poll mode only. Push mode forces min 0. Staging sleep: 0."
+  default     = 0
 }
 
 variable "api_min_instances" {
@@ -282,7 +288,23 @@ variable "uploads_delete_days" {
 variable "artifact_keep_versions" {
   type        = number
   description = "Artifact Registry: keep this many recent image versions per package"
-  default     = 5
+  default     = 3
+}
+
+variable "artifact_delete_older_than_days" {
+  type        = number
+  description = "Artifact Registry: delete images older than N days"
+  default     = 14
+}
+
+variable "run_cpu" {
+  type        = string
+  description = "Cloud Run vCPU for api/web/worker (0.5 is enough for solo lunch pin)"
+  default     = "0.5"
+  validation {
+    condition     = contains(["0.08", "0.16", "0.25", "0.5", "1", "2", "4", "6", "8"], var.run_cpu)
+    error_message = "run_cpu must be a Cloud Run-supported value (e.g. 0.5 or 1)."
+  }
 }
 
 variable "db_pool_max_api" {
@@ -301,6 +323,18 @@ variable "outbox_poll_ms" {
   type        = number
   description = "Worker outbox poll interval (higher = less CPU on always-on worker)"
   default     = 5000
+}
+
+variable "scheduler_oidc_enabled" {
+  type        = bool
+  description = "Attach Google OIDC (run SA) to Scheduler → API jobs. API verifies when INTERNAL_OIDC_AUDIENCE is set."
+  default     = true
+}
+
+variable "scheduler_send_internal_token" {
+  type        = bool
+  description = "Also send X-Internal-Token on Scheduler jobs (migration dual-auth). Set false after OIDC-only cut-over."
+  default     = true
 }
 
 variable "create_scheduler" {
@@ -339,6 +373,12 @@ variable "web_url" {
   default     = ""
 }
 
+variable "worker_url" {
+  type        = string
+  description = "Worker base URL (https://…) for push subscription + drain Scheduler when Cloud Run is not TF-managed"
+  default     = ""
+}
+
 variable "alert_channels_extra" {
   type        = list(string)
   description = "Extra Monitoring notification channel IDs (SMS / PagerDuty / Slack) appended to every alert policy"
@@ -347,8 +387,42 @@ variable "alert_channels_extra" {
 
 variable "lunch_cutoff_schedule" {
   type        = string
-  description = "Cron for meal cut-off ticks — breakfast/lunch/dinner jobs share this (Asia/Kolkata)"
+  description = "Cron for LUNCH cut-off ticks (Asia/Kolkata)"
   default     = "*/15 * * * *"
+}
+
+variable "scheduler_extra_meals_enabled" {
+  type        = bool
+  description = "Also schedule BREAKFAST + DINNER cutoffs. Off for lunch-only MVP (saves API wakes)."
+  default     = false
+}
+
+variable "expire_unpaid_schedule" {
+  type        = string
+  description = "Cron for expire-unpaid (Asia/Kolkata). Solo lean: every 15m."
+  default     = "*/15 * * * *"
+}
+
+variable "worker_drain_schedule" {
+  type        = string
+  description = "Cron for push-mode /drain fallback (Asia/Kolkata). Solo lean: every 5m."
+  default     = "*/5 * * * *"
+}
+
+variable "uptime_period" {
+  type        = string
+  description = "Uptime check period: 60s, 300s, or 600s. Longer = friendlier to scale-to-zero."
+  default     = "300s"
+  validation {
+    condition     = contains(["60s", "300s", "600s"], var.uptime_period)
+    error_message = "uptime_period must be 60s, 300s, or 600s."
+  }
+}
+
+variable "uptime_regions" {
+  type        = list(string)
+  description = "Uptime check regions. GCP requires ≥3; keep period long (uptime_period) to limit scale-to-zero wakes."
+  default     = ["ASIA_PACIFIC", "EUROPE", "USA"]
 }
 
 variable "eod_schedule" {

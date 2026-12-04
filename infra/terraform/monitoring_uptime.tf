@@ -22,7 +22,8 @@ locals {
   )
   uptime_targets = merge(
     local.api_uptime_host != "" ? {
-      api = { host = local.api_uptime_host, path = "/ready" }
+      # /health is on all live revisions; switch to /ready after that revision is deployed.
+      api = { host = local.api_uptime_host, path = "/health" }
     } : {},
     local.web_uptime_host != "" ? {
       web = { host = local.web_uptime_host, path = "/" }
@@ -35,9 +36,9 @@ resource "google_monitoring_uptime_check_config" "service" {
 
   display_name = "${var.name_prefix}-${each.key} uptime"
   timeout      = "10s"
-  period       = "60s"
-  # Probe from 3 continents so one regional blip does not page.
-  selected_regions = ["ASIA_PACIFIC", "EUROPE", "USA_VIRGINIA"]
+  # Solo lean: longer period + Asia only — multi-region 60s probes keep Cloud Run warm.
+  period           = var.uptime_period
+  selected_regions = var.uptime_regions
 
   http_check {
     path           = each.value.path
@@ -62,7 +63,9 @@ resource "google_monitoring_uptime_check_config" "service" {
 }
 
 resource "google_monitoring_alert_policy" "uptime" {
-  for_each = google_monitoring_uptime_check_config.service
+  # Static keys from local.uptime_targets — not the check resource map (unknown until apply
+  # when hosts come from Cloud Run URIs).
+  for_each = local.has_alerts ? local.uptime_targets : {}
 
   display_name = "LocalMeals ${each.key} DOWN"
   combiner     = "OR"
@@ -70,7 +73,7 @@ resource "google_monitoring_alert_policy" "uptime" {
   conditions {
     display_name = "${each.key} uptime check failing"
     condition_threshold {
-      filter          = "metric.type = \"monitoring.googleapis.com/uptime_check/check_passed\" AND resource.type = \"uptime_url\" AND metric.labels.check_id = \"${each.value.uptime_check_id}\""
+      filter          = "metric.type = \"monitoring.googleapis.com/uptime_check/check_passed\" AND resource.type = \"uptime_url\" AND metric.labels.check_id = \"${google_monitoring_uptime_check_config.service[each.key].uptime_check_id}\""
       duration        = "120s"
       comparison      = "COMPARISON_GT"
       threshold_value = 1

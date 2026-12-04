@@ -154,7 +154,6 @@ resource "google_logging_metric" "cutoff_reached" {
 }
 
 # P2-13: worker emits retention.completed after daily purge.
-# TODO alert: absence of this metric for > 26h (once alert_email policies are live).
 resource "google_logging_metric" "retention_completed" {
   count = local.has_alerts ? 1 : 0
 
@@ -169,6 +168,38 @@ resource "google_logging_metric" "retention_completed" {
     value_type  = "INT64"
     unit        = "1"
   }
+}
+
+resource "google_monitoring_alert_policy" "retention_absent" {
+  count = local.has_alerts ? 1 : 0
+
+  display_name = "LocalMeals retention job missing"
+  combiner     = "OR"
+
+  conditions {
+    display_name = "No retention.completed for > 26h"
+    condition_absent {
+      filter   = "resource.type = \"cloud_run_revision\" AND metric.type = \"logging.googleapis.com/user/${local.log_metric_prefix}-retention-completed\""
+      duration = "84600s" # Monitoring API max ≈ 23h30m (covers missed daily retention)
+      aggregations {
+        alignment_period     = "3600s"
+        per_series_aligner   = "ALIGN_DELTA"
+        cross_series_reducer = "REDUCE_SUM"
+      }
+      trigger {
+        count = 1
+      }
+    }
+  }
+
+  documentation {
+    content   = "Daily PII retention did not log `retention.completed` within 26h. Check worker / `/internal/ops/retention`. See [DATA_RETENTION.md](https://github.com/cmadhava85/homefoods/blob/main/docs/DATA_RETENTION.md)."
+    mime_type = "text/markdown"
+  }
+
+  notification_channels = local.alert_channels
+  enabled               = true
+  depends_on            = [google_logging_metric.retention_completed, google_project_service.apis]
 }
 
 # Stub until worker emits outbox.backlog with oldestPendingAgeSec (OPS_READINESS P1-7).
@@ -268,6 +299,25 @@ resource "google_monitoring_alert_policy" "api_latency_p95" {
   depends_on = [google_project_service.apis]
 }
 
+# cloudscheduler.googleapis.com/job/attempt_count status label is only registered after
+# jobs have produced points; until then create-policy returns 404. Prefer log-based failures.
+resource "google_logging_metric" "scheduler_job_failed" {
+  count = local.has_alerts && local.create_scheduler ? 1 : 0
+
+  name        = "${local.log_metric_prefix}-scheduler-failed"
+  description = "Cloud Scheduler job execution errors"
+  filter      = <<-EOT
+    resource.type="cloud_scheduler_job"
+    resource.labels.job_id=~"${var.name_prefix}-"
+    severity>=ERROR
+  EOT
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "INT64"
+    unit        = "1"
+  }
+}
+
 resource "google_monitoring_alert_policy" "scheduler_failures" {
   count = local.has_alerts && local.create_scheduler ? 1 : 0
 
@@ -275,9 +325,9 @@ resource "google_monitoring_alert_policy" "scheduler_failures" {
   combiner     = "OR"
 
   conditions {
-    display_name = "Scheduler attempt not OK"
+    display_name = "Scheduler ERROR logs"
     condition_threshold {
-      filter          = "resource.type = \"cloud_scheduler_job\" AND metric.type = \"cloudscheduler.googleapis.com/job/attempt_count\" AND metric.labels.status != \"OK\" AND resource.labels.job_id = monitoring.regex.full_match(\"${var.name_prefix}-(lunch-cutoff|eod)\")"
+      filter          = "resource.type = \"cloud_scheduler_job\" AND metric.type = \"logging.googleapis.com/user/${local.log_metric_prefix}-scheduler-failed\""
       duration        = "0s"
       comparison      = "COMPARISON_GT"
       threshold_value = 0
@@ -285,7 +335,6 @@ resource "google_monitoring_alert_policy" "scheduler_failures" {
         alignment_period     = "300s"
         per_series_aligner   = "ALIGN_SUM"
         cross_series_reducer = "REDUCE_SUM"
-        group_by_fields      = ["resource.label.job_id"]
       }
       trigger {
         count = 1
@@ -301,7 +350,7 @@ resource "google_monitoring_alert_policy" "scheduler_failures" {
   notification_channels = local.alert_channels
   enabled               = true
 
-  depends_on = [google_project_service.apis]
+  depends_on = [google_logging_metric.scheduler_job_failed, google_project_service.apis]
 }
 
 resource "google_monitoring_alert_policy" "webhook_signature_failed" {
@@ -587,7 +636,7 @@ resource "google_monitoring_alert_policy" "settlement_batch_completed_absent" {
     display_name = "No settlement.batch_completed within ~25h (expect within 1h of EOD)"
     condition_absent {
       filter   = "resource.type = \"cloud_run_revision\" AND metric.type = \"logging.googleapis.com/user/${local.log_metric_prefix}-settlement-batch-completed\""
-      duration = "90000s"
+      duration = "84600s" # Monitoring API max ≈ 23h30m
       aggregations {
         alignment_period     = "3600s"
         per_series_aligner   = "ALIGN_DELTA"

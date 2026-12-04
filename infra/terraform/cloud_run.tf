@@ -35,6 +35,8 @@ locals {
   create_api    = var.create_cloud_run && var.api_image != ""
   create_worker = var.create_cloud_run && var.worker_image != ""
   create_web    = var.create_cloud_run && var.web_image != ""
+  # Cloud Run requires concurrency=1 when cpu < 1.
+  run_concurrency = tonumber(var.run_cpu) < 1 ? 1 : 80
 }
 
 resource "google_cloud_run_v2_service" "api" {
@@ -45,7 +47,8 @@ resource "google_cloud_run_v2_service" "api" {
   ingress  = "INGRESS_TRAFFIC_ALL"
 
   template {
-    service_account = google_service_account.run.email
+    service_account                  = google_service_account.run.email
+    max_instance_request_concurrency = local.run_concurrency
 
     scaling {
       min_instance_count = var.api_min_instances
@@ -197,7 +200,7 @@ resource "google_cloud_run_v2_service" "api" {
         # Bill CPU only while serving requests (solo cost).
         cpu_idle = true
         limits = {
-          cpu    = "1"
+          cpu    = var.run_cpu
           memory = "512Mi"
         }
       }
@@ -243,11 +246,12 @@ resource "google_cloud_run_v2_service" "worker" {
   ingress = "INGRESS_TRAFFIC_INTERNAL_ONLY"
 
   template {
-    service_account = google_service_account.run.email
+    service_account                  = google_service_account.run.email
+    max_instance_request_concurrency = local.run_concurrency
 
     scaling {
       # Push mode is request-driven, so it can scale to zero.
-      min_instance_count = local.worker_push ? 0 : var.worker_min_instances
+      min_instance_count = var.worker_push_mode ? 0 : var.worker_min_instances
       max_instance_count = var.worker_max_instances
     }
 
@@ -355,14 +359,14 @@ resource "google_cloud_run_v2_service" "worker" {
 
       env {
         name  = "WORKER_MODE"
-        value = local.worker_push ? "push" : "poll"
+        value = var.worker_push_mode ? "push" : "poll"
       }
 
       resources {
         # Poller needs CPU between requests; push mode only works inside /drain requests.
-        cpu_idle = local.worker_push
+        cpu_idle = var.worker_push_mode
         limits = {
-          cpu    = "1"
+          cpu    = var.run_cpu
           memory = "512Mi"
         }
       }
@@ -395,6 +399,8 @@ resource "google_cloud_run_v2_service" "web" {
   ingress  = "INGRESS_TRAFFIC_ALL"
 
   template {
+    max_instance_request_concurrency = local.run_concurrency
+
     scaling {
       min_instance_count = var.web_min_instances
       max_instance_count = var.web_max_instances
@@ -438,7 +444,7 @@ resource "google_cloud_run_v2_service" "web" {
       resources {
         cpu_idle = true
         limits = {
-          cpu    = "1"
+          cpu    = var.run_cpu
           memory = "512Mi"
         }
       }
