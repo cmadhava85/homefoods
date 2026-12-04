@@ -49,12 +49,17 @@ Higher-margin small functions (≈20–100 plates). See [MVP3.md](./MVP3.md). **
 
 ## Ads & kitchen boosts (scaffolded, OFF)
 
+Feature proposal and pilot requirements: [COOK_ADVERTISING.md](./COOK_ADVERTISING.md).
+
 | Item | Notes | Status |
 |------|--------|--------|
 | `ads_enabled` flag | Kill switch — default **OFF** (Admin → Features) | **Done** |
 | `ad_campaigns` | KITCHEN_BOOST + EXTERNAL per pin; Discover sponsored badge + external strip | **Done** (gated) |
 | Cook boost request | Desk creates DRAFT; admin activates | **Done** (gated) |
 | Monetization | Flat / package pricing later — **not** a % of food | Later when pin volume is healthy |
+| Correct serving | One sponsored kitchen per PIN + meal + day; never closed/sold-out; meal targeting | **Next** — Phase 1 |
+| Platform-funded pilot | Admin-booked sponsored days, served-day tracking, views/clicks/linked orders | Phase 2 |
+| Paid self-service | Cook calendar booking, generated card, approval → Razorpay link, refunds/make-goods | Phase 3 (`ads_paid_enabled`) |
 
 Turn on only after the lunch pin has steady supply. Until then leave `ads_enabled` off.
 

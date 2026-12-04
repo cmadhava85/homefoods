@@ -10,6 +10,7 @@ Start here.
 | **[RUNBOOK.md](./RUNBOOK.md)** | Day-2 ops, Scheduler, deploy/rollback, **incident playbooks** |
 | **[INCIDENTS.md](./INCIDENTS.md)** | Severities, on-call, vendor escalation, WA templates, postmortems |
 | [PRODUCT_DECISIONS.md](./PRODUCT_DECISIONS.md) | Locked monetization / reviews / discount rules |
+| [COOK_ADVERTISING.md](./COOK_ADVERTISING.md) | Promote my kitchen: sponsored days, pilot pricing, current gaps, and implementation plan |
 | **[PAYOUTS.md](./PAYOUTS.md)** | Cook payouts: Mark paid today, Route (RBI-blocked), planned RazorpayX → UPI |
 | **[ROADMAP.md](./ROADMAP.md)** | Pilot + MVP-2 polish + MVP-3 party/catering roadmap |
 | [TECHNICAL_DESIGN.md](./TECHNICAL_DESIGN.md) | Full technical design (goals, C4, data flows) |
@@ -27,6 +28,8 @@ Start here.
 | [MVP1_LAUNCH.md](./MVP1_LAUNCH.md) | Staging URLs, webhook flip, live channel checklist |
 | [PENDING.md](./PENDING.md) | Open launch / vendor items |
 | [SECURITY.md](./SECURITY.md) | Auth, PCI scope (Payment Links) |
+| [OPS_TESTING.md](./OPS_TESTING.md) | Money / WA / cut-off / load / restore drills |
+| [OPS_TESTING.md](./OPS_TESTING.md) | Money / WA / cut-off / load / restore drills |
 | [DATA_RETENTION.md](./DATA_RETENTION.md) | Per-table retention, DPDP / dispute windows, log archive |
 | [DAST.md](./DAST.md) | OWASP ZAP notes |
 | [MUTATION_TESTING.md](./MUTATION_TESTING.md) | Stryker mutation testing |

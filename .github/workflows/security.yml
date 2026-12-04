@@ -66,10 +66,12 @@ jobs:
         with:
           name: sbom-cyclonedx
           path: sbom.cdx.json
-          retention-days: 90
+          retention-days: 14
 
   images:
     name: Image scan (${{ matrix.app }})
+    # Full image builds are expensive — main + weekly cron only (PRs still get gitleaks + npm audit in CI).
+    if: ${{ github.event_name == 'schedule' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/staging' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

@@ -25,6 +25,10 @@ describe("feature flags", () => {
     assert.equal(d.reviews_enabled, false);
     assert.equal(d.week_discount_enabled, false);
     assert.equal(d.partner_delivery_enabled, false);
+    assert.equal(d.favorites_enabled, true);
+    assert.equal(d.customer_arrange_enabled, false);
+    assert.equal(d.week_cart_enabled, true);
+    assert.equal(d.cook_apply_enabled, true);
   });
 
   it("ads_enabled stays off unless explicitly enabled", () => {
@@ -56,7 +60,7 @@ describe("feature flags", () => {
     );
     assert.equal(
       isFeatureEnabled({}, "not_a_real_flag" as typeof FEATURE_FLAG_DEFS[number]["key"]),
-      true,
+      false,
     );
   });
 });

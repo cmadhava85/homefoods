@@ -41,6 +41,12 @@ export async function updateCookIdentity(
   slug: string,
   body: { bio?: string | null; cuisineTags?: string[]; photoUrl?: string | null },
 ) {
+  const { assertFeatureEnabled } = await import("./featureFlags.js");
+  await assertFeatureEnabled(
+    db,
+    "cook_identity_enabled",
+    "Kitchen identity edits are temporarily paused",
+  );
   const cook = await db.query.cookProfiles.findFirst({
     where: (t, { eq: e }) => e(t.slugHandle, slug),
   });

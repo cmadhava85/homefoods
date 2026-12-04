@@ -9,6 +9,8 @@ Per-table schedule for LocalMeals (DPDP purpose limitation, tax/bookkeeping, Raz
 | `admin_action_log` | Payloads scrubbed after **180 d**; rows kept | Audit trail | Redact mobile-like JSON keys; do not delete rows by default |
 | `support_tickets` | Customer mobile redacted **180 d after resolve/close** | Support + DPDP minimisation | Null `customer_mobile`; keep summary / order FK |
 | `outbox` (processed) | **180 d** | Ephemeral delivery | Hard delete processed rows |
+| `webhook_inbox` (processed) | **180 d after processing** | Verified provider payload and recovery evidence (contains customer data) | Hard delete completed receipts; unresolved/dead-letter receipts are retained for operator recovery |
+| `whatsapp_delivery_events` | **180 d** | Send/delivery reconciliation and failure investigation | Hard delete |
 | `auth_otps` | At `expires_at` | Auth hygiene | Hard delete |
 | `auth_revocations` | **8 d** | Session revoke window | Hard delete |
 | `wa_checkout_sessions` | At `expires_at` | Checkout hygiene | Hard delete |
@@ -28,7 +30,7 @@ Per-table schedule for LocalMeals (DPDP purpose limitation, tax/bookkeeping, Raz
 
 ## Success signal
 
-Worker logs `event=retention.completed` after a successful purge (counts in payload). **Alert note:** add a Cloud Monitoring absence policy on that event for **> 26 h** once `alert_email` is live (metric stub in `infra/terraform/monitoring.tf` / log archive README). Until then, grep Logging for `retention.completed` after 03:00 IST.
+Worker logs `event=retention.completed` after a successful purge (counts in payload). Cloud Monitoring absence policy fires if that metric is missing for ~23.5h (when `alert_email` is set).
 
 ## Related
 

@@ -201,6 +201,8 @@ describe("cookNextAction", () => {
       label: "T:status.cook.riderAssigned",
       pathSuffix: "rider-assigned",
     });
+    expect(cookNextAction(t as never, "ASSIGNING_RIDER", "DELIVERY", "PARTNER")).toBeNull();
+    expect(cookNextAction(t as never, "DISPATCHED", "DELIVERY", "PARTNER")).toBeNull();
     expect(cookNextAction(t as never, "DISPATCHED")).toEqual({
       label: "T:status.cook.markDelivered",
       pathSuffix: "delivered",

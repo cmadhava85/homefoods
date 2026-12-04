@@ -3,9 +3,10 @@
  * repeat plans, service-area waitlist, recommendations, referral credit and loyalty credit.
  */
 import { randomBytes } from "node:crypto";
-import { and, count, eq, isNull, sql } from "drizzle-orm";
+import { and, count, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
   areaWaitlist,
+  localities,
   orders,
   referralCodes,
   referrals,
@@ -17,6 +18,7 @@ import {
   DomainError,
   LOYALTY_CREDIT_PAISE,
   LOYALTY_EVERY_DELIVERED,
+  NEARBY_KITCHEN_RADIUS_KM,
   REFERRAL_CREDIT_PAISE,
   REPEAT_PLAN_QTY_MAX,
   isLoyaltyMilestone,
@@ -240,20 +242,53 @@ export async function areaWaitlistSummary(db: Db) {
     .groupBy(areaWaitlist.pinCode)
     .orderBy(sql`count(*) desc`, areaWaitlist.pinCode)
     .limit(200);
-  return { pins: rows.map((r) => ({ pinCode: r.pinCode, customers: Number(r.customers) })) };
+  const supply = new Map<string, number>();
+  const cooks = await db.query.cookProfiles.findMany({
+    where: (t, { and: a, eq: e }) => a(e(t.onboardingStatus, "LIVE"), e(t.isActive, true)),
+    columns: { pinCode: true, serviceAreas: true },
+  });
+  for (const c of cooks) {
+    const pins = new Set([c.pinCode, ...(c.serviceAreas ?? []).map((a) => a.pinCode)]);
+    for (const p of pins) supply.set(p, (supply.get(p) ?? 0) + 1);
+  }
+  const names = new Map<string, string>();
+  if (rows.length) {
+    const areaRows = await db
+      .selectDistinctOn([localities.pinCode], { pinCode: localities.pinCode, name: localities.name })
+      .from(localities)
+      .where(inArray(localities.pinCode, rows.map((r) => r.pinCode)))
+      .orderBy(localities.pinCode, localities.name);
+    for (const a of areaRows) names.set(a.pinCode, a.name);
+  }
+  return {
+    pins: rows.map((r) => ({
+      pinCode: r.pinCode,
+      customers: Number(r.customers),
+      kitchens: supply.get(r.pinCode) ?? 0,
+      area: names.get(r.pinCode) ?? null,
+    })),
+  };
 }
 
 // ---------------------------------------------------------------------------
 // Recommendations
 // ---------------------------------------------------------------------------
 
-export async function recommendKitchens(db: Db, mobile: string, limit = 4) {
+/** Kitchens to suggest where the customer is browsing (search area / location), else their profile PIN. */
+export async function recommendKitchens(
+  db: Db,
+  mobile: string,
+  limit = 4,
+  where: { pinCode?: string; near?: { lat: number; lng: number } } = {},
+) {
   await assertOn(db, "recommendations_enabled");
   const user = await db.query.users.findFirst({
     where: (t, { eq: e }) => e(t.mobileNumber, mobile),
   });
   const { listKitchens } = await import("./orders.js");
-  const candidates = await listKitchens(db, user?.pinCode ?? undefined);
+  const pinCode = where.pinCode ?? (where.near ? undefined : (user?.pinCode ?? undefined));
+  const near = where.near ? { ...where.near, radiusKm: NEARBY_KITCHEN_RADIUS_KM } : undefined;
+  const candidates = await listKitchens(db, pinCode, near);
 
   const saved = await db.query.customerFavoriteKitchens.findMany({
     where: (t, { eq: e }) => e(t.customerMobile, mobile),
@@ -278,7 +313,12 @@ export async function recommendKitchens(db: Db, mobile: string, limit = 4) {
         shared.length > 0 ? "cuisine" : rating >= 4 ? "rated" : "nearby";
       return { kitchen: k, score, reason, sharedTags: shared.slice(0, 2) };
     })
-    .sort((a, b) => b.score - a.score || a.kitchen.kitchenName.localeCompare(b.kitchen.kitchenName))
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        (a.kitchen.distanceKm ?? Infinity) - (b.kitchen.distanceKm ?? Infinity) ||
+        a.kitchen.kitchenName.localeCompare(b.kitchen.kitchenName),
+    )
     .slice(0, Math.min(Math.max(limit, 1), 8));
 
   return {

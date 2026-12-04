@@ -5,6 +5,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { adminActionLog, closeDb, createDb } from "@localmeals/db";
 import { buildApp } from "./app.js";
 import { loginAdmin } from "./testHelpers.js";
+import { setOidcTokenVerifierForTests } from "./services/googleOidc.js";
 
 process.env.MOCK_PAYMENTS = "true";
 process.env.MOCK_WHATSAPP = "true";
@@ -23,6 +24,9 @@ describe("job audit (P2-12)", () => {
   after(async () => {
     delete process.env.INTERNAL_JOB_TOKEN;
     delete process.env.INTERNAL_OIDC_STUB;
+    delete process.env.INTERNAL_OIDC_AUDIENCE;
+    delete process.env.INTERNAL_OIDC_SA_EMAIL;
+    setOidcTokenVerifierForTests(null);
     await app.close();
     await closeDb(db);
   });
@@ -107,6 +111,61 @@ describe("job audit (P2-12)", () => {
       assert.equal(row.actor, "scheduler");
     } finally {
       delete process.env.INTERNAL_OIDC_STUB;
+    }
+  });
+
+  it("Google OIDC verifier accepts Bearer when audience + SA email match", async () => {
+    process.env.INTERNAL_OIDC_AUDIENCE = "https://localmeals-api.example";
+    process.env.INTERNAL_OIDC_SA_EMAIL = "localmeals-run@example.iam.gserviceaccount.com";
+    setOidcTokenVerifierForTests(async () => ({
+      email: "localmeals-run@example.iam.gserviceaccount.com",
+      aud: "https://localmeals-api.example",
+    }));
+    try {
+      const res = await app.inject({
+        method: "POST",
+        url: "/internal/ops/retention",
+        headers: {
+          authorization: "Bearer google-oidc-token-xxxxxxxxxxxxxx",
+          "x-job-caller": "scheduler",
+        },
+        payload: { mode: "purge" },
+      });
+      assert.equal(res.statusCode, 200, res.body);
+    } finally {
+      setOidcTokenVerifierForTests(null);
+      delete process.env.INTERNAL_OIDC_AUDIENCE;
+      delete process.env.INTERNAL_OIDC_SA_EMAIL;
+    }
+  });
+
+  it("Google OIDC rejects wrong SA email", async () => {
+    process.env.INTERNAL_OIDC_AUDIENCE = "https://localmeals-api.example";
+    process.env.INTERNAL_OIDC_SA_EMAIL = "localmeals-run@example.iam.gserviceaccount.com";
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    // Clear shared token so only OIDC path is tested (prod without token → session required).
+    delete process.env.INTERNAL_JOB_TOKEN;
+    setOidcTokenVerifierForTests(async () => ({
+      email: "evil@example.iam.gserviceaccount.com",
+      aud: "https://localmeals-api.example",
+    }));
+    try {
+      const res = await app.inject({
+        method: "POST",
+        url: "/internal/ops/retention",
+        headers: {
+          authorization: "Bearer google-oidc-token-xxxxxxxxxxxxxx",
+        },
+        payload: { mode: "purge" },
+      });
+      assert.notEqual(res.statusCode, 200);
+    } finally {
+      setOidcTokenVerifierForTests(null);
+      process.env.INTERNAL_JOB_TOKEN = token;
+      process.env.NODE_ENV = prevNodeEnv;
+      delete process.env.INTERNAL_OIDC_AUDIENCE;
+      delete process.env.INTERNAL_OIDC_SA_EMAIL;
     }
   });
 });

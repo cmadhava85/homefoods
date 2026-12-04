@@ -41,6 +41,8 @@ export async function followKitchen(
       "Confirm to get WhatsApp when this kitchen posts a new plate (Unfollow anytime)",
     );
   }
+  const { assertSoloKitchenSlug } = await import("../soloKitchen.js");
+  assertSoloKitchenSlug(cookSlug);
   const cook = await db.query.cookProfiles.findFirst({
     where: (t, { eq: e }) => e(t.slugHandle, cookSlug),
   });

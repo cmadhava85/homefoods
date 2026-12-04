@@ -48,13 +48,27 @@ echo "==> Project $PROJECT_ID · region $REGION · source $SOURCE · clone $CLON
 gcloud config set project "$PROJECT_ID" >/dev/null
 
 echo "==> Cloning (PITR)…"
-gcloud sql instances clone "$SOURCE" "$CLONE" \
+# Clone can exceed gcloud's default wait (~20–30m on f1-micro). Don't fail on timeout —
+# poll the instance (and any open operation) until RUNNABLE or hard deadline.
+set +e
+CLONE_OUT="$(gcloud sql instances clone "$SOURCE" "$CLONE" \
   --point-in-time="$PITR_TIME" \
-  --quiet
+  --quiet 2>&1)"
+CLONE_RC=$?
+set -e
+echo "$CLONE_OUT"
+# If gcloud timed out, continue waiting on the instance / operation id in the message.
+if [[ "$CLONE_RC" -ne 0 ]]; then
+  OP_ID="$(echo "$CLONE_OUT" | sed -n 's/.*operations\/\([a-f0-9-]*\).*/\1/p' | head -1)"
+  if [[ -n "$OP_ID" ]]; then
+    echo "==> Clone CLI timed out; waiting on operation $OP_ID …"
+    gcloud beta sql operations wait --project "$PROJECT_ID" "$OP_ID" --timeout=3600 || true
+  fi
+fi
 
 echo "==> Waiting until RUNNABLE…"
 STATE=""
-for _ in $(seq 1 90); do
+for _ in $(seq 1 120); do
   STATE="$(gcloud sql instances describe "$CLONE" --format='value(state)' 2>/dev/null || true)"
   if [[ "$STATE" == "RUNNABLE" ]]; then
     break
@@ -62,9 +76,9 @@ for _ in $(seq 1 90); do
   echo "    state=${STATE:-unknown} …"
   sleep 20
 done
-STATE="$(gcloud sql instances describe "$CLONE" --format='value(state)')"
+STATE="$(gcloud sql instances describe "$CLONE" --format='value(state)' 2>/dev/null || true)"
 if [[ "$STATE" != "RUNNABLE" ]]; then
-  echo "Clone not RUNNABLE (state=$STATE). Delete manually if needed:" >&2
+  echo "Clone not RUNNABLE (state=${STATE:-missing}). Delete manually if needed:" >&2
   echo "  gcloud sql instances delete $CLONE --quiet" >&2
   exit 1
 fi
@@ -85,7 +99,13 @@ if command -v cloud-sql-proxy >/dev/null 2>&1; then
   echo "==> Starting cloud-sql-proxy on 127.0.0.1:${PROXY_PORT}"
   cloud-sql-proxy --port "$PROXY_PORT" "$CONN" &
   PROXY_PID=$!
-  sleep 3
+  # Proxy can take several seconds to accept (ADC + IAM).
+  for _ in $(seq 1 30); do
+    if (echo >/dev/tcp/127.0.0.1/"$PROXY_PORT") >/dev/null 2>&1; then
+      break
+    fi
+    sleep 1
+  done
 
   if [[ -z "${DATABASE_URL_DRILL:-}" && -z "${PGPASSWORD:-}" ]]; then
     echo "Set PGPASSWORD (or DATABASE_URL_DRILL) to run row-count checks via psql. Skipping SQL checks."

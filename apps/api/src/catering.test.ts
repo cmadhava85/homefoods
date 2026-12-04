@@ -5,7 +5,7 @@
 import "dotenv/config";
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import {
   cateringBookings,
   cateringPayments,
@@ -85,6 +85,15 @@ describe("catering (MVP-3)", () => {
     cookHeaders = (await loginCook(app, SLUG)).headers;
     adminHeaders = (await loginAdmin(app)).headers;
     cook = (await db.query.cookProfiles.findFirst({ where: eq(cookProfiles.slugHandle, SLUG) }))!;
+    // Local re-runs share the DB; wipe leftover party rows so freeDate / desk limit:100 stay usable.
+    const prior = await db
+      .select({ id: cateringBookings.id })
+      .from(cateringBookings)
+      .where(eq(cateringBookings.cookId, cook.id));
+    if (prior.length) {
+      await db.delete(cateringPayments).where(inArray(cateringPayments.bookingId, prior.map((r) => r.id)));
+      await db.delete(cateringBookings).where(eq(cateringBookings.cookId, cook.id));
+    }
     await db
       .update(cookProfiles)
       .set({ onboardingStatus: "LIVE", isActive: true, offerCookDelivery: true })
@@ -175,6 +184,7 @@ describe("catering (MVP-3)", () => {
     // Cook must not see the address / mobile of an unpaid hold.
     const deskBefore = (await app.inject({ method: "GET", url: `/cooks/${SLUG}/catering`, headers: cookHeaders })).json();
     const held = deskBefore.bookings.find((x: { publicId: string }) => x.publicId === booking.publicId);
+    assert.ok(held, "unpaid hold must appear on cook desk");
     assert.equal(held.deliveryAddress, null);
     assert.equal(held.customerMobile, null);
 

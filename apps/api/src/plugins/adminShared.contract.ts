@@ -55,6 +55,7 @@ export const TicketCategory = z.enum([
   "OTHER",
 ]);
 export const TicketStatus = z.enum(["OPEN", "RESOLVED", "CLOSED"]);
+export const TicketOwner = z.enum(["COOK", "PLATFORM"]);
 export const PaymentMethod = z.enum(["LINK", "UPI_QR", "CREDIT"]).describe("How the order is paid");
 export const AdType = z.enum(["KITCHEN_BOOST", "EXTERNAL"]);
 export const AdStatus = z.enum(["DRAFT", "ACTIVE", "PAUSED", "ENDED"]);
@@ -95,6 +96,7 @@ export const OrderRow = z
     partnerShipmentId: Text(100).nullable(),
     partnerTrackingUrl: Url.nullable(),
     deliveryTargetAddress: Text(2000),
+    deliveryNote: Text(200).nullable(),
     channel: ChannelEnum,
     checkoutId: Text(20).nullable(),
     traceId: Text(40),
@@ -145,10 +147,17 @@ export const CookProfileRow = z
     pickupLandmark: Text(2000).nullable(),
     pickupEnabled: z.boolean(),
     intakePausedDate: Text(10).nullable(),
+    leaveFrom: Text(10).nullable().describe("Planned leave start (no orders until leaveTo)"),
+    leaveTo: Text(10).nullable(),
     lateOrdersEnabled: z.boolean(),
     offerCookDelivery: z.boolean(),
     offerCustomerArrange: z.boolean(),
     commissionBps: Bps.nullable().describe("Per-cook commission override (null = platform default)"),
+    areaName: Text(80).nullable(),
+    serviceAreas: z
+      .array(z.object({ name: Text(80).nullable(), pinCode: Text(6) }))
+      .max(15)
+      .describe("Other areas the kitchen serves"),
     createdAt: Timestamp,
   })
   .describe("Cook profile");
@@ -182,6 +191,7 @@ export const SupportTicketRow = z
     cookId: Uuid.nullable(),
     customerMobile: StoredMobile.nullable(),
     category: TicketCategory,
+    owner: TicketOwner,
     status: TicketStatus,
     source: Text(40),
     summary: Text(4000),

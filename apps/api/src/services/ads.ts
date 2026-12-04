@@ -90,9 +90,14 @@ export async function listActiveAdsForPin(db: Db, pinCode: string) {
 
 /** Cook ids with an active boost in this pin (for Discover sort / badge). */
 export async function activeBoostCookIds(db: Db, pinCode: string): Promise<Set<string>> {
+  return new Set(await activeBoostCookIdsByPriority(db, pinCode));
+}
+
+/** Boosted kitchens for a PIN, highest priority first. */
+export async function activeBoostCookIdsByPriority(db: Db, pinCode: string): Promise<string[]> {
   const { adsEnabled, boosts } = await listActiveAdsForPin(db, pinCode);
-  if (!adsEnabled) return new Set();
-  return new Set(boosts.map((b) => b.cookId).filter((id): id is string => Boolean(id)));
+  if (!adsEnabled) return [];
+  return [...new Set(boosts.map((b) => b.cookId).filter((id): id is string => Boolean(id)))];
 }
 
 export async function listAdCampaignsAdmin(db: Db, opts: { pinCode?: string; limit?: number } = {}) {

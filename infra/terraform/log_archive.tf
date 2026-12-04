@@ -21,7 +21,7 @@ resource "google_storage_bucket" "log_archive" {
   }
 
   labels = {
-    app  = var.name_prefix
+    app     = var.name_prefix
     purpose = "log-archive"
   }
 

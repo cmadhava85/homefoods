@@ -12,7 +12,7 @@ Product scope from [PRODUCT_DECISIONS.md](./PRODUCT_DECISIONS.md) and [TECHNICAL
 | **Child Pays** | **Complete** — `/family` web + WA `Family` / `Accept family` + `PAY <mobile>` on Order/Week/Late |
 | **Post–cut-off cancel request** | **Complete** — paid order after cut-off → `CANCEL_REQUESTED`; cook Accept (full refund) / Decline (back to `PAID`); WA + desk |
 | **Cook WA menu post** | **Complete** — `Add <dish> <₹> [nonveg]` + optional photo; `My menu`; desk remains fallback |
-| Shadowfax / partner delivery | **Mock + HTTP provider** — Admin flag + cook PARTNER mode; desk/customer UI; `HttpLogisticsProvider` via `LOGISTICS_API_BASE_URL`; webhook HMAC/secret. Thin gateway — [Shadowfax](./LOGISTICS.md#shadowfax-hyperlocal-marketplace--step-by-step) · backup [Porter](./LOGISTICS.md#porter-backup-partner--step-by-step) |
+| Shadowfax / partner delivery | **Native Shadowfax + mock + HTTP gateway** — Admin flag + cook PARTNER mode; desk/customer UI; `ShadowfaxLogisticsProvider` (`LOGISTICS_PROVIDER=shadowfax`); Porter/etc. via `LOGISTICS_API_BASE_URL`; webhook HMAC/secret — [Shadowfax](./LOGISTICS.md#shadowfax-hyperlocal-marketplace--step-by-step) · backup [Porter](./LOGISTICS.md#porter-backup-partner--step-by-step) |
 | IVR (Exotel/Twilio) | Adapter stub only (`packages/adapters/src/ivr.ts`) — needs vendor |
 
 ## Reviews behaviour
@@ -73,7 +73,7 @@ Full guide: [LOGISTICS.md](./LOGISTICS.md).
 4. Cook desk → Pack → **Dispatched** → order shows **Finding rider** + shipment id  
 5. Cook taps **Rider assigned** (or `POST /webhooks/logistics`) → on the way  
 6. Customer: order confirmed / My orders shows partner logistics card  
-7. Local: `MOCK_LOGISTICS=true`. Real: `MOCK_LOGISTICS=false` + `LOGISTICS_API_BASE_URL` + webhook secret  
+7. Local: `MOCK_LOGISTICS=true`. Real Shadowfax: `MOCK_LOGISTICS=false` + `LOGISTICS_PROVIDER=shadowfax` + `SHADOWFAX_*` + webhook secret (or HTTP gateway for Porter)  
 
 
 ## Cook desk polish (shipped)

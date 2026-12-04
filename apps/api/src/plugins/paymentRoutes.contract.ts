@@ -34,7 +34,9 @@ export const ConfirmReturnBody = z
 const WebhookResult = z
   .object({
     ok: z.literal(true),
-    kind: z.string().max(40),
+    kind: z.string().max(40).optional(),
+    queued: z.boolean().optional(),
+    duplicate: z.boolean().optional(),
     event: z.string().max(100).optional(),
     matched: Count.optional(),
     orders: z.array(OrderRow).max(42).optional(),
@@ -49,7 +51,7 @@ const WebhookResult = z
     gatewayTxnId: z.string().max(100).nullable().optional(),
     orderPublicId: z.string().max(40).nullable().optional(),
   })
-  .describe("Acknowledgement (unknown orders are acked so Razorpay stops retrying)");
+  .describe("Persisted acknowledgement; processing failures are retained for independent recovery");
 
 const ConfirmResult = z.object({
   ok: z.boolean(),

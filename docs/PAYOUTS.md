@@ -23,6 +23,11 @@ How LocalMeals moves **food net** (minus commission / clawback) to cooks after d
    - Else → settlement stays **needs manual pay** → Admin pays outside the app → **Mark paid** + UTR.
      (Route defaults **off** while this MID is RBI/PA-blocked — keeps stale `acc_…` from failing EOD every day.)
 
+Before a Route transfer, EOD persists a stable `attemptRef` and marks the batch `PENDING_TRANSFER`.
+If the provider response is ambiguous or the API crashes, later EOD runs skip that transfer to
+prevent paying twice. Resolve it from the `transfer.*` webhook (which includes `attemptRef` in
+notes) or verify the exact transfer in Razorpay before any manual payout; never blindly resubmit.
+
 Ops: [RUNBOOK.md](./RUNBOOK.md) §G. Product money rules: [PRODUCT_DECISIONS.md](./PRODUCT_DECISIONS.md).
 
 LIVE cooks still need **FSSAI + payout UPI or bank note** (Route optional). Whitespace-only UPI counts as missing.

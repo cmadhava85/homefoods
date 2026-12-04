@@ -10,7 +10,40 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Path filter
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+      web_docker: ${{ steps.filter.outputs.web_docker }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dorny/paths-filter@de90cc6fb38fc0963ad72b210f1f284cd68cea36 # v3.0.2
+        id: filter
+        with:
+          filters: |
+            code:
+              - 'apps/**'
+              - 'packages/**'
+              - 'e2e/**'
+              - 'scripts/**'
+              - 'infra/**'
+              - 'package.json'
+              - 'package-lock.json'
+              - 'tsconfig*.json'
+              - '.github/workflows/**'
+            web_docker:
+              - 'apps/web/**'
+              - 'packages/**'
+              - 'package.json'
+              - 'package-lock.json'
+              - 'apps/web/Dockerfile'
+              - '.github/workflows/ci.yml'
+
   test:
+    needs: changes
+    # Skip docs-only / canvas-only PRs; always run on push to main/staging.
+    if: ${{ github.event_name == 'push' || needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -76,7 +109,7 @@ jobs:
           path: |
             packages/*/coverage/lcov.info
             apps/*/coverage/lcov.info
-          retention-days: 30
+          retention-days: 14
 
       - name: Security static check
         run: npm run security:check
@@ -107,6 +140,8 @@ jobs:
   # Fonts are vendored under apps/web — offline-safe, no Google Fonts fetch.
   web-image:
     name: Docker web build
+    needs: changes
+    if: ${{ github.event_name == 'push' || needs.changes.outputs.web_docker == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

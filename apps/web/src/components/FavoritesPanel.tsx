@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { useLocale } from "@/components/LocaleProvider";
 import { authFetch } from "@/lib/auth";
+import { flagOn, useFeatureFlags } from "@/lib/features";
 import { localizedDishName } from "@localmeals/i18n";
 
 type FavKitchen = {
@@ -21,12 +22,18 @@ type FavDish = {
 
 export function FavoritesPanel() {
   const { t, locale } = useLocale();
+  const flags = useFeatureFlags();
+  const favoritesOn = flagOn(flags, "favorites_enabled");
   const [kitchens, setKitchens] = useState<FavKitchen[]>([]);
   const [dishes, setDishes] = useState<FavDish[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(() => {
+    if (!favoritesOn) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     authFetch("/me/favorites")
       .then(async (r) => {
@@ -38,11 +45,13 @@ export function FavoritesPanel() {
       })
       .catch((e) => setErr(e instanceof Error ? e.message : String(e)))
       .finally(() => setLoading(false));
-  }, []);
+  }, [favoritesOn]);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  if (!favoritesOn) return null;
 
   return (
     <section className="account-panel" aria-labelledby="account-favorites-heading">

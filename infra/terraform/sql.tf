@@ -31,7 +31,7 @@ resource "google_sql_database_instance" "postgres" {
     }
 
     insights_config {
-      query_insights_enabled  = true
+      query_insights_enabled  = var.db_query_insights_enabled
       query_string_length     = 1024
       record_application_tags = false
       record_client_address   = false

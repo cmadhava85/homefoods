@@ -7,6 +7,8 @@ import {
   platformEventLedger,
   supportTickets,
   waCheckoutSessions,
+  webhookInbox,
+  whatsappDeliveryEvents,
   type Db,
 } from "@localmeals/db";
 import { purgeExpiredRateLimitBuckets } from "./pgRateLimitStore.js";
@@ -52,6 +54,12 @@ export async function purgeExpiredPii(db: Db) {
     .returning({ id: outbox.id });
 
   const rate = await purgeExpiredRateLimitBuckets(db);
+  const receipts = await db.delete(webhookInbox)
+    .where(and(eq(webhookInbox.status, "PROCESSED"), lt(webhookInbox.processedAt, ledgerCutoff)))
+    .returning({ id: webhookInbox.id });
+  const deliveries = await db.delete(whatsappDeliveryEvents)
+    .where(lt(whatsappDeliveryEvents.createdAt, ledgerCutoff))
+    .returning({ eventKey: whatsappDeliveryEvents.eventKey });
 
   const adminRedacted = await redactOldAdminActionPayloads(db, ledgerCutoff);
   const ticketsRedacted = await redactResolvedTicketPii(db, ledgerCutoff);
@@ -66,6 +74,8 @@ export async function purgeExpiredPii(db: Db) {
       waCheckoutSessions: waSessions.length,
       outboxProcessed: processedOutbox.length,
       rateLimitBuckets: rate.deleted,
+      webhookReceipts: receipts.length,
+      whatsappDeliveryEvents: deliveries.length,
     },
     redacted: {
       adminActionLog: adminRedacted,

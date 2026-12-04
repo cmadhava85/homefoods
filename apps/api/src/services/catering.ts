@@ -29,6 +29,7 @@ import {
   CATERING_MIN_MOQ,
   DomainError,
   addDaysISO,
+  assertCanAcceptPaidOrders,
   assertCateringBookable,
   assertCateringCombo,
   assertCateringCutoffHours,
@@ -52,6 +53,7 @@ import {
 import {
   PAYMENT_LINK_TTL_SEC,
   UNPAID_HOLD_TTL_SEC,
+  buildPaymentDescription,
   getPaymentProvider,
 } from "@localmeals/adapters";
 import { createServiceLogger, newTraceId } from "@localmeals/observability";
@@ -121,12 +123,24 @@ function isCookLive(cook: Cook) {
   return cook.onboardingStatus === "LIVE" && cook.isActive;
 }
 
-/** Kitchen open for new party bookings: platform flag + LIVE + cook opted in. */
+/** Kitchen open for new party bookings: platform flag + LIVE + FSSAI/payout + cook opted in. */
 async function loadOpenCateringKitchen(db: Db, slug: string) {
   await assertCateringOn(db);
   const cook = await findCookBySlug(db, slug);
   const settings = await settingsFor(db, cook.id);
   if (!isCookLive(cook) || !settings.enabled) throw disabledError();
+  try {
+    assertCanAcceptPaidOrders({
+      onboardingStatus: cook.onboardingStatus,
+      fssaiNumber: cook.fssaiNumber,
+      isActive: cook.isActive,
+      payoutUpiId: cook.payoutUpiId,
+      payoutAccountNote: cook.payoutAccountNote,
+      payoutBeneficiaryRef: cook.payoutBeneficiaryRef,
+    });
+  } catch {
+    throw disabledError();
+  }
   return { cook, settings };
 }
 
@@ -526,8 +540,8 @@ export async function createCateringBooking(
   if (needsCheckoutAddress(mode)) {
     if (!input.addressId) throw new DomainError("Choose a delivery address", 400, "catering_address");
     const addr = await db.query.addresses.findFirst({
-      where: (t, { and: a, eq: e }) =>
-        a(e(t.id, input.addressId!), e(t.userMobile, input.customerMobile)),
+      where: (t, { and: a, eq: e, isNull: n }) =>
+        a(e(t.id, input.addressId!), e(t.userMobile, input.customerMobile), n(t.deletedAt)),
     });
     if (!addr) throw new DomainError("Choose a delivery address from your saved list", 400, "catering_address");
     addressId = addr.id;
@@ -681,6 +695,11 @@ export async function ensureCateringPaymentLink(db: Db, booking: Booking) {
   const referenceId = `${booking.publicId}-${phase[0]}${attempt}`;
   const idempotencyKey = `cat|${booking.publicId}|${phase}|${attempt}`;
   const amountPaise = phase === "ADVANCE" ? booking.advancePaise : booking.balancePaise;
+  const cook = await db.query.cookProfiles.findFirst({
+    where: (t, { eq: e }) => e(t.id, booking.cookId),
+  });
+  const phaseLabel = phase === "ADVANCE" ? "Party advance" : "Party balance";
+  const comboLabel = booking.comboName?.trim() || "catering";
   const link = await pay.createPayment({
     orderPublicId: booking.publicId,
     referenceId,
@@ -689,6 +708,11 @@ export async function ensureCateringPaymentLink(db: Db, booking: Booking) {
     customerMobile: booking.customerMobile,
     idempotencyKey,
     traceId: booking.traceId,
+    description: buildPaymentDescription({
+      orderPublicId: booking.publicId,
+      kitchenName: cook?.kitchenName,
+      summary: `${phaseLabel} · ${booking.plates}× ${comboLabel}`,
+    }),
     notes: { kind: "CATERING", phase },
     expireAtUnix:
       Math.floor(Date.now() / 1000) +

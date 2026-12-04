@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { clearKitchenCart, listKitchenCarts, loadKitchenCart, saveKitchenCart } from "./multiCart";
+import {
+  cartLineKey,
+  clearKitchenCart,
+  listKitchenCarts,
+  loadKitchenCart,
+  saveKitchenCart,
+  setCartLineQty,
+} from "./multiCart";
 
 function memoryStore() {
   const map = new Map<string, string>();
@@ -62,5 +69,16 @@ describe("multi-kitchen cart storage", () => {
     expect(loadKitchenCart("x", store)).toBeNull();
     store.setItem("lm_cart_v1:y", JSON.stringify({ kitchenName: "Y", updatedAt: 1, lines: [{ itemName: 1 }] }));
     expect(loadKitchenCart("y", store, 2)).toBeNull();
+  });
+
+  it("edits one dish: quantity is capped, 0 removes the dish, last dish empties the cart", () => {
+    const store = memoryStore();
+    const dal = { ...line, menuItemId: 2, itemName: "Dal" };
+    saveKitchenCart("csk", "CSK", [line, dal], store, 1);
+    expect(setCartLineQty("csk", cartLineKey(line), 3, store, 2)?.lines.map((l) => l.qty)).toEqual([3, 1]);
+    expect(setCartLineQty("csk", cartLineKey(line), 999, store, 3)?.lines[0].qty).toBe(50);
+    expect(setCartLineQty("csk", cartLineKey(dal), 0, store, 4)?.lines.map((l) => l.itemName)).toEqual(["Sambar Rice"]);
+    expect(setCartLineQty("csk", cartLineKey(line), 0, store, 5)).toBeNull();
+    expect(listKitchenCarts(store, 6)).toEqual([]);
   });
 });

@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { defineOperations } from "../openapi/registry.js";
-import { OrderPublicId, OrderStatus, Text } from "../openapi/shared.js";
 import { JsonObject } from "./adminShared.contract.js";
 
 export const LogisticsWebhookBody = JsonObject.describe(
@@ -18,11 +17,8 @@ export const logisticsOperations = defineOperations([
     body: LogisticsWebhookBody,
     response: z.object({
       ok: z.literal(true),
-      publicId: OrderPublicId,
-      status: OrderStatus,
-      partnerShipmentId: z.string().max(100).nullable(),
-      traceId: Text(40).optional(),
+      queued: z.boolean(),
     }),
-    errors: { 404: "Unknown shipment / order" },
+    errors: { 503: "Callback could not be durably stored" },
   },
 ]);

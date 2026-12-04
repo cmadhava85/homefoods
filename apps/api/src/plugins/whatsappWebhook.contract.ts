@@ -9,6 +9,39 @@ export const WhatsAppVerifyQuery = z.object({
   "hub.challenge": z.string().max(200).optional(),
 });
 
+const MetaMessage = z.object({
+  id: Text(512).optional(),
+  from: Text(20),
+  type: Text(40).optional(),
+  timestamp: Text(40).optional(),
+  text: z.object({ body: Text(4096) }).optional(),
+  image: z.object({ id: Text(200).optional(), mime_type: Text(100).optional(), caption: Text(4096).optional() }).optional(),
+  button: z.object({ text: Text(200).optional(), payload: Text(500).optional() }).optional(),
+  interactive: z.object({
+    type: Text(40).optional(),
+    button_reply: z.object({ id: Text(256).optional(), title: Text(200).optional() }).optional(),
+    list_reply: z.object({ id: Text(256).optional(), title: Text(200).optional() }).optional(),
+  }).optional(),
+});
+const MetaStatus = z.object({
+  id: Text(512),
+  status: z.enum(["sent", "delivered", "read", "failed", "deleted"]),
+  timestamp: Text(40).optional(),
+  recipient_id: Text(20).optional(),
+  errors: z.array(JsonObject).max(20).optional(),
+});
+const MetaEntry = z.object({
+  id: Text(100).optional(),
+  changes: z.array(z.object({
+    field: Text(40).optional(),
+    value: z.object({
+      messaging_product: Text(40).optional(),
+      messages: z.array(MetaMessage).max(1000).optional(),
+      statuses: z.array(MetaStatus).max(1000).optional(),
+    }),
+  })).max(100),
+});
+
 /**
  * Meta Cloud API envelope ({object, entry[].changes[].value.messages[]}) or the local simulator
  * shape ({from, text, locale?}). Signature (X-Hub-Signature-256) is verified over the raw body.
@@ -16,7 +49,7 @@ export const WhatsAppVerifyQuery = z.object({
 export const WhatsAppWebhookBody = z
   .object({
     object: z.string().max(40).optional(),
-    entry: z.array(JsonObject).max(20).optional(),
+    entry: z.array(MetaEntry).max(20).optional(),
     from: z.string().max(20).optional().describe("Simulator: sender mobile"),
     text: z.string().max(4096).optional().describe("Simulator: message text"),
     locale: z.string().max(5).optional(),
@@ -34,6 +67,8 @@ const WhatsAppResult = z
       .max(20)
       .optional(),
     duplicate: Flag,
+    queued: Flag,
+    statusCount: Count.optional(),
     ignored: Flag,
     publicId: Text(20).optional(),
     checkoutId: Text(20).optional(),

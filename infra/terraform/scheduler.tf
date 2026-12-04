@@ -1,4 +1,5 @@
-# Meal cut-offs + EOD settlement — needs a resolvable API base URL + INTERNAL_JOB_TOKEN.
+# Meal cut-offs + EOD settlement — needs a resolvable API base URL.
+# Auth: Google OIDC (run SA) preferred; optional X-Internal-Token during migration.
 # Cloud Run may be deployed by CI (create_cloud_run=false); set api_url or web_public_api_url.
 
 locals {
@@ -16,6 +17,16 @@ locals {
     )
   )
   create_scheduler = var.create_scheduler && local.api_base_url != ""
+
+  scheduler_headers = merge(
+    {
+      "Content-Type" = "application/json"
+      "X-Job-Caller" = "scheduler"
+    },
+    var.scheduler_send_internal_token ? {
+      "X-Internal-Token" = random_password.internal_job_token.result
+    } : {},
+  )
 }
 
 resource "google_cloud_scheduler_job" "lunch_cutoff" {
@@ -32,11 +43,14 @@ resource "google_cloud_scheduler_job" "lunch_cutoff" {
     http_method = "POST"
     uri         = "${local.api_base_url}/internal/cutoffs/LUNCH"
     body        = base64encode(jsonencode({ force = false }))
+    headers     = local.scheduler_headers
 
-    headers = {
-      "Content-Type"     = "application/json"
-      "X-Internal-Token" = random_password.internal_job_token.result
-      "X-Job-Caller"     = "scheduler"
+    dynamic "oidc_token" {
+      for_each = var.scheduler_oidc_enabled ? [1] : []
+      content {
+        service_account_email = google_service_account.run.email
+        audience              = local.api_base_url
+      }
     }
   }
 
@@ -48,7 +62,8 @@ resource "google_cloud_scheduler_job" "lunch_cutoff" {
 }
 
 resource "google_cloud_scheduler_job" "breakfast_cutoff" {
-  count = local.create_scheduler ? 1 : 0
+  # Lunch-only MVP: skip until breakfast is LIVE (scheduler_extra_meals_enabled).
+  count = local.create_scheduler && var.scheduler_extra_meals_enabled ? 1 : 0
 
   name             = "${var.name_prefix}-breakfast-cutoff"
   description      = "POST /internal/cutoffs/BREAKFAST (Asia/Kolkata)"
@@ -61,11 +76,14 @@ resource "google_cloud_scheduler_job" "breakfast_cutoff" {
     http_method = "POST"
     uri         = "${local.api_base_url}/internal/cutoffs/BREAKFAST"
     body        = base64encode(jsonencode({ force = false }))
+    headers     = local.scheduler_headers
 
-    headers = {
-      "Content-Type"     = "application/json"
-      "X-Internal-Token" = random_password.internal_job_token.result
-      "X-Job-Caller"     = "scheduler"
+    dynamic "oidc_token" {
+      for_each = var.scheduler_oidc_enabled ? [1] : []
+      content {
+        service_account_email = google_service_account.run.email
+        audience              = local.api_base_url
+      }
     }
   }
 
@@ -77,7 +95,8 @@ resource "google_cloud_scheduler_job" "breakfast_cutoff" {
 }
 
 resource "google_cloud_scheduler_job" "dinner_cutoff" {
-  count = local.create_scheduler ? 1 : 0
+  # Lunch-only MVP: skip until dinner is LIVE (scheduler_extra_meals_enabled).
+  count = local.create_scheduler && var.scheduler_extra_meals_enabled ? 1 : 0
 
   name             = "${var.name_prefix}-dinner-cutoff"
   description      = "POST /internal/cutoffs/DINNER (Asia/Kolkata)"
@@ -90,11 +109,14 @@ resource "google_cloud_scheduler_job" "dinner_cutoff" {
     http_method = "POST"
     uri         = "${local.api_base_url}/internal/cutoffs/DINNER"
     body        = base64encode(jsonencode({ force = false }))
+    headers     = local.scheduler_headers
 
-    headers = {
-      "Content-Type"     = "application/json"
-      "X-Internal-Token" = random_password.internal_job_token.result
-      "X-Job-Caller"     = "scheduler"
+    dynamic "oidc_token" {
+      for_each = var.scheduler_oidc_enabled ? [1] : []
+      content {
+        service_account_email = google_service_account.run.email
+        audience              = local.api_base_url
+      }
     }
   }
 
@@ -119,11 +141,14 @@ resource "google_cloud_scheduler_job" "eod_settlement" {
     http_method = "POST"
     uri         = "${local.api_base_url}/internal/settlements/eod"
     body        = base64encode("{}")
+    headers     = local.scheduler_headers
 
-    headers = {
-      "Content-Type"     = "application/json"
-      "X-Internal-Token" = random_password.internal_job_token.result
-      "X-Job-Caller"     = "scheduler"
+    dynamic "oidc_token" {
+      for_each = var.scheduler_oidc_enabled ? [1] : []
+      content {
+        service_account_email = google_service_account.run.email
+        audience              = local.api_base_url
+      }
     }
   }
 
@@ -138,8 +163,8 @@ resource "google_cloud_scheduler_job" "expire_unpaid" {
   count = local.create_scheduler ? 1 : 0
 
   name             = "${var.name_prefix}-expire-unpaid"
-  description      = "POST /internal/ops/expire-unpaid every 5m (stale UPI holds)"
-  schedule         = "*/5 * * * *"
+  description      = "POST /internal/ops/expire-unpaid (stale UPI holds)"
+  schedule         = var.expire_unpaid_schedule
   time_zone        = "Asia/Kolkata"
   attempt_deadline = "120s"
   region           = var.region
@@ -148,11 +173,14 @@ resource "google_cloud_scheduler_job" "expire_unpaid" {
     http_method = "POST"
     uri         = "${local.api_base_url}/internal/ops/expire-unpaid"
     body        = base64encode("{}")
+    headers     = local.scheduler_headers
 
-    headers = {
-      "Content-Type"     = "application/json"
-      "X-Internal-Token" = random_password.internal_job_token.result
-      "X-Job-Caller"     = "scheduler"
+    dynamic "oidc_token" {
+      for_each = var.scheduler_oidc_enabled ? [1] : []
+      content {
+        service_account_email = google_service_account.run.email
+        audience              = local.api_base_url
+      }
     }
   }
 

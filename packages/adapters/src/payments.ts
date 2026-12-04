@@ -14,6 +14,90 @@ export function paymentLinkExpireBy(nowMs = Date.now(), requestedUnix?: number):
   return Math.max(requestedUnix ?? nowSec + PAYMENT_LINK_TTL_SEC, minUnix);
 }
 
+/** Razorpay Payment Link `description` max length. */
+export const PAYMENT_LINK_DESCRIPTION_MAX = 2048;
+/** Razorpay UPI QR `description` practical max (we keep this tight for the QR UI). */
+export const UPI_QR_DESCRIPTION_MAX = 100;
+
+export type PaymentDescriptionLine = { qty: number; itemName: string };
+
+/**
+ * Customer-visible text on Razorpay Payment Link / QR.
+ * Always ends with the public id so webhook fallbacks that parse description still match.
+ * Example: `2× Idli, 1× Sambar · CSK Homemade · LM-1001`
+ */
+export function buildPaymentDescription(opts: {
+  orderPublicId: string;
+  lines?: PaymentDescriptionLine[];
+  kitchenName?: string | null;
+  /** Free-form summary when there are no plate lines (e.g. catering). */
+  summary?: string | null;
+  maxLen?: number;
+}): string {
+  const maxLen = opts.maxLen ?? PAYMENT_LINK_DESCRIPTION_MAX;
+  const id = opts.orderPublicId.trim();
+  const kitchen = opts.kitchenName?.trim() || "";
+  const summary = opts.summary?.trim() || "";
+
+  const parts: string[] = [];
+  const lines = (opts.lines ?? [])
+    .map((l) => ({
+      qty: Math.max(1, Math.floor(Number(l.qty) || 1)),
+      itemName: String(l.itemName ?? "").trim(),
+    }))
+    .filter((l) => l.itemName.length > 0);
+
+  if (lines.length) {
+    // Prefer as many items as fit; drop the rest with "+N more".
+    const fmt = (l: PaymentDescriptionLine) => `${l.qty}× ${l.itemName}`;
+    let items = lines.map(fmt).join(", ");
+    const suffixBits = [kitchen, id].filter(Boolean);
+    const suffix = suffixBits.length ? ` · ${suffixBits.join(" · ")}` : "";
+    let candidate = `${items}${suffix}`;
+    if (candidate.length > maxLen) {
+      for (let keep = lines.length - 1; keep >= 1; keep--) {
+        const omitted = lines.length - keep;
+        items = `${lines.slice(0, keep).map(fmt).join(", ")}, +${omitted} more`;
+        candidate = `${items}${suffix}`;
+        if (candidate.length <= maxLen) break;
+      }
+      if (candidate.length > maxLen) {
+        // Last resort: truncate item blob, keep id.
+        const room = Math.max(0, maxLen - `… · ${id}`.length);
+        const head = (kitchen ? `${items} · ${kitchen}` : items).slice(0, room).trim();
+        candidate = head ? `${head}… · ${id}` : id;
+      }
+    }
+    parts.push(candidate);
+  } else if (summary) {
+    const candidate = kitchen ? `${summary} · ${kitchen} · ${id}` : `${summary} · ${id}`;
+    parts.push(
+      candidate.length <= maxLen
+        ? candidate
+        : `${candidate.slice(0, Math.max(0, maxLen - `… · ${id}`.length)).trim()}… · ${id}`,
+    );
+  } else {
+    const fallback = kitchen ? `LocalMeals · ${kitchen} · ${id}` : `LocalMeals ${id}`;
+    parts.push(fallback.length <= maxLen ? fallback : `LocalMeals ${id}`.slice(0, maxLen));
+  }
+
+  return parts[0]!.slice(0, maxLen);
+}
+
+/** Truncate a description without dropping the trailing public id (webhook / support lookup). */
+export function clampPaymentDescription(
+  description: string,
+  maxLen: number,
+  orderPublicId: string,
+): string {
+  const id = orderPublicId.trim();
+  const d = description.trim();
+  if (d.length <= maxLen) return d;
+  const tail = `… · ${id}`;
+  if (tail.length >= maxLen) return id.slice(0, maxLen);
+  return `${d.slice(0, maxLen - tail.length).trimEnd()}${tail}`;
+}
+
 export type CreatePaymentInput = {
   orderPublicId: string;
   amountPaise: number;
@@ -22,6 +106,11 @@ export type CreatePaymentInput = {
   /** Durable journey id — echoed in Razorpay notes for webhook correlation. */
   traceId?: string;
   notes?: Record<string, string>;
+  /**
+   * Shown on Razorpay hosted Payment Link / QR. Prefer {@link buildPaymentDescription}.
+   * Defaults to `LocalMeals ${orderPublicId}`.
+   */
+  description?: string;
   /** Unix seconds; defaults to now + PAYMENT_LINK_TTL_SEC, never below Razorpay's 15-min minimum. */
   expireAtUnix?: number;
   /**
@@ -74,6 +163,7 @@ export type GatewayWebhookEvent = {
   settlementGatewayId?: string;
   accountId?: string;
   amountPaise?: number;
+  currency?: string;
   utr?: string;
   status?: string;
   orderPublicId?: string;
@@ -155,17 +245,25 @@ export function gatewayIdempotencyHeader(key: string): string {
   return key.length <= 64 ? key : createHash("sha256").update(key).digest("hex");
 }
 
+export function gatewayRefundIdempotencyHeader(key: string): string {
+  if (/^[A-Za-z0-9_-]{10,40}$/.test(key)) return key;
+  return `rfnd_${createHash("sha256").update(key).digest("hex").slice(0, 35)}`;
+}
+
 async function razorpayFetch<T>(
   path: string,
-  init: RequestInit & { idempotencyKey?: string } = {},
+  init: RequestInit & { idempotencyKey?: string; refundIdempotencyKey?: string } = {},
 ): Promise<T> {
-  const { idempotencyKey, headers: extra, ...rest } = init;
+  const { idempotencyKey, refundIdempotencyKey, headers: extra, ...rest } = init;
   const headers: Record<string, string> = {
     Authorization: `Basic ${razorpayBasicAuth()}`,
     "Content-Type": "application/json",
     ...(extra as Record<string, string> | undefined),
   };
   if (idempotencyKey) headers["Idempotency-Key"] = gatewayIdempotencyHeader(idempotencyKey);
+  if (refundIdempotencyKey) {
+    headers["X-Refund-Idempotency"] = gatewayRefundIdempotencyHeader(refundIdempotencyKey);
+  }
   const { fetchWithTimeout, UpstreamHttpError } = await import("./fetchWithTimeout.js");
   const timeoutMs = Number(process.env.RAZORPAY_TIMEOUT_MS ?? 10_000);
   try {
@@ -309,6 +407,9 @@ export function classifyPaymentWebhook(body: unknown): GatewayWebhookEvent {
         paymentId: pay.id ? String(pay.id) : undefined,
         orderPublicId: notes.orderPublicId ?? (link.reference_id ? String(link.reference_id) : undefined),
         amountPaise: typeof link.amount_paid === "number" ? link.amount_paid : undefined,
+        currency: pay.currency != null || link.currency != null
+          ? String(pay.currency ?? link.currency)
+          : undefined,
         notes,
         status: "captured",
         raw: body,
@@ -325,6 +426,9 @@ export function classifyPaymentWebhook(body: unknown): GatewayWebhookEvent {
         paymentId: pay.id ? String(pay.id) : undefined,
         orderPublicId: notes.orderPublicId,
         amountPaise: typeof pay.amount === "number" ? pay.amount : undefined,
+        currency: pay.currency != null || qr.currency != null
+          ? String(pay.currency ?? qr.currency)
+          : undefined,
         notes,
         status: "captured",
         raw: body,
@@ -343,6 +447,7 @@ export function classifyPaymentWebhook(body: unknown): GatewayWebhookEvent {
         paymentId: pay.id ? String(pay.id) : undefined,
         orderPublicId: orderPublicIdFromPayment(pay, notes, extras),
         amountPaise: typeof pay.amount === "number" ? pay.amount : undefined,
+        currency: pay.currency != null ? String(pay.currency) : undefined,
         notes,
         status: "captured",
         raw: body,
@@ -430,7 +535,9 @@ export function classifyPaymentWebhook(body: unknown): GatewayWebhookEvent {
         kind: "REFUND_FAILED",
         event,
         refundId: refund.id ? String(refund.id) : undefined,
-        paymentId: pay.id ? String(pay.id) : undefined,
+        refundReceipt: typeof refund.receipt === "string" && refund.receipt ? refund.receipt : undefined,
+        paymentId: pay.id ? String(pay.id) : refund.payment_id ? String(refund.payment_id) : undefined,
+        amountPaise: typeof refund.amount === "number" ? refund.amount : undefined,
         gatewayTxnId: notes.gatewayTxnId ?? notes.payment_link_id,
         orderPublicId: notes.orderPublicId,
         notes,
@@ -461,6 +568,7 @@ export function classifyPaymentWebhook(body: unknown): GatewayWebhookEvent {
         event,
         transferId: transfer.id ? String(transfer.id) : undefined,
         accountId: transfer.recipient ? String(transfer.recipient) : undefined,
+        amountPaise: typeof transfer.amount === "number" ? transfer.amount : undefined,
         settlementGatewayId: notes.settlementId ?? notes.gatewayBatchId,
         notes,
         status: "failed",
@@ -554,6 +662,7 @@ export function classifyPaymentWebhook(body: unknown): GatewayWebhookEvent {
       const dispute = entityOf(payload, "dispute");
       const pay = entityOf(payload, "payment");
       const notes = notesOf(pay);
+      const outcome = String(dispute.status ?? "").toLowerCase();
       return {
         kind: "DISPUTE",
         event,
@@ -563,7 +672,9 @@ export function classifyPaymentWebhook(body: unknown): GatewayWebhookEvent {
         orderPublicId: orderPublicIdFromPayment(pay, notes),
         amountPaise: typeof dispute.amount === "number" ? dispute.amount : undefined,
         notes: { ...notes, ...(dispute.reason_code ? { reasonCode: String(dispute.reason_code) } : {}) },
-        status: event.slice("payment.dispute.".length),
+        status: event === "payment.dispute.closed" && (outcome === "won" || outcome === "lost")
+          ? outcome
+          : event.slice("payment.dispute.".length),
         raw: body,
       };
     }
@@ -661,12 +772,16 @@ export class RazorpayPaymentProvider implements PaymentProvider {
   async createPayment(input: CreatePaymentInput): Promise<CreatePaymentResult> {
     const webOrigin = process.env.WEB_ORIGIN ?? "http://localhost:3000";
     const expireAtUnix = paymentLinkExpireBy(Date.now(), input.expireAtUnix);
+    const description = (
+      input.description?.trim() ||
+      buildPaymentDescription({ orderPublicId: input.orderPublicId })
+    ).slice(0, PAYMENT_LINK_DESCRIPTION_MAX);
     const payload = {
       amount: input.amountPaise,
       currency: "INR",
       accept_partial: false,
       reference_id: (input.referenceId ?? input.orderPublicId).slice(0, 40),
-      description: `LocalMeals ${input.orderPublicId}`,
+      description,
       customer: {
         contact: input.customerMobile.replace(/^\+/, ""),
       },
@@ -706,6 +821,15 @@ export class RazorpayPaymentProvider implements PaymentProvider {
 
   async createUpiQr(input: CreatePaymentInput) {
     const webOrigin = process.env.WEB_ORIGIN ?? "http://localhost:3000";
+    const description = clampPaymentDescription(
+      input.description?.trim() ||
+        buildPaymentDescription({
+          orderPublicId: input.orderPublicId,
+          maxLen: UPI_QR_DESCRIPTION_MAX,
+        }),
+      UPI_QR_DESCRIPTION_MAX,
+      input.orderPublicId,
+    );
     const json = await razorpayFetch<{ id?: string; image_url?: string }>("/payments/qr_codes", {
       method: "POST",
       body: JSON.stringify({
@@ -714,7 +838,7 @@ export class RazorpayPaymentProvider implements PaymentProvider {
         usage: "single_use",
         fixed_amount: true,
         payment_amount: input.amountPaise,
-        description: `LocalMeals ${input.orderPublicId}`.slice(0, 100),
+        description,
         close_by: paymentLinkExpireBy(Date.now(), input.expireAtUnix),
         notes: {
           orderPublicId: input.orderPublicId,
@@ -857,6 +981,7 @@ export class RazorpayPaymentProvider implements PaymentProvider {
         receipt: input.receipt?.slice(0, 40),
       }),
       idempotencyKey: input.receipt ?? `rfnd_${paymentId}_${input.amountPaise}`,
+      refundIdempotencyKey: input.receipt ?? `rfnd_${paymentId}_${input.amountPaise}`,
     });
     if (!json.id) throw new Error("Razorpay refund missing id");
     return {
@@ -909,6 +1034,29 @@ export function getPaymentProvider(): PaymentProvider {
 
 export function isMockPayments(): boolean {
   return process.env.MOCK_PAYMENTS !== "false";
+}
+
+/**
+ * True when a charge was created/captured under the mock provider (mock_txn_ / mock_qr_ /
+ * synthetic pay_LM-… ids). Live Razorpay must not be called for these — even if
+ * MOCK_PAYMENTS was flipped to false after the order was paid.
+ */
+export function isMockPaymentRef(
+  ref: string | null | undefined,
+  rawPayload?: unknown,
+): boolean {
+  if (rawPayload && typeof rawPayload === "object" && !Array.isArray(rawPayload)) {
+    const raw = rawPayload as Record<string, unknown>;
+    if (raw.mock === true) return true;
+    if (typeof raw.paymentLinkId === "string" && raw.paymentLinkId.startsWith("mock_")) {
+      return true;
+    }
+  }
+  if (!ref) return false;
+  if (/^(mock_|plink_mock)/i.test(ref)) return true;
+  // Older mock confirm stored razorpayPaymentId as pay_<orderPublicId>.
+  if (/^pay_(LM|CHK)-/i.test(ref)) return true;
+  return false;
 }
 
 /**

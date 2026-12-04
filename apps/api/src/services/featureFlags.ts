@@ -83,7 +83,7 @@ export async function getFeatureFlags(db: Db): Promise<FeatureFlagsMap> {
 export async function assertFeatureEnabled(db: Db, key: FeatureFlagKey, message?: string) {
   const flags = await getFeatureFlags(db);
   if (!isFeatureEnabled(flags, key)) {
-    throw new Error(message ?? `Feature “${key}” is turned off by admin`);
+    throw DomainError.forbidden(message ?? `Feature “${key}” is turned off by admin`);
   }
 }
 

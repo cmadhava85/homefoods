@@ -5,12 +5,14 @@ import { formatInrAmount } from "@/lib/money";
 import { uploadSrc } from "@/lib/uploadUrl";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { normalizeAreaName } from "@localmeals/domain";
 import { useAuth } from "@/components/AuthProvider";
 import { useLocale } from "@/components/LocaleProvider";
 import { authFetch, loginPath } from "@/lib/auth";
-import { flagOn, useFeatureFlags } from "@/lib/features";
+import { flagOn, loadFeatureFlags, useFeatureFlags } from "@/lib/features";
 import { friendlyServiceDate } from "@/lib/serviceDate";
+import { readDevicePosition } from "@/lib/geolocation";
 
 type Cook = {
   id: string;
@@ -31,7 +33,12 @@ type Cook = {
   platesThisWeek?: number;
   reviews?: { average: number | null; count: number; public: boolean };
   sponsored?: boolean;
+  distanceKm?: number | null;
+  allVeg?: boolean | null;
+  fulfillmentOffers?: { pickup?: boolean };
 };
+
+type SortKey = "recommended" | "nearest" | "price" | "rating";
 
 function kitchenInitials(name: string) {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -69,6 +76,57 @@ type Recommendation = {
 };
 
 const PIN_KEY = "lm_pin";
+type Meal = "BREAKFAST" | "LUNCH" | "DINNER";
+const MEALS: Array<{ id: Meal; key: "meal.breakfast" | "meal.lunch" | "meal.dinner" }> = [
+  { id: "BREAKFAST", key: "meal.breakfast" },
+  { id: "LUNCH", key: "meal.lunch" },
+  { id: "DINNER", key: "meal.dinner" },
+];
+const PLACE_KEY = "lm_place";
+
+type Area = { name: string; pinCode: string; district: string | null; lat: number | null; lng: number | null };
+
+/** Where we search: a PIN and/or a point (area centre or device location). */
+type Place = { pinCode: string; label: string | null; lat: number | null; lng: number | null };
+
+const hasPin = (p: Place | null): p is Place => !!p && /^\d{6}$/.test(p.pinCode);
+const isSearchable = (p: Place | null): p is Place =>
+  !!p && (/^\d{6}$/.test(p.pinCode) || (p.lat != null && p.lng != null));
+
+function readSavedPlace(): Place | null {
+  try {
+    const raw = localStorage.getItem(PLACE_KEY);
+    const p = raw ? (JSON.parse(raw) as Place) : null;
+    if (p && typeof p.pinCode === "string" && isSearchable(p)) return p;
+    const pin = localStorage.getItem(PIN_KEY);
+    if (pin && /^\d{6}$/.test(pin)) return { pinCode: pin, label: null, lat: null, lng: null };
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+function savePlace(p: Place) {
+  try {
+    localStorage.setItem(PLACE_KEY, JSON.stringify(p));
+    if (hasPin(p)) localStorage.setItem(PIN_KEY, p.pinCode);
+  } catch {
+    /* ignore */
+  }
+}
+
+function areaLabel(a: Area) {
+  return a.district && a.district !== a.name ? `${a.name}, ${a.district}` : a.name;
+}
+
+async function fetchAreas(q: string): Promise<Area[]> {
+  const r = await apiFetch(`/areas?q=${encodeURIComponent(q)}`);
+  if (!r.ok) return [];
+  return ((await r.json()).areas as Area[]) ?? [];
+}
+
+// ~100 m precision is plenty for a 5 km search and avoids sending exact home GPS.
+const round3 = (n: number) => Math.round(n * 1000) / 1000;
 
 export function DiscoverClient() {
   const { user } = useAuth();
@@ -79,7 +137,7 @@ export function DiscoverClient() {
   ) {
     // Prefer localized copy — API openStatusLabel is English-only.
     if (k.orderingOpen) {
-      return t("discover.openBy", { cutoff: k.lunchCutoff ?? "08:00" });
+      return k.lunchCutoff ? t("discover.openBy", { cutoff: k.lunchCutoff }) : t("common.open");
     }
     if (k.nextServiceDate) {
       return t("discover.closedNext", {
@@ -91,14 +149,32 @@ export function DiscoverClient() {
     }
     return t("discover.closedNow");
   }
-  const [pin, setPin] = useState("");
+  const [place, setPlace] = useState<Place | null>(null);
   const [pinDraft, setPinDraft] = useState("");
   const [pinReady, setPinReady] = useState(false);
+  const [suggestions, setSuggestions] = useState<Area[]>([]);
+  const [meal, setMeal] = useState<Meal>("LUNCH");
+  const [vegOnly, setVegOnly] = useState(false);
+  const [openNow, setOpenNow] = useState(false);
+  const [pickupOnly, setPickupOnly] = useState(false);
+  const [sort, setSort] = useState<SortKey>("recommended");
+  const [locating, setLocating] = useState(false);
+  const suggestSeq = useRef(0);
+  const placeRef = useRef(place);
+  placeRef.current = place;
+  const pin = hasPin(place) ? place.pinCode : "";
+  const placeLat = place?.lat ?? null;
+  const placeLng = place?.lng ?? null;
   const [kitchens, setKitchens] = useState<Cook[]>([]);
   const [externalAds, setExternalAds] = useState<ExternalAd[]>([]);
   const [mine, setMine] = useState<MyKitchen[]>([]);
   const flags = useFeatureFlags();
   const recsOn = flagOn(flags, "recommendations_enabled");
+  const byName = flagOn(flags, "area_name_search_enabled");
+  const nearMe = flagOn(flags, "location_search_enabled");
+  const mealSwitchOn = flagOn(flags, "discover_meal_switch_enabled");
+  const filtersOn = flagOn(flags, "discover_filters_enabled");
+  const searchMeal: Meal = mealSwitchOn ? meal : "LUNCH";
   const waitlistOn = flagOn(flags, "area_waitlist_enabled");
   const [recs, setRecs] = useState<Recommendation[]>([]);
   const [waitlisted, setWaitlisted] = useState<string | null>(null);
@@ -108,21 +184,39 @@ export function DiscoverClient() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem(PIN_KEY);
-      if (saved && /^\d{6}$/.test(saved)) {
-        setPin(saved);
-        setPinDraft(saved);
-      }
-    } catch {
-      /* ignore */
-    } finally {
-      setPinReady(true);
+    const saved = readSavedPlace();
+    if (saved) {
+      setPlace(saved);
+      setPinDraft(saved.label ?? saved.pinCode);
     }
+    setPinReady(true);
   }, []);
 
-  const load = useCallback((p: string) => {
-    if (!/^\d{6}$/.test(p)) {
+  // Hand-off from the home page: /discover?q=<area or PIN> or /discover?near=1.
+  const handoffDone = useRef(false);
+  useEffect(() => {
+    if (!pinReady || handoffDone.current) return;
+    handoffDone.current = true;
+    const params = new URLSearchParams(window.location.search);
+    const q = params.get("q")?.trim();
+    const near = params.get("near") === "1";
+    if (!q && !near) return;
+    window.history.replaceState(null, "", window.location.pathname);
+    // Flags start as defaults (all new features off) — wait for the live values.
+    void loadFeatureFlags().then((live) => {
+      if (near && flagOn(live, "location_search_enabled")) void locateFromDevice();
+      else if (q) {
+        setPinDraft(q);
+        void applyPin(q, flagOn(live, "area_name_search_enabled"));
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pinReady]);
+
+  const load = useCallback((p: Place | null, forMeal: Meal, geo: boolean) => {
+    // Without near-me search, look up by PIN only (area picks also carry the area centre).
+    if (p && !geo) p = hasPin(p) ? { ...p, lat: null, lng: null } : null;
+    if (!isSearchable(p)) {
       setLoading(false);
       setKitchens([]);
       setExternalAds([]);
@@ -130,21 +224,30 @@ export function DiscoverClient() {
     }
     setLoading(true);
     setErr(null);
+    const qs = new URLSearchParams();
+    qs.set("meal", forMeal);
+    if (hasPin(p)) qs.set("pin", p.pinCode);
+    if (p.lat != null && p.lng != null) {
+      qs.set("lat", String(p.lat));
+      qs.set("lng", String(p.lng));
+    }
     Promise.all([
-      apiFetch(`/kitchens?pin=${encodeURIComponent(p)}`).then(async (r) => {
+      apiFetch(`/kitchens?${qs}`).then(async (r) => {
         const json = await r.json();
         if (!r.ok) throw new Error(json.error ?? "Could not load kitchens");
         return Array.isArray(json) ? (json as Cook[]) : [];
       }),
-      apiFetch(`/ads?pin=${encodeURIComponent(p)}`)
-        .then(async (r) => {
-          const json = await r.json();
-          if (!r.ok) return [] as ExternalAd[];
-          return json.adsEnabled && Array.isArray(json.external)
-            ? (json.external as ExternalAd[])
-            : [];
-        })
-        .catch(() => [] as ExternalAd[]),
+      hasPin(p)
+        ? apiFetch(`/ads?pin=${encodeURIComponent(p.pinCode)}`)
+            .then(async (r) => {
+              const json = await r.json();
+              if (!r.ok) return [] as ExternalAd[];
+              return json.adsEnabled && Array.isArray(json.external)
+                ? (json.external as ExternalAd[])
+                : [];
+            })
+            .catch(() => [] as ExternalAd[])
+        : Promise.resolve([] as ExternalAd[]),
     ])
       .then(([ks, ads]) => {
         setKitchens(ks);
@@ -156,8 +259,8 @@ export function DiscoverClient() {
 
   useEffect(() => {
     if (!pinReady) return;
-    load(pin);
-  }, [pin, pinReady, load]);
+    load(place, searchMeal, nearMe);
+  }, [place, pinReady, load, searchMeal, nearMe]);
 
   useEffect(() => {
     if (!user || user.role !== "CUSTOMER") {
@@ -170,13 +273,11 @@ export function DiscoverClient() {
         const json = await r.json();
         if (!r.ok || cancelled) return;
         const p = String(json.pinCode ?? "");
-        if (/^\d{6}$/.test(p)) {
-          try {
-            localStorage.setItem(PIN_KEY, p);
-          } catch {
-            /* ignore */
-          }
-          setPin(p);
+        // Account PIN wins unless the saved place is already in that PIN.
+        if (/^\d{6}$/.test(p) && placeRef.current?.pinCode !== p) {
+          const next = { pinCode: p, label: null, lat: null, lng: null };
+          savePlace(next);
+          setPlace(next);
           setPinDraft(p);
         }
       })
@@ -201,7 +302,13 @@ export function DiscoverClient() {
       return;
     }
     let cancelled = false;
-    authFetch("/me/recommendations")
+    const qs = new URLSearchParams();
+    if (pin) qs.set("pin", pin);
+    if (nearMe && placeLat != null && placeLng != null) {
+      qs.set("lat", String(placeLat));
+      qs.set("lng", String(placeLng));
+    }
+    authFetch(`/me/recommendations${qs.size ? `?${qs}` : ""}`)
       .then(async (r) => {
         if (!r.ok || cancelled) return;
         setRecs(((await r.json()).kitchens as Recommendation[]) ?? []);
@@ -210,7 +317,7 @@ export function DiscoverClient() {
     return () => {
       cancelled = true;
     };
-  }, [recsOn, user, pin]);
+  }, [recsOn, user, pin, placeLat, placeLng, nearMe]);
 
   async function joinWaitlist() {
     setWaitlistBusy(true);
@@ -230,25 +337,111 @@ export function DiscoverClient() {
     }
   }
 
-  async function applyPin() {
-    const next = pinDraft.trim();
-    if (!/^\d{6}$/.test(next)) {
-      setPinErr(t("home.pinInvalid"));
+  const visibleKitchens = useMemo(() => {
+    const list = kitchens.filter(
+      (k) =>
+        (!vegOnly || k.allVeg === true) &&
+        (!openNow || k.orderingOpen) &&
+        (!pickupOnly || k.fulfillmentOffers?.pickup === true),
+    );
+    const rating = (k: Cook) => (k.reviews?.public && k.reviews.average != null ? k.reviews.average : -1);
+    const by: Record<SortKey, ((a: Cook, b: Cook) => number) | null> = {
+      recommended: null,
+      nearest: (a, b) => (a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity),
+      price: (a, b) => (a.fromPricePaise ?? Infinity) - (b.fromPricePaise ?? Infinity),
+      rating: (a, b) => rating(b) - rating(a),
+    };
+    const cmp = by[sort];
+    return cmp ? [...list].sort(cmp) : list;
+  }, [kitchens, vegOnly, openNow, pickupOnly, sort]);
+  const filtersActive = vegOnly || openNow || pickupOnly;
+
+  // PIN-only mode: show the saved PIN, not a saved area name the field can't search.
+  useEffect(() => {
+    if (!byName && place && hasPin(place) && pinDraft === place.label) setPinDraft(place.pinCode);
+  }, [byName, place, pinDraft]);
+
+  const draft = pinDraft.trim();
+  const draftIsText = /\D/.test(draft) && normalizeAreaName(draft).length >= 2;
+  useEffect(() => {
+    const seq = ++suggestSeq.current;
+    if (!byName || !draftIsText || draft === place?.label) {
+      setSuggestions([]);
       return;
     }
+    const timer = setTimeout(() => {
+      fetchAreas(draft)
+        .then((areas) => {
+          if (seq === suggestSeq.current) setSuggestions(areas.slice(0, 6));
+        })
+        .catch(() => undefined);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [draft, draftIsText, place?.label, byName]);
+
+  const placeName = place?.label ?? (pin ? `PIN ${pin}` : place ? t("discover.yourLocation") : null);
+  const placeLabel = place?.label && pin ? t("discover.areaWithPin", { area: place.label, pin }) : (placeName ?? "");
+
+  async function applyPin(input?: string, nameSearch = byName) {
+    const raw = (input ?? pinDraft).trim();
+    setPinErr(null);
+    if (/^\d+$/.test(raw) || !raw || !nameSearch) {
+      if (!/^\d{6}$/.test(raw)) {
+        setPinErr(t("home.pinInvalid"));
+        return;
+      }
+      const centre = (await fetchAreas(raw).catch(() => [])).find((a) => a.lat != null && a.lng != null);
+      await commitPlace({ pinCode: raw, label: null, lat: centre?.lat ?? null, lng: centre?.lng ?? null });
+      return;
+    }
+    const matches = await fetchAreas(raw).catch(() => [] as Area[]);
+    const q = normalizeAreaName(raw);
+    const exact = matches.filter((a) => normalizeAreaName(a.name) === q);
+    const pick = exact.length === 1 ? exact[0] : matches.length === 1 ? matches[0] : undefined;
+    if (pick) {
+      await commitArea(pick);
+      return;
+    }
+    setSuggestions(matches.slice(0, 6));
+    setPinErr(matches.length > 0 ? t("discover.areaPick") : t("discover.areaUnknown", { area: raw }));
+  }
+
+  async function commitArea(a: Area) {
+    await commitPlace({ pinCode: a.pinCode, label: a.name, lat: a.lat, lng: a.lng });
+  }
+
+  async function locateFromDevice() {
+    setPinErr(null);
+    setLocating(true);
+    try {
+      const pos = await readDevicePosition();
+      const point = { lat: round3(pos.lat), lng: round3(pos.lng) };
+      const r = await apiFetch(`/areas/nearest?lat=${point.lat}&lng=${point.lng}`);
+      const area = r.ok ? ((await r.json()).area as { name: string; pinCode: string } | null) : null;
+      await commitPlace({ pinCode: area?.pinCode ?? "", label: area?.name ?? null, ...point });
+    } catch (e) {
+      setPinErr(
+        (e as Error).message === "denied"
+          ? t("discover.locationDenied")
+          : t("discover.locationUnavailable"),
+      );
+    } finally {
+      setLocating(false);
+    }
+  }
+
+  async function commitPlace(next: Place) {
     setPinErr(null);
     setErr(null);
-    try {
-      localStorage.setItem(PIN_KEY, next);
-    } catch {
-      /* ignore */
-    }
-    setPin(next);
-    if (user?.role === "CUSTOMER") {
+    setSuggestions([]);
+    setPinDraft(next.label ?? next.pinCode);
+    savePlace(next);
+    setPlace(next);
+    if (user?.role === "CUSTOMER" && hasPin(next)) {
       try {
         const res = await authFetch("/me/profile", {
           method: "PATCH",
-          body: JSON.stringify({ pinCode: next }),
+          body: JSON.stringify({ pinCode: next.pinCode }),
         });
         const json = await res.json();
         if (!res.ok) throw new Error(json.error ?? "Could not save pin");
@@ -263,7 +456,7 @@ export function DiscoverClient() {
       <header className="discover-hero">
         <div className="discover-hero-copy">
           <p className="discover-kicker">
-            {t("discover.areaKicker", { area: pin ? `PIN ${pin}` : t("discover.areaPrompt") })}
+            {t("discover.areaKicker", { area: placeName ?? t("discover.areaPrompt") })}
           </p>
           <h1>{t("discover.title")}</h1>
           <p className="discover-lead">{t("discover.lead")}</p>
@@ -275,26 +468,67 @@ export function DiscoverClient() {
             }}
           >
             <label>
-              <span className="muted">{t("discover.yourPin")}</span>
+              <span className="muted">{t(byName ? "discover.yourArea" : "discover.yourPin")}</span>
               <input
                 type="text"
-                inputMode="numeric"
-                maxLength={20}
-                placeholder={t("discover.pinPlaceholder")}
+                inputMode={byName ? "text" : "numeric"}
+                autoComplete="off"
+                maxLength={40}
+                placeholder={t(byName ? "discover.pinPlaceholder" : "discover.pinPlaceholderShort")}
                 value={pinDraft}
                 onChange={(e) => {
                   setPinDraft(e.target.value);
                   if (pinErr) setPinErr(null);
                 }}
-                aria-label={t("discover.yourPin")}
+                aria-label={t(byName ? "discover.yourArea" : "discover.yourPin")}
                 aria-invalid={pinErr ? true : undefined}
                 aria-describedby={pinErr ? "discover-pin-error" : undefined}
               />
             </label>
             <button className="btn sm" type="submit">
-              {pin ? t("common.update") : t("discover.noPinCta")}
+              {place ? t("common.update") : t("discover.noPinCta")}
             </button>
+            {nearMe ? (
+              <button
+                className="btn sm secondary"
+                type="button"
+                disabled={locating}
+                onClick={() => void locateFromDevice()}
+              >
+                {locating ? t("discover.locating") : t("discover.useLocation")}
+              </button>
+            ) : null}
           </form>
+          {mealSwitchOn ? (
+            <div className="seg discover-meal" role="group" aria-label={t("discover.mealFilter")}>
+              {MEALS.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  className={meal === m.id ? "on" : ""}
+                  aria-pressed={meal === m.id}
+                  onClick={() => setMeal(m.id)}
+                >
+                  {t(m.key)}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          {suggestions.length > 0 ? (
+            <ul className="discover-area-suggestions" aria-label={t("discover.areaSuggestions")}>
+              {suggestions.map((a) => (
+                <li key={`${a.name}|${a.pinCode}`}>
+                  <button
+                    type="button"
+                    className="discover-area-chip"
+                    onClick={() => void commitArea(a)}
+                  >
+                    {t("discover.areaWithPin", { area: areaLabel(a), pin: a.pinCode })}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </div>
       </header>
 
@@ -402,18 +636,20 @@ export function DiscoverClient() {
         </section>
       ) : null}
 
-      {!loading && !err && !pin ? (
+      {!loading && !err && !place ? (
         <div className="card empty-card" role="status">
           <h2>{t("discover.noPinTitle")}</h2>
           <p className="muted">{t("discover.noPinHint")}</p>
         </div>
       ) : null}
 
-      {!loading && !err && pin && kitchens.length === 0 ? (
+      {!loading && !err && place && kitchens.length === 0 ? (
         <div className="card empty-card">
-          <h2>{t("discover.emptyTitle", { pin })}</h2>
-          <p className="muted">{t("discover.emptyHint", { pin })}</p>
-          {waitlistOn ? (
+          <h2>{t("discover.emptyTitle", { pin: placeLabel })}</h2>
+          <p className="muted">
+            {pin ? t("discover.emptyHint", { pin }) : t("discover.locationOutside")}
+          </p>
+          {waitlistOn && pin ? (
             waitlisted === pin ? (
               <p className="ok" role="status">{t("growth.waitlistDone", { pin })}</p>
             ) : user?.role === "CUSTOMER" ? (
@@ -434,13 +670,63 @@ export function DiscoverClient() {
         </div>
       ) : null}
 
+      {filtersOn && kitchens.length > 0 ? (
+        <div className="discover-filters" role="group" aria-label={t("discover.filters")}>
+          {(
+            [
+              ["vegOnly", vegOnly, setVegOnly, "discover.filterVeg"],
+              ["openNow", openNow, setOpenNow, "discover.filterOpen"],
+              ["pickup", pickupOnly, setPickupOnly, "discover.filterPickup"],
+            ] as const
+          ).map(([id, on, set, key]) => (
+            <button
+              key={id}
+              type="button"
+              className={`discover-filter-chip${on ? " on" : ""}`}
+              aria-pressed={on}
+              onClick={() => set(!on)}
+            >
+              {t(key)}
+            </button>
+          ))}
+          <label className="discover-sort">
+            <span className="muted">{t("discover.sortBy")}</span>
+            <select value={sort} onChange={(e) => setSort(e.target.value as SortKey)}>
+              <option value="recommended">{t("discover.sortRecommended")}</option>
+              {kitchens.some((k) => typeof k.distanceKm === "number") ? (
+                <option value="nearest">{t("discover.sortNearest")}</option>
+              ) : null}
+              <option value="price">{t("discover.sortPrice")}</option>
+              <option value="rating">{t("discover.sortRating")}</option>
+            </select>
+          </label>
+        </div>
+      ) : null}
+
+      {kitchens.length > 0 && visibleKitchens.length === 0 && filtersActive ? (
+        <div className="card empty-card" role="status">
+          <p className="muted">{t("discover.noFilterMatches")}</p>
+          <button
+            type="button"
+            className="btn sm secondary"
+            onClick={() => {
+              setVegOnly(false);
+              setOpenNow(false);
+              setPickupOnly(false);
+            }}
+          >
+            {t("discover.clearFilters")}
+          </button>
+        </div>
+      ) : null}
+
       <div className="discover-grid">
-        {kitchens.map((k, i) => {
+        {visibleKitchens.map((k, i) => {
           const portrait = uploadSrc(k.photoUrl) || uploadSrc(k.coverImageUrl);
           return (
           <Link
             key={k.id}
-            href={`/kitchen/${k.slugHandle}`}
+            href={`/kitchen/${k.slugHandle}${searchMeal === "LUNCH" ? "" : `?meal=${searchMeal}`}`}
             className={`kitchen-tile${k.sponsored ? " sponsored" : ""}`}
             style={{ animationDelay: `${i * 70}ms` }}
           >
@@ -482,6 +768,9 @@ export function DiscoverClient() {
                   <li>{k.cuisineTags.slice(0, 3).join(" · ")}</li>
                 ) : null}
                 <li>{openLabel(k)}</li>
+                {typeof k.distanceKm === "number" ? (
+                  <li>{t("discover.distance", { km: k.distanceKm.toFixed(1).replace(/\.0$/, "") })}</li>
+                ) : null}
                 {typeof k.fromPricePaise === "number" && k.fromPricePaise > 0 ? (
                   <li>{t("discover.fromPrice", { amount: formatInrAmount(k.fromPricePaise) })}</li>
                 ) : null}

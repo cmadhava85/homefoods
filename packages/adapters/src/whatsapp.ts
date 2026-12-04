@@ -8,11 +8,34 @@ export type WhatsAppTemplate = {
   bodyParams?: string[];
 };
 
+export type WhatsAppReplyButton = {
+  id: string;
+  title: string;
+};
+
+export type WhatsAppListRow = {
+  id: string;
+  title: string;
+  description?: string;
+};
+
+export type WhatsAppList = {
+  buttonText: string;
+  sections: Array<{
+    title?: string;
+    rows: WhatsAppListRow[];
+  }>;
+};
+
 export type WhatsAppMessage = {
   to: string;
   /** Free-form body (inside 24h customer-care window). Ignored if `template` is set. */
   body: string;
   buttons?: string[];
+  /** Short visible labels with full action IDs, for contextual reply buttons. */
+  replyButtons?: WhatsAppReplyButton[];
+  /** A WhatsApp interactive list, limited to ten rows total by Meta. */
+  list?: WhatsAppList;
   /** Utility/marketing template for outbound outside the 24h window. */
   template?: WhatsAppTemplate;
 };
@@ -106,36 +129,128 @@ export class MetaWhatsAppProvider implements WhatsAppProvider {
         },
       };
     } else {
-      const buttons = (message.buttons ?? [])
-        .map((t) => t.trim())
-        .filter(Boolean)
-        .slice(0, 3);
-      payload =
-        buttons.length > 0
-          ? {
-              messaging_product: "whatsapp",
-              to,
-              type: "interactive",
-              interactive: {
-                type: "button",
-                body: { text: message.body.slice(0, 1024) },
-                action: {
-                  buttons: buttons.map((title, i) => ({
-                    type: "reply",
-                    reply: {
-                      id: `btn_${i}_${title}`.slice(0, 256),
-                      title: title.slice(0, 20),
-                    },
+      if (message.list && (message.buttons?.length || message.replyButtons?.length)) {
+        throw new Error("WhatsApp interactive list cannot be combined with reply buttons");
+      }
+      if (message.buttons?.length && message.replyButtons?.length) {
+        throw new Error("Use either WhatsApp buttons or replyButtons, not both");
+      }
+      if (message.list) {
+        const rows = message.list.sections.flatMap((section) => section.rows);
+        if (
+          !rows.length ||
+          rows.length > 10 ||
+          message.list.buttonText.trim().length === 0 ||
+          message.list.buttonText.length > 20 ||
+          message.list.sections.some(
+            (section) =>
+              !section.rows.length ||
+              (section.title != null && section.title.length > 24) ||
+              section.rows.some(
+                (row) =>
+                  !row.id.trim() ||
+                  row.id.length > 200 ||
+                  !row.title.trim() ||
+                  row.title.length > 24 ||
+                  (row.description != null && row.description.length > 72),
+              ),
+          )
+        ) {
+          throw new Error("WhatsApp interactive list does not meet Meta size limits");
+        }
+        payload = {
+          messaging_product: "whatsapp",
+          to,
+          type: "interactive",
+          interactive: {
+            type: "list",
+            body: { text: message.body.slice(0, 1024) },
+            action: {
+              button: message.list.buttonText,
+              sections: message.list.sections.map((section) => ({
+                ...(section.title ? { title: section.title } : {}),
+                rows: section.rows.map((row) => ({
+                  id: row.id,
+                  title: row.title,
+                  ...(row.description ? { description: row.description } : {}),
+                })),
+              })),
+            },
+          },
+        };
+      } else if (!message.replyButtons?.length && (message.buttons ?? []).filter((t) => t.trim()).length > 3) {
+        // More than 3 quick replies: a list keeps every option instead of silently dropping some.
+        const options = (message.buttons ?? []).map((t) => t.trim()).filter(Boolean).slice(0, 10);
+        payload = {
+          messaging_product: "whatsapp",
+          to,
+          type: "interactive",
+          interactive: {
+            type: "list",
+            body: { text: message.body.slice(0, 1024) },
+            action: {
+              button: "Options",
+              sections: [
+                {
+                  rows: options.map((title, i) => ({
+                    id: `btn_${i}_${title}`.slice(0, 200),
+                    title: title.slice(0, 24),
                   })),
                 },
-              },
-            }
-          : {
-              messaging_product: "whatsapp",
-              to,
-              type: "text",
-              text: { preview_url: false, body: message.body.slice(0, 4096) },
-            };
+              ],
+            },
+          },
+        };
+      } else {
+        const buttons = (message.buttons ?? [])
+          .map((t) => t.trim())
+          .filter(Boolean)
+          .slice(0, 3);
+        const replyButtons = message.replyButtons ?? [];
+        if (replyButtons.length > 3) {
+          throw new Error("WhatsApp supports at most three reply buttons");
+        }
+        if (
+          replyButtons.some(
+            (button) =>
+              !button.id.trim() ||
+              button.id.length > 256 ||
+              !button.title.trim() ||
+              button.title.length > 20,
+          )
+        ) {
+          throw new Error("WhatsApp reply button does not meet Meta size limits");
+        }
+        const interactiveButtons = replyButtons.length
+          ? replyButtons.map((button) => ({ id: button.id, title: button.title }))
+          : buttons.map((title, i) => ({
+              id: `btn_${i}_${title}`.slice(0, 256),
+              title: title.slice(0, 20),
+            }));
+        payload =
+          interactiveButtons.length > 0
+            ? {
+                messaging_product: "whatsapp",
+                to,
+                type: "interactive",
+                interactive: {
+                  type: "button",
+                  body: { text: message.body.slice(0, 1024) },
+                  action: {
+                    buttons: interactiveButtons.map(({ id, title }) => ({
+                      type: "reply",
+                      reply: { id, title },
+                    })),
+                  },
+                },
+              }
+            : {
+                messaging_product: "whatsapp",
+                to,
+                type: "text",
+                text: { preview_url: false, body: message.body.slice(0, 4096) },
+              };
+      }
     }
 
     const { fetchWithTimeout, UpstreamHttpError } = await import("./fetchWithTimeout.js");
@@ -160,7 +275,9 @@ export class MetaWhatsAppProvider implements WhatsAppProvider {
       if (body.error?.message) {
         throw new Error(formatMetaError(body.error));
       }
-      return { messageId: body.messages?.[0]?.id ?? `wa_meta_${Date.now()}` };
+      const messageId = body.messages?.[0]?.id;
+      if (!messageId) throw new Error("Meta accepted no message id; delivery is unconfirmed");
+      return { messageId };
     } catch (err) {
       if (err instanceof UpstreamHttpError) {
         // Preserve Meta (#code) text so isNonRetryableWhatsAppError can park allowlist failures.
@@ -250,6 +367,9 @@ export type WhatsAppIntent =
   | "SAVE_ADDRESS"
   | "LANGUAGE"
   | "PICK"
+  | "CHECKOUT_CONFIRM"
+  | "CHECKOUT_EDIT"
+  | "CHECKOUT_BACK"
   | "FAMILY"
   | "FAMILY_ACCEPT"
   | "REVIEW"
@@ -269,6 +389,7 @@ export type WhatsAppIntent =
   | "COOK_MENU_SKIP"
   | "COOK_MENU_PHOTO"
   | "COOK_CANCEL_LIST"
+  | "AREA"
   | "UNKNOWN";
 
 export type WaAddressLabel = "HOME" | "OFFICE" | "OTHER";
@@ -288,6 +409,73 @@ export function parsePickNumber(text: string): number | undefined {
   return Number(m[1]);
 }
 
+/**
+ * Tamil / Tanglish command words → the English command the bot understands. Only the leading
+ * words are rewritten; anything after (an order id like LM-1234, a number) is kept.
+ * Longer phrases first so "ரத்து செய்" wins over "ரத்து".
+ */
+const WA_COMMAND_ALIASES: ReadonlyArray<readonly [string, string]> = [
+  // Customer
+  ["என் ஆர்டர்கள்", "orders"],
+  ["என் ஆர்டர்", "orders"],
+  ["ஆர்டர்கள்", "orders"],
+  ["en orders", "orders"],
+  ["en order", "orders"],
+  ["ஆர்டர்", "order"],
+  ["ரத்து செய்", "cancel"],
+  ["ரத்து", "cancel"],
+  ["rathu pannu", "cancel"],
+  ["rathu", "cancel"],
+  ["cancel pannu", "cancel"],
+  ["பணம் செலுத்து", "pay"],
+  ["பணம் கட்டு", "pay"],
+  ["panam kattu", "pay"],
+  ["pay pannu", "pay"],
+  ["உறுதி செய்", "confirm"],
+  ["உறுதி", "confirm"],
+  ["confirm pannu", "confirm"],
+  ["முகவரி", "addresses"],
+  ["mugavari", "addresses"],
+  ["இன்றைய மெனு", "menu"],
+  ["enna saapadu", "menu"],
+  ["udhavi", "help"],
+  ["uthavi", "help"],
+  ["பின்செல்", "back"],
+  ["மாற்று", "change"],
+  // Cook
+  ["நிலை", "status"],
+  ["nilai", "status"],
+  ["ஏற்றுக்கொள்", "accept"],
+  ["ஏற்று", "accept"],
+  ["நிராகரி", "decline"],
+  ["சமைக்கிறேன்", "cooking"],
+  ["சமையல்", "cooking"],
+  ["samayal", "cooking"],
+  ["பேக் ஆச்சு", "packed"],
+  ["பேக்", "packed"],
+  ["pack aachu", "packed"],
+  ["அனுப்பியாச்சு", "dispatched"],
+  ["அனுப்பு", "dispatched"],
+  ["anuppiyaachu", "dispatched"],
+  ["கொடுத்தாச்சு", "delivered"],
+  ["டெலிவரி ஆச்சு", "delivered"],
+  ["kuduthaachu", "delivered"],
+  ["delivery aachu", "delivered"],
+];
+
+export function canonicalWaCommand(text: string): string {
+  const trimmed = text.trim();
+  const lower = trimmed.toLowerCase();
+  for (const [alias, command] of WA_COMMAND_ALIASES) {
+    if (!lower.startsWith(alias)) continue;
+    const rest = trimmed.slice(alias.length);
+    if (rest && !/^[\s:\-]/.test(rest)) continue;
+    const tail = rest.replace(/^[\s:\-]+/, "");
+    return tail ? `${command} ${tail}` : command;
+  }
+  return text;
+}
+
 function normalizeWaIntentText(text: string): string {
   return text
     .trim()
@@ -304,6 +492,10 @@ export function parseWhatsAppIntent(text: string): {
   // Guided checkout: reply with a single digit
   if (parsePickNumber(text) != null) {
     return { intent: "PICK", raw: text };
+  }
+  // Customer area / PIN for kitchen search ("Area Medavakkam", "PIN 600129", "600129", "பகுதி …")
+  if (parseAreaCommand(text).matched) {
+    return { intent: "AREA", raw: text };
   }
   // Marketing opt-out / opt-in (Meta-style STOP / START)
   if (
@@ -359,7 +551,7 @@ export function parseWhatsAppIntent(text: string): {
     return { intent: "MENU", raw: text };
   }
   // Cook kitchen ops (before customer Menu/Order)
-  if (t === "status" || t === "desk" || t === "kitchen status") {
+  if (t === "status" || t === "desk" || t === "kitchen status" || /^(status|desk) \d{1,2}$/.test(t)) {
     return { intent: "COOK_STATUS", raw: text };
   }
   if (
@@ -390,16 +582,16 @@ export function parseWhatsAppIntent(text: string): {
   if (t.startsWith("decline") || t.startsWith("reject")) {
     return { intent: "COOK_LATE_DECLINE", raw: text };
   }
-  if (t === "cooking" || t === "start cooking" || t === "mark cooking") {
+  if (/^(?:cook(?:ing)?|start cooking|mark cooking)(?:\s|$)/.test(t)) {
     return { intent: "COOK_COOKING", raw: text };
   }
-  if (t === "packed" || t === "mark packed" || t === "pack") {
+  if (/^(?:pack(?:ed)?|mark packed)(?:\s|$)/.test(t)) {
     return { intent: "COOK_PACK", raw: text };
   }
-  if (t === "dispatched" || t === "mark dispatched" || t === "dispatch") {
+  if (/^(?:ship|dispatch(?:ed)?|mark dispatched)(?:\s|$)/.test(t)) {
     return { intent: "COOK_DISPATCH", raw: text };
   }
-  if (t.startsWith("delivered") || t.startsWith("deliver ")) {
+  if (t.startsWith("delivered") || t.startsWith("deliver ") || t.startsWith("done ")) {
     return { intent: "COOK_DELIVER", raw: text };
   }
   // Cook menu posting (before customer Menu)
@@ -430,6 +622,20 @@ export function parseWhatsAppIntent(text: string): {
     t === "cancels"
   ) {
     return { intent: "COOK_CANCEL_LIST", raw: text };
+  }
+  if (
+    t === "confirm" ||
+    t === "confirm order" ||
+    t === "confirm & pay" ||
+    t === "confirm and pay"
+  ) {
+    return { intent: "CHECKOUT_CONFIRM", raw: text };
+  }
+  if (t === "edit order" || t === "change order" || t === "change") {
+    return { intent: "CHECKOUT_EDIT", raw: text };
+  }
+  if (t === "back" || t === "go back") {
+    return { intent: "CHECKOUT_BACK", raw: text };
   }
   // Order / Late before Menu so "Order …" never matches menu
   if (t.startsWith("late") || t.includes("late order")) return { intent: "LATE", raw: text };
@@ -488,8 +694,24 @@ export function parseWhatsAppIntent(text: string): {
 
 /** Parse "Delivered LM-1234" or "deliver LM-1234". */
 export function parseDeliverCommand(text: string): { publicId?: string } {
-  const m = text.trim().match(/^deliver(?:ed)?\s+(LM-[A-Z0-9]+)/i);
+  const m = text.trim().match(/^(?:deliver(?:ed)?|done)\s+(LM-[A-Z0-9]+)/i);
   return { publicId: m?.[1]?.toUpperCase() };
+}
+
+/** Parse a per-order kitchen action or an explicitly count-confirmed batch action. */
+export function parseCookOrderAction(
+  text: string,
+): { mode: "ORDER"; publicId: string } | { mode: "ALL"; count: number } | undefined {
+  const match = text.trim().match(
+    /^(?:cook(?:ing)?|start cooking|mark cooking|pack(?:ed)?|mark packed|ship|dispatch(?:ed)?|mark dispatched)\s+(?:all\s+(\d+)|(LM-[A-Z0-9]+))$/i,
+  );
+  if (match?.[1]) {
+    const count = Number(match[1]);
+    return Number.isSafeInteger(count) && count > 0 ? { mode: "ALL", count } : undefined;
+  }
+  return match?.[2]
+    ? { mode: "ORDER", publicId: match[2].toUpperCase() }
+    : undefined;
 }
 
 /** Parse "Accept LM-1234" / "Approve late LM-1234". */
@@ -509,6 +731,21 @@ export function parsePayCommand(text: string): { publicId?: string; checkoutId?:
 }
 
 /** Parse "Follow csk-homemade-delights" / "Unfollow csk-homemade-delights". */
+const AREA_COMMAND =
+  /^(?:my\s+area(?:\s+is)?|change\s+area|set\s+area|area|pin\s*code|pincode|pin|location|பகுதி|இடம்|ஏரியா)(?=$|[\s:\-])\s*[:\-]?\s*(.*)$/iu;
+
+/**
+ * "Area Medavakkam" / "PIN 600129" / "600129" / "பகுதி நன்மங்கலம்" / "change area".
+ * `query` is empty when the customer only asked to change area.
+ */
+export function parseAreaCommand(text: string): { matched: boolean; query: string } {
+  const raw = text.trim().replace(/\s+/g, " ");
+  if (/^\d{6}$/.test(raw)) return { matched: true, query: raw };
+  const m = raw.match(AREA_COMMAND);
+  if (!m) return { matched: false, query: "" };
+  return { matched: true, query: (m[1] ?? "").trim().slice(0, 80) };
+}
+
 export function parseFollowCommand(text: string): { slug?: string } {
   const m = text.trim().match(/^(?:un)?follow(?:\s+([a-z0-9-]+))?$/i);
   return { slug: m?.[1]?.toLowerCase() };
@@ -773,7 +1010,14 @@ export type WaInboundMessage = {
   locale?: string;
   /** Meta Cloud API message id (`wamid.…`) for inbound dedupe. */
   messageId?: string;
+  /** "Share location" pin from the customer. */
+  location?: { lat: number; lng: number };
+  /** Voice note / video / document / sticker / contact — the bot replies with a hint. */
+  unsupportedType?: string;
 };
+
+/** Message types we answer with a "please type or tap" hint (reactions stay silent). */
+const UNSUPPORTED_REPLY_TYPES = new Set(["audio", "voice", "video", "document", "sticker", "contacts"]);
 
 /** Download Meta media by id → bytes (real WA only). */
 export async function downloadWhatsAppMedia(
@@ -805,6 +1049,7 @@ export async function downloadWhatsAppMedia(
 
 /** Extract inbound text/image from Meta Cloud API or local simulator body. */
 export function extractInboundWhatsApp(body: unknown): WaInboundMessage {
+  if (!body || typeof body !== "object") return {};
   const b = body as {
     from?: string;
     text?: string;
@@ -812,6 +1057,8 @@ export function extractInboundWhatsApp(body: unknown): WaInboundMessage {
     imageUrl?: string;
     imageBase64?: string;
     mimeType?: string;
+    lat?: number;
+    lng?: number;
     entry?: Array<{
       changes?: Array<{
         value?: {
@@ -821,6 +1068,7 @@ export function extractInboundWhatsApp(body: unknown): WaInboundMessage {
             type?: string;
             text?: { body?: string };
             image?: { id?: string; mime_type?: string; caption?: string };
+            location?: { latitude?: number; longitude?: number };
             interactive?: {
               button_reply?: { title?: string; id?: string };
               list_reply?: { title?: string; id?: string };
@@ -832,7 +1080,10 @@ export function extractInboundWhatsApp(body: unknown): WaInboundMessage {
     }>;
   };
 
-  const normFrom = (f: string) => (f.startsWith("+") ? f : `+${f}`);
+  const normFrom = (f: string) => {
+    if (typeof f !== "string" || !f.trim()) throw new Error("WhatsApp message has no sender");
+    return f.startsWith("+") ? f : `+${f}`;
+  };
   const locale =
     typeof b.locale === "string" && b.locale.trim() ? b.locale.trim() : undefined;
 
@@ -847,6 +1098,10 @@ export function extractInboundWhatsApp(body: unknown): WaInboundMessage {
         mimeType: b.mimeType ?? "image/jpeg",
       },
     };
+  }
+
+  if (b.from && typeof b.lat === "number" && typeof b.lng === "number") {
+    return { from: normFrom(b.from), location: { lat: b.lat, lng: b.lng }, ...(locale ? { locale } : {}) };
   }
 
   if (b.from && b.text) {
@@ -872,16 +1127,69 @@ export function extractInboundWhatsApp(body: unknown): WaInboundMessage {
       },
     };
   }
+  const lat = Number(msg.location?.latitude);
+  const lng = Number(msg.location?.longitude);
+  if (msg.type === "location" && Number.isFinite(lat) && Number.isFinite(lng)) {
+    return { from, ...(messageId ? { messageId } : {}), location: { lat, lng } };
+  }
+  if (msg.type && UNSUPPORTED_REPLY_TYPES.has(msg.type)) {
+    return { from, ...(messageId ? { messageId } : {}), unsupportedType: msg.type };
+  }
   const buttonId =
     msg.interactive?.button_reply?.id ?? msg.interactive?.list_reply?.id;
   // Outbound ids are `btn_{i}_{title}` — recover title if Meta omits it.
   const fromButtonId = buttonId?.replace(/^btn_\d+_/, "").trim() || undefined;
   const text =
     msg.text?.body ??
+    fromButtonId ??
     msg.interactive?.button_reply?.title ??
     msg.interactive?.list_reply?.title ??
-    fromButtonId ??
     msg.button?.text ??
     msg.button?.payload;
   return { from, text, ...(messageId ? { messageId } : {}) };
+}
+
+export type WaDeliveryStatus = {
+  messageId: string;
+  status: string;
+  recipientMobile?: string;
+  eventTimestamp?: string;
+  errors?: unknown[];
+};
+
+/** Meta can batch multiple entries, changes, messages and delivery receipts in one request. */
+export function extractWhatsAppWebhook(body: unknown): {
+  messages: WaInboundMessage[];
+  statuses: WaDeliveryStatus[];
+} {
+  const record = (value: unknown): Record<string, unknown> =>
+    value && typeof value === "object" ? value as Record<string, unknown> : {};
+  const b = record(body);
+  if (b.from) return { messages: [extractInboundWhatsApp(body)], statuses: [] };
+  const messages: WaInboundMessage[] = [];
+  const statuses: WaDeliveryStatus[] = [];
+  for (const entry of Array.isArray(b.entry) ? b.entry : []) {
+    const changes = record(entry).changes;
+    for (const change of Array.isArray(changes) ? changes : []) {
+      const value = record(record(change).value);
+      for (const message of Array.isArray(value.messages) ? value.messages : []) {
+        messages.push(extractInboundWhatsApp({ entry: [{ changes: [{ value: { messages: [message] } }] }] }));
+      }
+      for (const raw of Array.isArray(value.statuses) ? value.statuses : []) {
+        const status = record(raw);
+        if (typeof status.id !== "string" || !status.id || typeof status.status !== "string" ||
+            !["sent", "delivered", "read", "failed", "deleted"].includes(status.status)) {
+          throw new Error("Invalid WhatsApp delivery status");
+        }
+        statuses.push({
+          messageId: status.id,
+          status: status.status,
+          ...(typeof status.recipient_id === "string" ? { recipientMobile: `+${status.recipient_id.replace(/^\+/, "")}` } : {}),
+          ...(typeof status.timestamp === "string" ? { eventTimestamp: status.timestamp } : {}),
+          ...(Array.isArray(status.errors) ? { errors: status.errors } : {}),
+        });
+      }
+    }
+  }
+  return { messages, statuses };
 }

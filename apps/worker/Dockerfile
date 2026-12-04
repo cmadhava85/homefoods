@@ -38,7 +38,8 @@ RUN OMIT_OPT=$([ "$WITH_OTEL" = "true" ] || echo "--omit=optional") \
  && npm cache clean --force
 
 FROM node:22-alpine
-RUN apk add --no-cache tzdata
+# Pick up Alpine security fixes (busybox / openssl) so Trivy HIGH/CRITICAL stays clean.
+RUN apk upgrade --no-cache && apk add --no-cache tzdata
 WORKDIR /app
 ENV NODE_ENV=production
 ENV TZ=Asia/Kolkata

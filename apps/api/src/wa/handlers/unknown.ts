@@ -6,20 +6,35 @@ export async function handleUnknown(s: WaSession): Promise<object> {
 
   return await waSafe("UNKNOWN", async () => {
     const cookSender = await findCookByMobile(db, mobile);
+    let waMenuOn = true;
+    if (cookSender) {
+      const { getFeatureFlags } = await import("../../services/featureFlags.js");
+      const { isFeatureEnabled } = await import("@localmeals/domain");
+      const flags = await getFeatureFlags(db);
+      waMenuOn = isFeatureEnabled(flags, "cook_wa_menu_enabled");
+    }
     await wa.send({
       to: from,
       body: cookSender
-        ? [
-            `👩‍🍳 ${cookSender.kitchenName} — WhatsApp kitchen`,
-            "Status — paid queue + late / cancel waiting",
-            "Late requests · Cancel requests — Accept / Decline",
-            "Add Sambar rice 80 — post today’s lunch",
-            "Cooking → Packed → Dispatched · Delivered LM-…",
-          ].join("\n")
+        ? `${wt("wa.cookWelcome")}\n\n${cookSender.kitchenName}`
         : wt("wa.unknownCustomer"),
-      buttons: cookSender
-        ? ["Status", "Cancel requests", "My menu"]
-        : ["Menu", "Orders", "Week csk-homemade-delights"],
+      replyButtons: cookSender
+        ? waMenuOn
+          ? [
+              { id: "Status", title: "Kitchen desk" },
+              { id: "My menu", title: "My menu" },
+              { id: "Menu", title: wt("wa.customerMenu") },
+            ]
+          : [
+              { id: "Status", title: "Kitchen desk" },
+              { id: "Cancel requests", title: "Requests" },
+              { id: "Menu", title: wt("wa.customerMenu") },
+            ]
+        : [
+            { id: "Menu", title: wt("wa.button.browseMenu") },
+            { id: "Orders", title: wt("wa.button.myOrders") },
+            { id: "Help", title: wt("wa.button.help") },
+          ],
     });
     return { ok: true, intent: "UNKNOWN", replies: replies() };
   });

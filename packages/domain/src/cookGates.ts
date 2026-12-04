@@ -53,3 +53,25 @@ export function assertCanAcceptPaidOrders(cook: CookGateInput): void {
     );
   }
 }
+
+export type CookApplicationState = "MISSING_DOCS" | "IN_REVIEW" | "REJECTED" | "SUSPENDED" | "LIVE";
+export type CookApplicationMissing = "FSSAI" | "PAYOUT";
+
+/** Where an enrollment stands and what the cook still has to send (shown on WhatsApp / web). */
+export function cookApplicationStatus(cook: {
+  onboardingStatus: string;
+  isActive: boolean;
+  fssaiNumber?: string | null;
+  payoutUpiId?: string | null;
+  payoutAccountNote?: string | null;
+  payoutBeneficiaryRef?: string | null;
+}): { state: CookApplicationState; missing: CookApplicationMissing[] } {
+  if (cook.onboardingStatus === "LIVE") return { state: cook.isActive ? "LIVE" : "SUSPENDED", missing: [] };
+  if (cook.onboardingStatus === "REJECTED") return { state: "REJECTED", missing: [] };
+  const missing: CookApplicationMissing[] = [];
+  if (!cook.fssaiNumber?.trim()) missing.push("FSSAI");
+  if (!cook.payoutUpiId?.trim() && !cook.payoutAccountNote?.trim() && !cook.payoutBeneficiaryRef?.trim()) {
+    missing.push("PAYOUT");
+  }
+  return { state: missing.length ? "MISSING_DOCS" : "IN_REVIEW", missing };
+}

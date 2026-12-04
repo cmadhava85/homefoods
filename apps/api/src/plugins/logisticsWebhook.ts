@@ -4,9 +4,8 @@ import {
   normalizeLogisticsWebhookPayload,
   verifyLogisticsWebhookAuth,
 } from "@localmeals/adapters";
-import { bindTrace, LogEvent } from "@localmeals/observability";
 import { sendCaughtError } from "../httpErrors.js";
-import { applyPartnerShipmentUpdate } from "../services/partnerLogistics.js";
+import { receiveWebhook } from "../services/webhookInbox.js";
 import { LogisticsWebhookBody } from "./logisticsWebhook.contract.js";
 
 /**
@@ -29,42 +28,18 @@ export async function logisticsWebhook(app: FastifyInstance, opts: { db: Db }) {
       return reply.code(auth.status).send({ error: auth.error });
     }
 
-    const shape = LogisticsWebhookBody.safeParse(req.body);
-    if (!shape.success) {
-      req.log.warn(
-        {
-          event: LogEvent.WEBHOOK_HANDLER_FAILED,
-          provider: "logistics",
-          reason: "body_shape",
-          issues: shape.error.issues.slice(0, 5),
-        },
-        "logistics webhook body shape unexpected — continuing after auth OK",
-      );
-    }
-
     try {
-      const event = normalizeLogisticsWebhookPayload(req.body);
-      const order = await applyPartnerShipmentUpdate(db, event);
-      const traceId = event.traceId?.trim() || order.traceId?.trim();
-      if (traceId) {
-        bindTrace({
-          traceId,
-          publicId: order.publicId,
-          customerMobile: order.customerMobile,
-          cookId: order.cookId,
-          orderId: order.id,
-          status: order.status,
-          mealType: order.mealType,
-          serviceDate: order.serviceDate,
-        });
-      }
-      return {
+      normalizeLogisticsWebhookPayload(req.body);
+      LogisticsWebhookBody.parse(req.body);
+      const receipt = await receiveWebhook(db, "logistics", rawBody);
+      req.log.info(
+        { provider: "logistics", webhookId: receipt.id, status: receipt.status },
+        "logistics callback durably accepted",
+      );
+      return reply.code(200).send({
         ok: true,
-        publicId: order.publicId,
-        status: order.status,
-        partnerShipmentId: order.partnerShipmentId,
-        ...(traceId ? { traceId } : {}),
-      };
+        queued: receipt.status !== "PROCESSED",
+      });
     } catch (e) {
       return sendCaughtError(reply, e);
     }

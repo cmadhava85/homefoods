@@ -11,6 +11,7 @@ type CookDeskHeroProps = {
   intakePaused: boolean;
   togglingPause: boolean;
   onTogglePause: () => void;
+  showIntakePause?: boolean;
   lateOrdersEnabled: boolean;
   latePlatformEnabled: boolean;
   togglingLate: boolean;
@@ -31,6 +32,7 @@ export function CookDeskHero({
   intakePaused,
   togglingPause,
   onTogglePause,
+  showIntakePause = true,
   lateOrdersEnabled,
   latePlatformEnabled,
   togglingLate,
@@ -99,22 +101,24 @@ export function CookDeskHero({
         {partnerActive ? t("cook.partnerActive") : t("cook.selfDelivery")} · WA →{" "}
         <strong>{cookMobile}</strong>
       </p>
-      <div className="cook-pause-row">
-        <button
-          type="button"
-          className={`cook-toggle ${intakePaused ? "on tone-warn" : "on tone-go"}`}
-          role="switch"
-          aria-checked={!intakePaused}
-          disabled={togglingPause}
-          onClick={onTogglePause}
-        >
-          <span className="cook-toggle-knob" aria-hidden />
-          <span className="cook-toggle-text">
-            {intakePaused ? t("cook.pauseOn") : t("cook.pauseOff")}
-          </span>
-        </button>
-        <p className="muted cook-pause-help">{t("cook.pauseTodayHelp")}</p>
-      </div>
+      {showIntakePause ? (
+        <div className="cook-pause-row">
+          <button
+            type="button"
+            className={`cook-toggle ${intakePaused ? "on tone-warn" : "on tone-go"}`}
+            role="switch"
+            aria-checked={!intakePaused}
+            disabled={togglingPause}
+            onClick={onTogglePause}
+          >
+            <span className="cook-toggle-knob" aria-hidden />
+            <span className="cook-toggle-text">
+              {intakePaused ? t("cook.pauseOn") : t("cook.pauseOff")}
+            </span>
+          </button>
+          <p className="muted cook-pause-help">{t("cook.pauseTodayHelp")}</p>
+        </div>
+      ) : null}
       <button
         type="button"
         className="cook-hero-more-toggle"

@@ -51,6 +51,8 @@ RUN npm run build -w @localmeals/domain \
  && npm run build -w @localmeals/web
 
 FROM node:22-alpine
+# Pick up Alpine security fixes (busybox / openssl) so Trivy HIGH/CRITICAL stays clean.
+RUN apk upgrade --no-cache
 WORKDIR /app
 ENV NODE_ENV=production
 ENV HOSTNAME=0.0.0.0

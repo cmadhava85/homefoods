@@ -9,6 +9,8 @@ import {
   type SessionUser,
 } from "../services/auth.js";
 import { findCookById, getOrderByPublicId } from "../services/orders.js";
+import { adminScopesFor } from "../services/auth.js";
+import { adminMayAccess, requiredAdminScopes } from "./adminScopes.js";
 
 export type AuthedReq = {
   headers: Record<string, string | string[] | undefined>;
@@ -20,11 +22,15 @@ export function registerSessionHook(app: FastifyInstance, db: Db) {
   app.addHook("onRequest", (_req, _reply, done) => {
     runWithRequestActorStore(done);
   });
-  app.addHook("preHandler", async (req) => {
+  app.addHook("preHandler", async (req, reply) => {
     const authed = req as unknown as AuthedReq;
     authed.sessionUser = await getSessionUserFromRequestAsync(db, req.headers);
     if (authed.sessionUser?.role === "ADMIN" && authed.sessionUser.mobile) {
       setRequestActor(authed.sessionUser.mobile);
+      const required = requiredAdminScopes(req.method, req.routeOptions.url ?? "");
+      if (!adminMayAccess(adminScopesFor(authed.sessionUser.mobile), required)) {
+        return reply.code(403).send({ error: `Your ops role can't do this (needs ${required!.join(" or ")})` });
+      }
     }
   });
 }

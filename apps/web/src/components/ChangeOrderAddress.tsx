@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useLocale } from "@/components/LocaleProvider";
 import { authFetch } from "@/lib/auth";
+import { flagOn, useFeatureFlags } from "@/lib/features";
 import { localizeError } from "@localmeals/i18n";
 
 type SavedAddress = {
@@ -38,6 +39,8 @@ export function ChangeOrderAddress({
   onUpdated?: (address: string) => void;
 }) {
   const { t, locale } = useLocale();
+  const flags = useFeatureFlags();
+  const addressChangeOn = flagOn(flags, "order_address_change_enabled");
   const [open, setOpen] = useState(false);
   const [addresses, setAddresses] = useState<SavedAddress[]>([]);
   const [addressId, setAddressId] = useState("");
@@ -47,9 +50,12 @@ export function ChangeOrderAddress({
   const [ok, setOk] = useState<string | null>(null);
 
   const canChange =
+    addressChangeOn &&
     Boolean(cancellable) &&
     fulfillmentMode !== "PICKUP" &&
     fulfillmentMode !== "pickup";
+
+  if (!addressChangeOn) return null;
 
   const waText = [
     `Hi${kitchenName ? ` ${kitchenName}` : ""} — wrong delivery address on order ${publicId}.`,

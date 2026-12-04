@@ -22,7 +22,7 @@ async function ensureUserRow(db: Db, mobile: string, fullName?: string) {
       mobileNumber: mobile,
       fullName: fullName?.trim() || "Family",
       primaryAddress: "Address on file",
-      pinCode: "600119",
+      pinCode: null,
       segment: "CHILD_PAYER",
     })
     .returning();

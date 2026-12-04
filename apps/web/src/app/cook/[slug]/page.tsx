@@ -1,6 +1,6 @@
 "use client";
 
-import { apiFetch, errorText } from "@/lib/http";
+import { apiFetch, errorText, isNetworkError, readJson } from "@/lib/http";
 import { uploadSrc } from "@/lib/uploadUrl";
 
 import { useParams, useRouter } from "next/navigation";
@@ -19,16 +19,23 @@ import {
   assertMealDeliveryWindow,
   assertPlatePriceRupees,
   ITEM_NAME_MAX,
+  suggestTamilDishName,
   PLATE_PRICE_RUPEES_MAX,
 } from "@localmeals/domain";
 import type { MsgKey } from "@localmeals/i18n";
 import { CookDeskHero } from "./CookDeskHero";
 import { CookIdentityCard } from "./CookIdentityCard";
 import { CookSettingsCards } from "./CookSettingsCards";
+import { CookLocationCard } from "./CookLocationCard";
+import { CookLeaveCard } from "./CookLeaveCard";
+import { CookPayoutCard } from "./CookPayoutCard";
+import { CookEarningsCard } from "./CookEarningsCard";
 import { CateringDeskPanel } from "./CateringDeskPanel";
 import type { DeskReview, Manifest, MealType, MenuItem, WaFeedItem } from "./types";
 import { formatInr, formatInrAmount } from "@/lib/money";
 import { friendlyServiceDate } from "@/lib/serviceDate";
+import { CookNewOrderAlert } from "./CookNewOrderAlert";
+import { CookCapacityCard } from "./CookCapacityCard";
 
 type ManifestOrder = Manifest["orders"][number];
 type DeskStop = CookStopGroup<ManifestOrder>;
@@ -110,6 +117,7 @@ function CookDeskInner() {
       spice: string;
       customerMobile: string;
       deliveryTargetAddress: string;
+      deliveryNote?: string | null;
       status: string;
     }>
   >([]);
@@ -120,6 +128,7 @@ function CookDeskInner() {
       qty: number;
       customerMobile: string;
       deliveryTargetAddress: string | null;
+      deliveryNote?: string | null;
       status: string;
       serviceDate?: string;
       mealType?: string;
@@ -137,7 +146,19 @@ function CookDeskInner() {
   >("active");
   const [expandedStops, setExpandedStops] = useState<Record<string, boolean>>({});
   const [runMoreOpen, setRunMoreOpen] = useState(false);
-  const cateringOn = flagOn(useFeatureFlags(), "catering_enabled");
+  const cookFlags = useFeatureFlags();
+  const cateringOn = flagOn(cookFlags, "catering_enabled");
+  const intakePauseOn = flagOn(cookFlags, "cook_intake_pause_enabled");
+  const menuTemplatesOn = flagOn(cookFlags, "menu_templates_enabled");
+  const cookIdentityOn = flagOn(cookFlags, "cook_identity_enabled");
+  const cookTicketsOn = flagOn(cookFlags, "cook_tickets_enabled");
+  const leaveOn = flagOn(cookFlags, "cook_leave_enabled");
+  const capacityPlanOn = flagOn(cookFlags, "cook_capacity_plan_enabled");
+  const earningsOn = flagOn(cookFlags, "cook_earnings_enabled");
+  const payoutSelfOn = flagOn(cookFlags, "cook_payout_self_service_enabled");
+  const newOrderAlertsOn = flagOn(cookFlags, "cook_new_order_alerts_enabled");
+  const printSheetOn = flagOn(cookFlags, "cook_print_sheet_enabled");
+  const tamilSuggestOn = flagOn(cookFlags, "tamil_dish_suggest_enabled");
   const [deskReviews, setDeskReviews] = useState<DeskReview[]>([]);
   const [reviewSummary, setReviewSummary] = useState<{
     average: number | null;
@@ -150,6 +171,8 @@ function CookDeskInner() {
   const [replyBusy, setReplyBusy] = useState<number | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  /** Path currently in-flight for cook order actions (cooking / cancel-accept / …). */
+  const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [hour, setHour] = useState(8);
   const [minute, setMinute] = useState(0);
   const [winStartH, setWinStartH] = useState(12);
@@ -628,20 +651,40 @@ function CookDeskInner() {
   async function post(path: string, body?: object) {
     setErr(null);
     setMsg(null);
-    const res = await authFetch(path, {
-      method: "POST",
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    const json = (await res.json()) as Record<string, unknown>;
-    if (!res.ok) {
-      setErr(typeof json.error === "string" ? json.error : t("cook.actionFailed"));
-      return;
-    }
-    setMsg(formatCookActionMsg(path, json));
-    load();
-    if (path.includes("/cancel-") || path.includes("/late-")) {
-      loadLatePending();
-      loadCancelPending();
+    setActionBusy(path);
+    try {
+      const res = await authFetch(path, {
+        method: "POST",
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const json = await readJson(res);
+      if (!res.ok) {
+        setErr(errorText(json, t("cook.actionFailed")));
+        return;
+      }
+      setMsg(formatCookActionMsg(path, json));
+      // Optimistic: drop the cancel card immediately so Accept feels responsive.
+      if (path.includes("/cancel-accept") || path.includes("/cancel-decline")) {
+        const publicId = path.split("/")[2];
+        if (publicId) {
+          setCancelPending((prev) => prev.filter((o) => o.publicId !== publicId));
+        }
+      }
+      load();
+      if (path.includes("/cancel-") || path.includes("/late-")) {
+        loadLatePending();
+        loadCancelPending();
+      }
+    } catch (e) {
+      setErr(
+        isNetworkError(e)
+          ? t("error.network")
+          : e instanceof Error
+            ? e.message
+            : t("cook.actionFailed"),
+      );
+    } finally {
+      setActionBusy(null);
     }
   }
 
@@ -875,7 +918,13 @@ function CookDeskInner() {
               })
             : t("cook.templatePostedDate", { n, date: menuDate || serviceDate || "—" });
       setMsg(whenMsg);
-      await loadMenu();
+      if (postMode === "weekly" || tab === "week") {
+        setTab("week");
+        setPostMode("weekly");
+        await Promise.resolve(loadMenu("week", menuDate || undefined));
+      } else {
+        await Promise.resolve(loadMenu("day", menuDate || undefined));
+      }
       // Banner sits at the top of the menu card — bring it into view after Post all.
       requestAnimationFrame(() => {
         document
@@ -1048,7 +1097,15 @@ function CookDeskInner() {
           ? t("cook.addedWeekly", { day: dayLabels[weeklyDow] ?? "", dish: json.itemName })
           : t("cook.addedDay", { dish: json.itemName, date: iso }),
       );
-      loadMenu(tab, targetDate || undefined);
+      // Keep Weekly open so the cook can fill the remaining weekdays without re-selecting the tab.
+      if (postMode === "weekly" || tab === "week") {
+        setTab("week");
+        setPostMode("weekly");
+        setDayOfWeek(weeklyDow);
+        loadMenu("week", iso || undefined);
+      } else {
+        loadMenu("day", iso || undefined);
+      }
       if (saveToLibrary) loadSavedPlates();
     } catch (e) {
       setErr((e as Error).message);
@@ -1121,8 +1178,14 @@ function CookDeskInner() {
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? t("cook.actionFailed"));
       setMsg(t("cook.savedPosted", { name: json.itemName ?? "" }));
-      setTab("day");
-      loadMenu("day", iso || undefined);
+      // Stay on Weekly while the cook fills other weekdays — do not bounce to By day.
+      if (postMode === "weekly" || tab === "week") {
+        setTab("week");
+        setPostMode("weekly");
+        loadMenu("week", iso || undefined);
+      } else {
+        loadMenu("day", iso || undefined);
+      }
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -1269,8 +1332,11 @@ function CookDeskInner() {
   function setRepeatWeekly(on: boolean) {
     setPostMode(on ? "weekly" : "date");
     if (on) {
+      setTab("week");
       const iso = targetDate || serviceDate;
       if (iso) setDayOfWeek(weekdayFromISO(iso));
+    } else {
+      setTab("day");
     }
   }
 
@@ -1355,6 +1421,7 @@ function CookDeskInner() {
 
   return (
     <main className={`cook-desk${deskPanel === "run" ? " cook-desk-run" : ""}`}>
+      {newOrderAlertsOn ? <CookNewOrderAlert slug={slug} onShow={load} /> : null}
       <CookDeskHero
         slug={slug}
         kitchenName={data.cook.kitchenName}
@@ -1363,6 +1430,7 @@ function CookDeskInner() {
         intakePaused={intakePaused}
         togglingPause={togglingPause}
         onTogglePause={() => void toggleIntakePause()}
+        showIntakePause={intakePauseOn}
         lateOrdersEnabled={lateOrdersEnabled}
         latePlatformEnabled={latePlatformEnabled}
         togglingLate={togglingLate}
@@ -1432,6 +1500,16 @@ function CookDeskInner() {
 
       {deskPanel === "run" ? (
         <>
+          {err ? (
+            <p className="err cook-run-banner" role="alert">
+              {err}
+            </p>
+          ) : null}
+          {msg ? (
+            <p className="ok cook-run-banner" role="status">
+              {msg}
+            </p>
+          ) : null}
           <section className="cook-today-strip" aria-label={t("cook.todayStrip")}>
             {attentionCount > 0 ? (
               <div className="cook-today-attention">
@@ -1583,24 +1661,35 @@ function CookDeskInner() {
                   <p style={{ margin: "0.4rem 0 0", fontWeight: 650 }}>
                     {o.deliveryTargetAddress || t("cook.addressMissing")}
                   </p>
+                  {o.deliveryNote ? (
+                    <p className="muted" style={{ margin: "0.2rem 0 0" }}>
+                      {t("cart.deliveryNote")}: {o.deliveryNote}
+                    </p>
+                  ) : null}
                   <div className="actions">
                     <button
                       className="btn"
                       type="button"
-                      onClick={() => post(`/orders/${o.publicId}/cancel-accept`)}
+                      disabled={actionBusy != null}
+                      onClick={() => void post(`/orders/${o.publicId}/cancel-accept`)}
                     >
-                      {t("cook.acceptCancelRefund")}
+                      {actionBusy === `/orders/${o.publicId}/cancel-accept`
+                        ? t("cook.sending")
+                        : t("cook.acceptCancelRefund")}
                     </button>
                     <button
                       className="btn secondary"
                       type="button"
+                      disabled={actionBusy != null}
                       onClick={() =>
-                        post(`/orders/${o.publicId}/cancel-decline`, {
+                        void post(`/orders/${o.publicId}/cancel-decline`, {
                           reason: "Kitchen could not cancel — food is being prepared",
                         })
                       }
                     >
-                      {t("cook.keepCooking")}
+                      {actionBusy === `/orders/${o.publicId}/cancel-decline`
+                        ? t("cook.sending")
+                        : t("cook.keepCooking")}
                     </button>
                   </div>
                 </div>
@@ -1794,6 +1883,8 @@ function CookDeskInner() {
           ) : null}
         </div>
 
+        {menuTemplatesOn ? (
+        <>
         <div className="cook-saved-block">
           <div className="cook-add-plate-head">
             <strong>{t("cook.savedPlates")}</strong>
@@ -1895,6 +1986,8 @@ function CookDeskInner() {
             </p>
           ) : null}
         </div>
+        </>
+        ) : null}
 
         <div className="cook-add-plate">
           <div className="cook-add-plate-head">
@@ -1906,17 +1999,24 @@ function CookDeskInner() {
             </p>
           </div>
 
-          <label className="cook-add-field">
-            <span>{t("cook.date")}</span>
-            <input
-              type="date"
-              value={menuDate}
-              onChange={(e) => {
-                setMenuDate(e.target.value);
-                setTab("day");
-              }}
-            />
-          </label>
+          {tab === "week" || postMode === "weekly" ? (
+            <p className="muted cook-add-weekly-target">
+              {t("cook.repeatWeeklyHint", { day: dayLabels[repeatDow] ?? "—" })}
+            </p>
+          ) : (
+            <label className="cook-add-field">
+              <span>{t("cook.date")}</span>
+              <input
+                type="date"
+                value={menuDate}
+                onChange={(e) => {
+                  setMenuDate(e.target.value);
+                  setTab("day");
+                  setPostMode("date");
+                }}
+              />
+            </label>
+          )}
 
           <button
             type="button"
@@ -1951,7 +2051,23 @@ function CookDeskInner() {
                 maxLength={ITEM_NAME_MAX}
                 onChange={(e) => setItemNameTa(e.target.value)}
                 autoComplete="off"
+                lang="ta"
               />
+              {tamilSuggestOn && !itemNameTa.trim() && itemName.trim() ? (
+                (() => {
+                  const suggestion = suggestTamilDishName(itemName);
+                  return suggestion ? (
+                    <span className="muted cook-ta-suggest">
+                      {t("cook.itemNameTaSuggest", { name: suggestion })}{" "}
+                      <button type="button" className="btn sm secondary" onClick={() => setItemNameTa(suggestion)}>
+                        {t("cook.itemNameTaUse")}
+                      </button>
+                    </span>
+                  ) : (
+                    <span className="muted cook-ta-suggest">{t("cook.itemNameTaHint")}</span>
+                  );
+                })()
+              ) : null}
             </label>
             <label className="cook-add-field">
               <span>{t("cook.portionNote")}</span>
@@ -2018,18 +2134,28 @@ function CookDeskInner() {
         </div>
       </div>
 
-      <h2 style={{ marginTop: "0.5rem" }}>{t("cook.identitySection")}</h2>
-      <CookIdentityCard
-        slug={slug}
-        photoUrl={identityPhotoUrl}
-        bio={identityBio}
-        cuisineTags={identityTags}
-        onSaved={(next) => {
-          setIdentityPhotoUrl(next.photoUrl);
-          setIdentityBio(next.bio);
-          setIdentityTags(next.cuisineTags);
-        }}
-      />
+      {cookIdentityOn ? (
+        <>
+          <h2 style={{ marginTop: "0.5rem" }}>{t("cook.identitySection")}</h2>
+          <CookIdentityCard
+            slug={slug}
+            photoUrl={identityPhotoUrl}
+            bio={identityBio}
+            cuisineTags={identityTags}
+            onSaved={(next) => {
+              setIdentityPhotoUrl(next.photoUrl);
+              setIdentityBio(next.bio);
+              setIdentityTags(next.cuisineTags);
+            }}
+          />
+        </>
+      ) : null}
+
+      <CookLocationCard slug={slug} />
+      {leaveOn ? <CookLeaveCard slug={slug} /> : null}
+      {capacityPlanOn ? <CookCapacityCard slug={slug} /> : null}
+      {payoutSelfOn ? <CookPayoutCard slug={slug} /> : null}
+      {earningsOn ? <CookEarningsCard slug={slug} /> : null}
 
       <CookSettingsCards
         mealType={mealType}
@@ -2097,6 +2223,11 @@ function CookDeskInner() {
                   <p style={{ margin: "0.45rem 0 0.15rem", fontWeight: 650 }}>
                     {o.deliveryTargetAddress || t("cook.addressMissing")}
                   </p>
+                  {o.deliveryNote ? (
+                    <p className="muted" style={{ margin: "0.2rem 0 0" }}>
+                      {t("cart.deliveryNote")}: {o.deliveryNote}
+                    </p>
+                  ) : null}
                   <p className="muted" style={{ margin: 0 }}>
                     {o.customerMobile}
                     {" · "}
@@ -2188,7 +2319,7 @@ function CookDeskInner() {
                   ) : null}
                 </div>
                 {stop.orders.map((o: ManifestOrder) => {
-                  const next = cookNextAction(t, o.status, o.fulfillmentMode);
+                  const next = cookNextAction(t, o.status, o.fulfillmentMode, o.logisticsMode);
                   const cancelAsk = o.status === "CANCEL_REQUESTED";
                   const linePartner =
                     o.logisticsMode === "PARTNER" || o.status === "ASSIGNING_RIDER";
@@ -2228,34 +2359,54 @@ function CookDeskInner() {
                         </p>
                       ) : null}
                       <div className="actions cook-stop-actions">
+                        {o.status === "LOGISTICS_EXCEPTION" ? (
+                          <button
+                            className="btn"
+                            type="button"
+                            disabled={actionBusy != null}
+                            title={t("cook.partnerFailedHint")}
+                            onClick={() => void post(`/orders/${o.publicId}/cook-delivers`)}
+                          >
+                            {t("cook.deliverMyself")}
+                          </button>
+                        ) : null}
                         {cancelAsk ? (
                           <>
                             <button
                               className="btn"
                               type="button"
-                              onClick={() => post(`/orders/${o.publicId}/cancel-accept`)}
+                              disabled={actionBusy != null}
+                              onClick={() => void post(`/orders/${o.publicId}/cancel-accept`)}
                             >
-                              {t("cook.acceptCancelRefund")}
+                              {actionBusy === `/orders/${o.publicId}/cancel-accept`
+                                ? t("cook.sending")
+                                : t("cook.acceptCancelRefund")}
                             </button>
                             <button
                               className="btn secondary"
                               type="button"
+                              disabled={actionBusy != null}
                               onClick={() =>
-                                post(`/orders/${o.publicId}/cancel-decline`, {
+                                void post(`/orders/${o.publicId}/cancel-decline`, {
                                   reason: "Kitchen could not cancel — food is being prepared",
                                 })
                               }
                             >
-                              {t("cook.keepCooking")}
+                              {actionBusy === `/orders/${o.publicId}/cancel-decline`
+                                ? t("cook.sending")
+                                : t("cook.keepCooking")}
                             </button>
                           </>
                         ) : next ? (
                           <button
                             className="btn"
                             type="button"
-                            onClick={() => post(`/orders/${o.publicId}/${next.pathSuffix}`)}
+                            disabled={actionBusy != null}
+                            onClick={() => void post(`/orders/${o.publicId}/${next.pathSuffix}`)}
                           >
-                            {next.label}
+                            {actionBusy === `/orders/${o.publicId}/${next.pathSuffix}`
+                              ? t("cook.sending")
+                              : next.label}
                           </button>
                         ) : null}
                       </div>
@@ -2481,6 +2632,16 @@ function CookDeskInner() {
               >
                 {t("cook.batchDispatched")}
               </button>
+              {printSheetOn ? (
+                <a
+                  className="btn secondary"
+                  href={`/cook/${slug}/print?meal=${mealType}`}
+                  target="_blank"
+                  rel="noopener"
+                >
+                  {t("cook.printList")}
+                </a>
+              ) : null}
             </div>
             <button
               type="button"
@@ -2616,15 +2777,73 @@ function CookDeskInner() {
         </section>
       ) : null}
 
-      <section className="card" style={{ marginTop: "1.5rem" }}>
-        <h2>Report an issue</h2>
-        <p className="muted">Ops gets a WhatsApp alert. Include an order id when it helps.</p>
-        <CookReportIssue slug={slug} />
-      </section>
+      {cookTicketsOn ? (
+        <section className="card" style={{ marginTop: "1.5rem" }}>
+          <h2>{t("cook.concernsTitle")}</h2>
+          <p className="muted">{t("cook.concernsBlurb")}</p>
+          <CookConcernInbox slug={slug} />
+          <h3 style={{ marginTop: "1.25rem" }}>{t("cook.reportTitle")}</h3>
+          <p className="muted">{t("cook.reportBlurb")}</p>
+          <CookReportIssue slug={slug} />
+        </section>
+      ) : null}
 
       {err ? <pre className="err">{err}</pre> : null}
       {msg ? <pre className="ok">{msg}</pre> : null}
     </main>
+  );
+}
+
+function CookConcernInbox({ slug }: { slug: string }) {
+  const { t } = useLocale();
+  const [rows, setRows] = useState<
+    Array<{
+      id: number;
+      category: string;
+      status: string;
+      summary: string;
+      createdAt: string;
+      order: { publicId: string; itemName: string; status: string } | null;
+    }>
+  >([]);
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    authFetch(`/cooks/${slug}/tickets`)
+      .then(async (r) => {
+        const json = await r.json();
+        if (!r.ok) throw new Error(errorText(json, t("error.generic")));
+        if (!cancelled) setRows((json.tickets as typeof rows) ?? []);
+      })
+      .catch((e) => {
+        if (!cancelled) setErr(e instanceof Error ? e.message : t("error.generic"));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [slug, t]);
+
+  if (err) return <p className="err">{err}</p>;
+  if (!rows.length) return <p className="muted">{t("cook.concernsEmpty")}</p>;
+  return (
+    <ul className="stack" style={{ gap: "0.65rem", listStyle: "none", padding: 0, margin: "0.75rem 0 0" }}>
+      {rows.map((r) => (
+        <li key={r.id} className="card" style={{ padding: "0.75rem" }}>
+          <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+            <strong>#{r.id}</strong>
+            <span className="chip">{r.status}</span>
+            <span className="chip">{r.category}</span>
+          </div>
+          <p style={{ margin: "0.35rem 0 0" }}>{r.summary}</p>
+          {r.order ? (
+            <p className="muted" style={{ margin: "0.25rem 0 0", fontSize: "0.85rem" }}>
+              {r.order.publicId} · {r.order.itemName} · {r.order.status}
+            </p>
+          ) : null}
+        </li>
+      ))}
+    </ul>
   );
 }
 

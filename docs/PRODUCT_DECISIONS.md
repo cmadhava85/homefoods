@@ -10,6 +10,8 @@ Decided for HomeSamayal (formerly LocalMeals) launch and near-term roadmap. Do n
 |----------|------|
 | Who flips features | **Admin → Features** — turn capabilities on/off as pin demand / trend warrants |
 | Launch defaults | **Customer + cook essentials only** (ordering, late orders, WhatsApp outbound, kitchen follow, wallet credit, EOD settlement, UPI QR for pickup when pickup exists). Everything else stays **OFF** until Admin enables it |
+| Optional kill switches | Favorites, cancel-after-cutoff, order concerns, address change, week cart, account deletion, cook apply, intake pause, menu templates, cook identity, WA Add/My menu, cook tickets — each has an Admin flag (defaults ON where already live; `customer_arrange_enabled` OFF). Solo env still forces cook apply closed |
+| Not toggled | OTP login, Razorpay webhooks, pack/dispatch/deliver, Admin itself — always on |
 | Delivery | **Cooks deliver themselves** (`deliveryType: SELF`). No delivery-partner / rider fleet in MVP-1 |
 | Partner delivery flag | `partner_delivery_enabled` stays **OFF** until an explicit ask when a pin is ready — do not offer Shadowfax / rider assign by default |
 | Reviews / week discounts | Code exists behind flags; defaults **OFF** for MVP-1 (see sections below) |
@@ -19,15 +21,16 @@ Decided for HomeSamayal (formerly LocalMeals) launch and near-term roadmap. Do n
 | Decision | Rule |
 |----------|------|
 | Customer platform fee | **Admin-set, once per checkout / payment** (Admin → Features → Pricing; seed ₹7, ₹0 on first boot in solo mode; max ₹50) — multi-day week cart = one fee, not per day |
-| Cook commission | **Admin-set % of food net** (seed **5%**, max **10%**), optional **per-cook override** (Admin → Cooks). Deducted at EOD settlement (`settlements.fees_paise`) — never added to the customer bill |
+| Cook commission | **Admin-set % of food net** (seed **5%**, max **10%**), optional **per-cook override** (Admin → Cooks). Deducted at EOD settlement (`settlements.fees_paise`) — never added to the customer bill. While `SOLO_KITCHEN_SLUG` is set (own-kitchen site), commission is forced **0%** on new orders |
 | Rate changes | Fee and commission are **snapshotted on each order / booking** (`platform_fee_paise`, `commission_bps`) — changes apply to **new orders only**. Orders placed before the migration keep 0% commission |
 | Delivery fee | **Self-delivery fee → cook** when the cook delivered it (`DELIVERED`, logistics `SELF`), paid in full at EOD, no commission. Partner-delivered lines and pickup: platform keeps it (pays the partner). Platform keeps platform fee + commission + convenience fee |
 | Cook payout trigger | Only on **DELIVERED** (marked by cook / partner). Payout per line = food net − commission + self-delivery fee, stamped on the order (`settled_payout_paise`) |
+| Ticket routing | Category → owner: food quality / wrong item / SELF missing·delay → **COOK** (kitchen WA + cook desk). Payment, cook-raised, door-no-answer, OTHER, partner missing·delay, foodborne (ops-led) → **PLATFORM** (admin WA). Foodborne also pings the cook. Admin can reassign owner. |
 | Refund liability | On refunds of **DELIVERED** orders only, admin picks **COOK** (default) or **PLATFORM** fault. COOK fault: cook gets nothing for refunded food (FOOD_ONLY still pays the self-delivery fee). PLATFORM fault: cook keeps food − commission + self-delivery fee — the platform absorbs the refund. Refunds before delivery have no fault choice: the cook is paid nothing (API rejects PLATFORM with 409) |
 | Convenience fee on cancel | Not refunded when the **customer** cancels (gateway already charged it); refunded on cook / platform-fault refunds |
 | Refund after payout | Recovery (`CLAWBACK_PENDING`) = what the line paid the cook (`settled_payout_paise`) − what the refund still lets them keep (`cook_payout_paise`) |
 | Chargebacks | `payment.dispute.*` freezes unsettled lines of that payment; won/closed releases only those holds; lost → ops decides liability |
-| Ads / kitchen boosts | Scaffolded behind `ads_enabled` (**default OFF**). Flat boost packages later — **not** a % of food. Turn on only when pin volume is healthy |
+| Ads / kitchen boosts | Scaffolded behind `ads_enabled` (**default OFF**). Flat boost packages later — **not** a % of food. Turn on only when pin volume is healthy. Sold as exclusive **sponsored days** (one per PIN + meal + day), card generated from the kitchen profile, platform-funded pilot before charging — [COOK_ADVERTISING.md](./COOK_ADVERTISING.md) |
 
 ## Trust & reviews (MVP-2)
 

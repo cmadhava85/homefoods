@@ -17,7 +17,7 @@ import {
 } from "@/lib/orderStatus";
 import { kitchenOrderHref } from "@/lib/kitchenHref";
 import { formatInrAmount } from "@/lib/money";
-import { isSoloKitchenMode } from "@/lib/soloKitchen";
+import { isSoloKitchenMode, kitchensBrowseHref } from "@/lib/soloKitchen";
 import { localizedDishName, type MsgKey } from "@localmeals/i18n";
 
 export type ConfirmedOrderView = {
@@ -370,7 +370,7 @@ export function ConfirmedCheckoutClient({ checkout }: { checkout: ConfirmedCheck
                       .at(-1),
                     again: true,
                   })
-                : "/discover"
+                : kitchensBrowseHref()
             }
           >
             {t("confirmed.orderAgain")}
@@ -417,7 +417,7 @@ export function ConfirmedOrderClient({ order }: { order: ConfirmedOrderView }) {
         afterServiceDate: order.serviceDate,
         again: true,
       })
-    : "/discover";
+    : kitchensBrowseHref();
 
   return (
     <main className="confirm-stage">

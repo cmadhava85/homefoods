@@ -1,5 +1,6 @@
 import { and, eq, gte, inArray, lte } from "drizzle-orm";
 import {
+  cookCapacityOverrides,
   cookMealSettings,
   cookMenuTemplates,
   cookProfiles,
@@ -41,9 +42,12 @@ import {
   DomainError,
   isDomainError,
   lineFoodNetPaise,
+  MENU_TEMPLATE_MAX_ITEMS,
+  suggestTamilDishName,
 } from "@localmeals/domain";
 import { buildMultiStopMapsUrl, getWhatsAppProvider } from "@localmeals/adapters";
 import { enqueueOutbox } from "./outboxEnqueue.js";
+import { notifyOrderStatus } from "./orderStatusNotifications.js";
 import {
   loadMealSettingsRows,
   scheduleForCook,
@@ -331,12 +335,60 @@ export async function setCookPickupSettings(
   };
 }
 
+/**
+ * Planned leave (holidays): no new orders for any date in [from, to]. Null clears it.
+ * Returns already-placed orders in the range so the cook can plan or contact ops.
+ */
+export async function setCookLeave(
+  db: Db,
+  cookSlug: string,
+  input: { from: string | null; to: string | null },
+) {
+  const cook = await requireCookBySlug(db, cookSlug);
+  const today = serviceDateISO();
+  const { LEAVE_MAX_DAYS_AHEAD } = await import("@localmeals/domain");
+  let leaveFrom: string | null = null;
+  let leaveTo: string | null = null;
+  if (input.from || input.to) {
+    if (!input.from || !input.to) throw DomainError.badRequest("Pick both the first and last day of leave");
+    if (input.from > input.to) throw DomainError.badRequest("Leave must end on or after it starts");
+    if (input.to < today) throw DomainError.badRequest("Leave dates are in the past");
+    if (input.to > addDaysISO(today, LEAVE_MAX_DAYS_AHEAD)) {
+      throw DomainError.badRequest(`Leave can be planned up to ${LEAVE_MAX_DAYS_AHEAD} days ahead`);
+    }
+    leaveFrom = input.from < today ? today : input.from;
+    leaveTo = input.to;
+  }
+  await db.update(cookProfiles).set({ leaveFrom, leaveTo }).where(eq(cookProfiles.id, cook.id));
+  const ordersInLeave =
+    leaveFrom && leaveTo
+      ? await db.query.orders.findMany({
+          where: (t, { eq: e, and: a, gte: g, lte: l, inArray: ia }) =>
+            a(
+              e(t.cookId, cook.id),
+              g(t.serviceDate, leaveFrom!),
+              l(t.serviceDate, leaveTo!),
+              ia(t.status, ["AWAITING_PAYMENT", "PAID", "COOKING", "PACKED"]),
+            ),
+          columns: { publicId: true, serviceDate: true, status: true },
+          limit: 200,
+        })
+      : [];
+  return { leaveFrom, leaveTo, ordersInLeave };
+}
+
 /** One-tap pause / resume intake for today's service date only. */
 export async function setCookIntakePause(
   db: Db,
   cookSlug: string,
   input: { paused: boolean },
 ) {
+  const { assertFeatureEnabled } = await import("./featureFlags.js");
+  await assertFeatureEnabled(
+    db,
+    "cook_intake_pause_enabled",
+    "Intake pause is temporarily unavailable",
+  );
   const cook = await requireCookBySlug(db, cookSlug);
   const today = serviceDateISO();
   const intakePausedDate = input.paused ? today : null;
@@ -374,8 +426,8 @@ export async function setCookLateOrders(
 
 /**
  * Emergency trim: set how many plates can still be sold today.
- * Soft-held + paid qty stay reserved; capacity becomes used + remaining.
- * remaining=0 also pauses intake for today.
+ * Soft-held + paid qty stay reserved; today's limit becomes used + remaining (other days keep
+ * the kitchen's usual capacity). remaining=0 also pauses intake for today.
  */
 export async function trimCookRemainingPlates(
   db: Db,
@@ -390,14 +442,13 @@ export async function trimCookRemainingPlates(
   const { usedKitchenDayQty } = await import("./orders.js");
   const used = await usedKitchenDayQty(db, cook.id, today);
   const maxDailyCapacity = used + remaining;
-  const intakePausedDate = remaining === 0 ? today : cook.intakePausedDate;
-  await db
-    .update(cookProfiles)
-    .set({
-      maxDailyCapacity,
-      ...(remaining === 0 ? { intakePausedDate: today } : {}),
-    })
-    .where(eq(cookProfiles.id, cook.id));
+  await upsertCapacityOverride(db, cook.id, today, "DAY", maxDailyCapacity);
+  // remaining=0 pauses today; raising remaining again must clear that pause.
+  const intakePausedDate =
+    remaining === 0 ? today : cook.intakePausedDate === today ? null : cook.intakePausedDate;
+  if (intakePausedDate !== cook.intakePausedDate) {
+    await db.update(cookProfiles).set({ intakePausedDate }).where(eq(cookProfiles.id, cook.id));
+  }
   return {
     serviceDate: today,
     used,
@@ -413,7 +464,8 @@ export async function getCookCapacityToday(db: Db, cookSlug: string) {
   const today = serviceDateISO();
   const { usedKitchenDayQty } = await import("./orders.js");
   const used = await usedKitchenDayQty(db, cook.id, today);
-  const max = cook.maxDailyCapacity;
+  const { capacityLimitsForDate } = await import("./orders.js");
+  const max = (await capacityLimitsForDate(db, cook.id, today, cook.maxDailyCapacity)).day;
   return {
     serviceDate: today,
     used,
@@ -421,6 +473,74 @@ export async function getCookCapacityToday(db: Db, cookSlug: string) {
     remaining: Math.max(0, max - used),
     paused: isIntakePausedForDate(cook.intakePausedDate, today),
   };
+}
+
+async function upsertCapacityOverride(db: Db, cookId: string, serviceDate: string, scope: string, maxPlates: number) {
+  await db
+    .insert(cookCapacityOverrides)
+    .values({ cookId, serviceDate, scope, maxPlates })
+    .onConflictDoUpdate({
+      target: [cookCapacityOverrides.cookId, cookCapacityOverrides.serviceDate, cookCapacityOverrides.scope],
+      set: { maxPlates, updatedAt: new Date() },
+    });
+}
+
+const CAPACITY_SCOPES = ["DAY", "BREAKFAST", "LUNCH", "DINNER"] as const;
+export const CAPACITY_DAYS_AHEAD = 14;
+
+/** Next days: plates booked vs the day limit, per-meal limits and booked plates per meal. */
+export async function listCookCapacity(db: Db, cookSlug: string, days = 7) {
+  const cook = await requireCookBySlug(db, cookSlug);
+  const { capacityLimitsForDate, usedKitchenDayQty } = await import("./orders.js");
+  const today = serviceDateISO();
+  const out = [];
+  for (let i = 0; i < Math.min(Math.max(days, 1), CAPACITY_DAYS_AHEAD); i += 1) {
+    const serviceDate = addDaysISO(today, i);
+    const limits = await capacityLimitsForDate(db, cook.id, serviceDate, cook.maxDailyCapacity);
+    const meals = [];
+    for (const meal of ["BREAKFAST", "LUNCH", "DINNER"] as const) {
+      meals.push({
+        mealType: meal,
+        used: await usedKitchenDayQty(db, cook.id, serviceDate, { mealType: meal }),
+        maxPlates: limits.meals[meal] ?? null,
+      });
+    }
+    out.push({
+      serviceDate,
+      used: await usedKitchenDayQty(db, cook.id, serviceDate),
+      maxPlates: limits.day,
+      dayOverridden: limits.dayOverridden,
+      meals,
+    });
+  }
+  return { defaultDailyCapacity: cook.maxDailyCapacity, days: out };
+}
+
+/** Set (or clear with null) the plate limit for one date — whole day or one meal. */
+export async function setCookCapacity(
+  db: Db,
+  cookSlug: string,
+  input: { serviceDate: string; scope: (typeof CAPACITY_SCOPES)[number]; maxPlates: number | null },
+) {
+  const cook = await requireCookBySlug(db, cookSlug);
+  const today = serviceDateISO();
+  if (input.serviceDate < today || input.serviceDate > addDaysISO(today, CAPACITY_DAYS_AHEAD - 1)) {
+    throw DomainError.badRequest(`Pick a date within the next ${CAPACITY_DAYS_AHEAD} days`);
+  }
+  if (input.maxPlates == null) {
+    await db
+      .delete(cookCapacityOverrides)
+      .where(
+        and(
+          eq(cookCapacityOverrides.cookId, cook.id),
+          eq(cookCapacityOverrides.serviceDate, input.serviceDate),
+          eq(cookCapacityOverrides.scope, input.scope),
+        ),
+      );
+  } else {
+    await upsertCapacityOverride(db, cook.id, input.serviceDate, input.scope, input.maxPlates);
+  }
+  return listCookCapacity(db, cookSlug, CAPACITY_DAYS_AHEAD);
 }
 
 /** Town fulfillment toggles: cook delivery · pickup · customer arranges. */
@@ -434,6 +554,14 @@ export async function setCookFulfillmentOffers(
     pickupLandmark?: string | null;
   },
 ) {
+  if (input.customerArrange === true) {
+    const { assertFeatureEnabled } = await import("./featureFlags.js");
+    await assertFeatureEnabled(
+      db,
+      "customer_arrange_enabled",
+      "Customer-arrange fulfillment is turned off by admin",
+    );
+  }
   const cook = await requireCookBySlug(db, cookSlug);
   const landmark =
     input.pickupLandmark !== undefined
@@ -1048,55 +1176,10 @@ export async function getCookWhatsAppFeed(db: Db, cookSlug: string, limit = 20) 
   return { cookMobile: cook.mobileNumber, messages: feed };
 }
 
-async function notifyOrderStatus(
-  db: Db,
-  order: {
-    id: number;
-    publicId: string;
-    customerMobile: string;
-    itemName: string;
-    qty: number;
-    status: string;
-    cookId: string;
-    fulfillmentMode?: string | null;
-  },
-  toStatus: string,
-) {
-  const cook = await db.query.cookProfiles.findFirst({
-    where: (t, { eq: e }) => e(t.id, order.cookId),
-  });
-  const { getFeatureFlags } = await import("./featureFlags.js");
-  const { isFeatureEnabled } = await import("@localmeals/domain");
-  const flags = await getFeatureFlags(db);
-  const leanPlatformOn = isFeatureEnabled(flags, "lean_wa_status_enabled");
-  let leanWaOptIn = false;
-  if (leanPlatformOn) {
-    const row = await db.query.users.findFirst({
-      where: (t, { eq: eqm }) => eqm(t.mobileNumber, order.customerMobile),
-    });
-    const consents = (row?.consents ?? {}) as Record<string, boolean>;
-    leanWaOptIn = consents.leanWaStatus === true;
-  }
-  await enqueueOutbox(db, "OrderStatusChanged", {
-      orderId: order.id,
-      publicId: order.publicId,
-      customerMobile: order.customerMobile,
-      cookMobile: cook?.mobileNumber ?? null,
-      kitchenName: cook?.kitchenName ?? null,
-      itemName: order.itemName,
-      qty: order.qty,
-      fromStatus: order.status,
-      toStatus,
-      fulfillmentMode: order.fulfillmentMode ?? "DELIVERY",
-      leanWaOptIn,
-    });
-}
-
 /** Partner path: cook confirms rider found (mock or ops). */
 export async function markPartnerRiderAssigned(db: Db, publicId: string, cookId: string) {
   const { confirmPartnerRiderAssigned } = await import("./partnerLogistics.js");
   const updated = await confirmPartnerRiderAssigned(db, publicId, { cookId });
-  await notifyOrderStatus(db, updated, "DISPATCHED");
   return updated;
 }
 
@@ -1119,6 +1202,10 @@ export async function advanceOrderKitchenStatus(
   }
   const activityChannel = opts.channel ?? "WEB_STOREFRONT";
 
+  if (to === "DELIVERED" && order.logisticsMode === "PARTNER") {
+    throw DomainError.conflict("Only a confirmed partner delivery can mark this order delivered");
+  }
+
   if (
     to === "DISPATCHED" &&
     order.fulfillmentMode !== "PICKUP" &&
@@ -1129,9 +1216,12 @@ export async function advanceOrderKitchenStatus(
     });
     if (!cook) throw new Error("Cook not found");
     const { cookUsesPartnerDelivery, dispatchViaPartner } = await import("./partnerLogistics.js");
-    if (await cookUsesPartnerDelivery(db, cook.id)) {
+    const usePartner = await cookUsesPartnerDelivery(db, cook.id);
+    if (cook.deliveryType === "PARTNER" && !usePartner) {
+      throw DomainError.conflict("Partner delivery is disabled; do not dispatch this order as self-delivery");
+    }
+    if (usePartner) {
       const res = await dispatchViaPartner(db, order, cook);
-      await notifyOrderStatus(db, order, res.status);
       return res.order;
     }
   }
@@ -1146,6 +1236,45 @@ export async function advanceOrderKitchenStatus(
     { channel: activityChannel },
   );
   await notifyOrderStatus(db, order, to);
+  return updated;
+}
+
+/**
+ * Partner delivery failed (LOGISTICS_EXCEPTION): the cook takes the plate out themselves.
+ * Partner booking is cancelled; logistics becomes SELF. The customer already paid the partner
+ * delivery fee to the platform — clear deliveryPaise so EOD does not pay that fee to the cook.
+ */
+export async function cookDeliversAfterPartnerFailure(
+  db: Db,
+  publicId: string,
+  opts: { cookId?: string; channel: "WEB_STOREFRONT" | "WHATSAPP_BOT" | "ADMIN"; reason?: string },
+) {
+  const order = await db.query.orders.findFirst({ where: (t, { eq: e }) => e(t.publicId, publicId) });
+  if (!order) throw DomainError.notFound("Order not found");
+  if (opts.cookId && order.cookId !== opts.cookId) {
+    throw DomainError.forbidden("That order is not for your kitchen");
+  }
+  if (order.status !== "LOGISTICS_EXCEPTION") {
+    throw DomainError.conflict("Only orders whose partner delivery failed can switch to cook delivery");
+  }
+  if (order.partnerShipmentId) {
+    const { cancelPartnerShipment } = await import("./partnerLogistics.js");
+    await cancelPartnerShipment(db, order, "cook_delivers_after_partner_failure");
+  }
+  const updated = await transitionOrder(
+    db,
+    order.id,
+    "DISPATCHED",
+    { logisticsMode: "SELF", deliveryPaise: 0 },
+    { channel: opts.channel },
+  );
+  await notifyOrderStatus(db, order, "DISPATCHED");
+  if (opts.channel === "ADMIN") {
+    const { logAdmin } = await import("./admin.js");
+    await logAdmin(db, "ORDER_COOK_DELIVERS", "order", publicId, opts.reason ?? "partner delivery failed", {
+      partnerShipmentId: order.partnerShipmentId,
+    });
+  }
   return updated;
 }
 
@@ -1206,13 +1335,15 @@ export async function markDispatched(
   );
   const { cookUsesPartnerDelivery, dispatchViaPartner } = await import("./partnerLogistics.js");
   const usePartner = await cookUsesPartnerDelivery(db, cook.id);
+  if (cook.deliveryType === "PARTNER" && !usePartner) {
+    throw DomainError.conflict("Partner delivery is disabled; do not dispatch these orders as self-delivery");
+  }
 
   const publicIds: string[] = [];
   let partnerAssigned = 0;
   for (const o of toDispatch) {
     if (usePartner) {
       const res = await dispatchViaPartner(db, o, cook);
-      await notifyOrderStatus(db, o, res.status);
       publicIds.push(res.order.publicId);
       partnerAssigned += 1;
     } else {
@@ -1297,9 +1428,11 @@ export async function getCookDayStatus(db: Db, cookSlug: string, serviceDate = s
           "CANCEL_REQUESTED",
           "COOKING",
           "PACKED",
+          "ASSIGNING_RIDER",
           "DISPATCHED",
           "DELIVERED",
           "DELAYED",
+          "LOGISTICS_EXCEPTION",
         ]),
       ),
     orderBy: (t, { asc }) => [asc(t.createdAt)],
@@ -1420,7 +1553,10 @@ export async function addCookMenuItem(
   const cook = await requireCookBySlug(db, cookSlug);
   const itemName = input.itemName.trim();
   if (!itemName) throw DomainError.badRequest("itemName is required");
-  const itemNameTa = input.itemNameTa?.trim() || null;
+  // Common dishes get a Tamil name even when posted in English (e.g. from WhatsApp).
+  const { getFeatureFlags } = await import("./featureFlags.js");
+  const tamilSuggestOn = (await getFeatureFlags(db)).tamil_dish_suggest_enabled === true;
+  const itemNameTa = input.itemNameTa?.trim() || (tamilSuggestOn ? suggestTamilDishName(itemName) : null);
   const portionNote = normalizePortionNote(input.portionNote);
 
   const pricePaise =
@@ -1667,11 +1803,21 @@ async function upsertCookSavedPlate(
   return row;
 }
 
+async function assertMenuTemplatesOn(db: Db) {
+  const { assertFeatureEnabled } = await import("./featureFlags.js");
+  await assertFeatureEnabled(
+    db,
+    "menu_templates_enabled",
+    "Menu templates and saved plates are temporarily paused",
+  );
+}
+
 export async function listCookSavedPlates(
   db: Db,
   cookSlug: string,
   mealType: MealPeriod = "LUNCH",
 ) {
+  await assertMenuTemplatesOn(db);
   const cook = await requireCookBySlug(db, cookSlug);
   const rows = await db.query.cookSavedPlates.findMany({
     where: (t, { eq: e, and: a }) => a(e(t.cookId, cook.id), e(t.mealType, mealType)),
@@ -1710,6 +1856,7 @@ export async function saveCookSavedPlate(
     fromMenuId?: number;
   },
 ) {
+  await assertMenuTemplatesOn(db);
   const cook = await requireCookBySlug(db, cookSlug);
   let itemName = input.itemName?.trim() ?? "";
   let itemNameTa = input.itemNameTa?.trim() || null;
@@ -1752,6 +1899,7 @@ export async function saveCookSavedPlate(
 }
 
 export async function deleteCookSavedPlate(db: Db, cookSlug: string, savedId: number) {
+  await assertMenuTemplatesOn(db);
   const cook = await requireCookBySlug(db, cookSlug);
   const existing = await db.query.cookSavedPlates.findFirst({
     where: (t, { eq: e, and: a }) => a(e(t.id, savedId), e(t.cookId, cook.id)),
@@ -1774,6 +1922,7 @@ export async function postCookSavedPlate(
     dayOfWeek?: number | null;
   } = {},
 ) {
+  await assertMenuTemplatesOn(db);
   const cook = await requireCookBySlug(db, cookSlug);
   const saved = await db.query.cookSavedPlates.findFirst({
     where: (t, { eq: e, and: a }) => a(e(t.id, savedId), e(t.cookId, cook.id)),
@@ -1809,7 +1958,9 @@ function normalizeTemplateItems(raw: unknown): CookMenuTemplateItem[] {
   if (!Array.isArray(raw) || raw.length === 0) {
     throw DomainError.badRequest("Add at least one plate to the template");
   }
-  if (raw.length > 12) throw DomainError.badRequest("Templates are limited to 12 plates");
+  if (raw.length > MENU_TEMPLATE_MAX_ITEMS) {
+    throw DomainError.badRequest(`Templates are limited to ${MENU_TEMPLATE_MAX_ITEMS} plates`);
+  }
   const seen = new Set<string>();
   return raw.map((item, i) => {
     const row = item as Partial<CookMenuTemplateItem>;
@@ -1839,6 +1990,7 @@ export async function listCookMenuTemplates(
   cookSlug: string,
   mealType: MealPeriod = "LUNCH",
 ) {
+  await assertMenuTemplatesOn(db);
   const cook = await requireCookBySlug(db, cookSlug);
   const rows = await db.query.cookMenuTemplates.findMany({
     where: (t, { eq: e, and: a }) => a(e(t.cookId, cook.id), e(t.mealType, mealType)),
@@ -1868,6 +2020,7 @@ export async function saveCookMenuTemplate(
     fromServiceDate?: string | null;
   },
 ) {
+  await assertMenuTemplatesOn(db);
   const cook = await requireCookBySlug(db, cookSlug);
   const mealType = input.mealType ?? "LUNCH";
   const name = input.name.trim().slice(0, 80);
@@ -1913,6 +2066,7 @@ export async function saveCookMenuTemplate(
 }
 
 export async function deleteCookMenuTemplate(db: Db, cookSlug: string, templateId: number) {
+  await assertMenuTemplatesOn(db);
   const cook = await requireCookBySlug(db, cookSlug);
   const existing = await db.query.cookMenuTemplates.findFirst({
     where: (t, { eq: e, and: a }) => a(e(t.id, templateId), e(t.cookId, cook.id)),
@@ -1935,6 +2089,7 @@ export async function postCookMenuTemplate(
     dayOfWeek?: number | null;
   } = {},
 ) {
+  await assertMenuTemplatesOn(db);
   const cook = await requireCookBySlug(db, cookSlug);
   const template = await db.query.cookMenuTemplates.findFirst({
     where: (t, { eq: e, and: a }) => a(e(t.id, templateId), e(t.cookId, cook.id)),
@@ -1983,4 +2138,119 @@ export async function postCookMenuTemplate(
     throw DomainError.conflict(MENU_PLATE_DUPLICATE_MSG);
   }
   return { ok: true as const, count: posted.length, skipped, items: posted };
+}
+
+function maskUpi(upi: string | null) {
+  if (!upi) return null;
+  const [name = "", handle = ""] = upi.split("@");
+  return `${name.slice(0, 2)}${"•".repeat(Math.max(1, name.length - 2))}@${handle}`;
+}
+
+/** Cook desk: current payout rails (shown to the signed-in cook only). */
+export async function getCookPayoutDetails(db: Db, cookSlug: string) {
+  const cook = await requireCookBySlug(db, cookSlug);
+  return {
+    payoutUpiId: cook.payoutUpiId ?? null,
+    payoutAccountNote: cook.payoutAccountNote ?? null,
+    linkedAccount: Boolean(cook.payoutBeneficiaryRef),
+  };
+}
+
+/**
+ * Cook updates their own UPI / bank note. Audited, and a WhatsApp alert goes to the
+ * kitchen's registered mobile so an unexpected change is noticed before the next payout.
+ */
+export async function updateCookPayoutDetails(
+  db: Db,
+  cookSlug: string,
+  input: { payoutUpiId?: string | null; payoutAccountNote?: string | null },
+) {
+  const cook = await requireCookBySlug(db, cookSlug);
+  const { isLikelyUpiVpa, parseBankNote } = await import("@localmeals/domain");
+  const upi =
+    input.payoutUpiId === undefined ? cook.payoutUpiId : input.payoutUpiId?.trim().toLowerCase() || null;
+  const note =
+    input.payoutAccountNote === undefined ? cook.payoutAccountNote : input.payoutAccountNote?.trim() || null;
+  if (upi && !isLikelyUpiVpa(upi)) throw DomainError.badRequest("UPI ID should look like name@bank");
+  // New bank details must be structured; an unchanged older free-text note is kept as is.
+  if (note && note !== cook.payoutAccountNote && !parseBankNote(note)) {
+    throw DomainError.badRequest("Bank details need the account holder name, account number and IFSC");
+  }
+  if (!upi && !note && !cook.payoutBeneficiaryRef) {
+    throw DomainError.badRequest("Keep a UPI ID or bank note so we can pay you");
+  }
+  if (upi === cook.payoutUpiId && note === cook.payoutAccountNote) {
+    return getCookPayoutDetails(db, cookSlug);
+  }
+  await db
+    .update(cookProfiles)
+    .set({ payoutUpiId: upi, payoutAccountNote: note })
+    .where(eq(cookProfiles.id, cook.id));
+  const { logAdmin } = await import("./admin.js");
+  await logAdmin(
+    db,
+    "COOK_PAYOUT_DETAILS_SELF",
+    "cook",
+    cook.id,
+    "Changed by cook from the desk",
+    {
+      upiBefore: maskUpi(cook.payoutUpiId),
+      upiAfter: maskUpi(upi),
+      bankNoteChanged: note !== cook.payoutAccountNote,
+    },
+    `cook:${cook.slugHandle}`.slice(0, 40),
+  );
+  try {
+    const { getWhatsAppProvider } = await import("@localmeals/adapters");
+    await getWhatsAppProvider().send({
+      to: cook.mobileNumber,
+      body: `🔐 Payout details for ${cook.kitchenName} were changed${upi ? ` (UPI ${maskUpi(upi)})` : ""}.\nIf this wasn’t you, reply Help right away so we can hold payouts.`,
+      buttons: ["Help"],
+    });
+  } catch (err) {
+    console.warn("[payout-details] alert WhatsApp failed", err);
+  }
+  return getCookPayoutDetails(db, cookSlug);
+}
+
+/** Cook's own earnings statement: one row per business day, newest first, with totals. */
+export async function getCookEarnings(db: Db, cookSlug: string, range: { from?: string; to?: string }) {
+  const cook = await requireCookBySlug(db, cookSlug);
+  const to = range.to ?? serviceDateISO();
+  const from = range.from ?? addDaysISO(to, -30);
+  if (from > to) throw DomainError.badRequest("Start date must be on or before the end date");
+  if (addDaysISO(from, 366) < to) throw DomainError.badRequest("Pick up to one year at a time");
+  const rows = await db.query.settlements.findMany({
+    where: (t, { eq: e, and: a, gte: g, lte: l }) => a(e(t.cookId, cook.id), g(t.businessDate, from), l(t.businessDate, to)),
+    orderBy: (t, { desc: d }) => [d(t.businessDate)],
+    limit: 400,
+  });
+  const days = rows.map((r) => ({
+    businessDate: r.businessDate,
+    orderCount: r.orderCount,
+    grossPaise: r.grossPaise,
+    feesPaise: r.feesPaise,
+    clawbackPaise: r.clawbackPaise,
+    netPaise: r.netPaise,
+    paidPaise: r.paidPaise,
+    openPaise: Math.max(0, r.netPaise - r.paidPaise),
+    status: r.status,
+    reference: r.manualUtr ?? r.gatewayBatchId ?? null,
+  }));
+  const sum = (k: "orderCount" | "grossPaise" | "feesPaise" | "clawbackPaise" | "netPaise" | "paidPaise" | "openPaise") =>
+    days.reduce((n, d) => n + d[k], 0);
+  return {
+    from,
+    to,
+    days,
+    totals: {
+      orderCount: sum("orderCount"),
+      grossPaise: sum("grossPaise"),
+      feesPaise: sum("feesPaise"),
+      clawbackPaise: sum("clawbackPaise"),
+      netPaise: sum("netPaise"),
+      paidPaise: sum("paidPaise"),
+      openPaise: sum("openPaise"),
+    },
+  };
 }

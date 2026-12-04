@@ -258,7 +258,12 @@ describe("convenience fee + wallet credit + pickup QR", () => {
           payload: { ...payload, useCredit: false, expectedCreditPaise },
         });
         assert.equal(changed.statusCode, 409, changed.body);
-        assert.match(changed.json().error, /credit.*changed/i);
+        // Credit fields are part of the idempotency fingerprint — a different
+        // credit confirmation is a different request, not a silent replay.
+        assert.match(
+          changed.json().error,
+          /credit.*changed|Idempotency-Key was already used/i,
+        );
       }
       assert.equal(await balance(c), 300);
     }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { isSoloKitchenMode, soloKitchenSlug } from "./soloKitchen.js";
+import { assertSoloKitchenSlug, isSoloKitchenMode, soloKitchenSlug } from "./soloKitchen.js";
 
 const KEYS = ["SOLO_KITCHEN_SLUG", "NEXT_PUBLIC_SOLO_KITCHEN_SLUG"] as const;
 const saved: Partial<Record<(typeof KEYS)[number], string | undefined>> = {};
@@ -40,5 +40,18 @@ describe("soloKitchen (api)", () => {
   it("rejects invalid slugs", () => {
     process.env.SOLO_KITCHEN_SLUG = "No Spaces!";
     assert.equal(soloKitchenSlug(), null);
+  });
+
+  it("assertSoloKitchenSlug is a no-op when solo is off", () => {
+    assert.doesNotThrow(() => assertSoloKitchenSlug("any-kitchen"));
+  });
+
+  it("assertSoloKitchenSlug allows only the solo kitchen", () => {
+    process.env.SOLO_KITCHEN_SLUG = "csk-homemade-delights";
+    assert.doesNotThrow(() => assertSoloKitchenSlug("csk-homemade-delights"));
+    assert.throws(() => assertSoloKitchenSlug("amma-priya"), (err: { statusCode?: number }) => {
+      assert.equal(err.statusCode, 404);
+      return true;
+    });
   });
 });

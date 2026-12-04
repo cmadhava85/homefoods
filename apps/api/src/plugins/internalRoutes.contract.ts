@@ -23,6 +23,9 @@ export const EodBody = z
 export const RetentionBody = z
   .object({ mode: z.enum(["purge", "redact"]).optional() })
   .describe("purge (default) deletes expired PII; redact masks old ledger mobiles");
+export const WebhookRetryBody = z.object({
+  webhookId: Id.optional().describe("Explicitly retry this incomplete receipt, including dead letters; omit for due work"),
+}).describe("Replay stored, signature-verified webhooks");
 export const HoldBody = z.object({ orderId: Id, reason: Text(500) }).describe("Hold an order from settlement");
 export const OpsRefundBody = z
   .object({
@@ -69,6 +72,32 @@ const Clawback = z.object({
 });
 
 export const internalOperations = defineOperations([
+  {
+    method: "post",
+    path: "/internal/ops/webhooks/retry",
+    operationId: "retryWebhookInbox",
+    summary: "Recover due webhook receipts, expired claims, or an operator-selected dead letter",
+    tags: ["Internal jobs"],
+    access: "internal",
+    body: WebhookRetryBody,
+    response: z.object({ ok: z.literal(true), scanned: Count, processed: Count, failed: Count }),
+    errors: { 409: "Requested receipt is complete, busy, or missing" },
+  },
+  {
+    method: "post",
+    path: "/internal/ops/logistics/reconcile",
+    operationId: "reconcilePartnerShipments",
+    summary: "Poll due partner shipments when carrier callbacks are delayed or lost",
+    tags: ["Internal jobs"],
+    access: "internal",
+    body: z.object({}).optional(),
+    response: z.object({
+      ok: z.literal(true),
+      scanned: Count,
+      reconciled: Count,
+      failed: Count,
+    }),
+  },
   {
     method: "post",
     path: "/internal/cutoffs/:mealType",
@@ -119,6 +148,8 @@ export const internalOperations = defineOperations([
           waCheckoutSessions: Count,
           outboxProcessed: Count,
           rateLimitBuckets: Count,
+          webhookReceipts: Count,
+          whatsappDeliveryEvents: Count,
         })
         .optional()
         .describe("purge mode"),

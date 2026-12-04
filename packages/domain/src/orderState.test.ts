@@ -61,6 +61,7 @@ describe("order state machine", () => {
     assert.equal(canTransition("RETURNED_TO_KITCHEN", "REFUNDED"), true);
     assert.equal(canTransition("RETURNED_TO_KITCHEN", "DISPATCHED"), true);
     assert.equal(canTransition("LOGISTICS_EXCEPTION", "REFUNDED"), true);
+    assert.equal(canTransition("LOGISTICS_EXCEPTION", "DISPATCHED"), true);
     assert.equal(canTransition("LOGISTICS_EXCEPTION", "DELIVERED"), true);
     assert.equal(canTransition("FAILED", "CANCELLED"), true);
     assert.equal(canTransition("DELIVERED", "REFUNDED"), true);
