@@ -76,12 +76,8 @@ jobs:
         run: |
           npm run db:migrate
           npm run db:seed
+      # Lean gate: unit/integration only. Full coverage + Playwright + next build live in ci.yml.
       - run: npm test
-      - name: Build web (next build)
-        # Fonts are local — next build is offline-safe in Actions (was tsc-only when Google Fonts flaked).
-        run: npm run build -w @localmeals/web
-        env:
-          NEXT_PUBLIC_API_URL: http://127.0.0.1:4000
 
   deploy:
     name: Build & deploy
@@ -176,7 +172,7 @@ jobs:
           SOLO_SLUG="${{ vars.SOLO_KITCHEN_SLUG }}"
           HIDE_ONBOARD="${{ vars.HIDE_COOK_ONBOARD }}"
           MENU_BASE=""
-          if [ "${{ vars.MENU_IMAGES_PUBLIC }}" = "true" ]; then MENU_BASE="https://storage.googleapis.com/${PROJECT_ID}-localmeals-menu-public"; fi
+          if [ "${{ vars.MENU_IMAGES_PUBLIC || 'true' }}" != "false" ]; then MENU_BASE="https://storage.googleapis.com/${PROJECT_ID}-localmeals-menu-public"; fi
           # LEGAL_STRICT only when support/legal repo vars are set — empty vars would fail every web image.
           LEGAL_STRICT=""
           if [ -n "${{ vars.NEXT_PUBLIC_SUPPORT_EMAIL }}" ] && [ -n "${{ vars.NEXT_PUBLIC_SUPPORT_PHONE }}" ] \
@@ -250,15 +246,20 @@ jobs:
           LOG_LEVEL="${{ vars.LOG_LEVEL || 'info' }}"
           DB_POOL_MAX="${{ vars.DB_POOL_MAX_API || '5' }}"
           WEB_ORIGIN="${{ secrets.WEB_ORIGIN }}"
+          # Cloud Run terminates TLS; one trusted hop for X-Forwarded-For / rate-limit keys.
+          TRUST_PROXY="${{ vars.TRUST_PROXY || '1' }}"
+          RUN_SA_EMAIL="localmeals-run@${PROJECT_ID}.iam.gserviceaccount.com"
 
           UPLOADS_BUCKET="${PROJECT_ID}-localmeals-uploads"
           # Public menu-photo bucket (terraform menu_images_public); opt-in via repo var once created.
           MENU_BUCKET=""
-          if [ "${{ vars.MENU_IMAGES_PUBLIC }}" = "true" ]; then MENU_BUCKET="${PROJECT_ID}-localmeals-menu-public"; fi
+          # Default ON for solo lean (public menu bucket); set MENU_IMAGES_PUBLIC=false to disable.
+          if [ "${{ vars.MENU_IMAGES_PUBLIC || 'true' }}" != "false" ]; then MENU_BUCKET="${PROJECT_ID}-localmeals-menu-public"; fi
           # --update-env-vars merges; does not wipe keys set outside this list (e.g. manual ops).
           # Sticky danger keys (clear after one-off use): INTERNAL_OIDC_STUB, ALLOW_SCHEMA_BEHIND,
           # MOCK_PAYMENTS=true leftovers — see RUNBOOK §4 "Sticky Cloud Run env".
-          ENV_VARS="NODE_ENV=production,APP_ENV=${APP_ENV},LOG_LEVEL=${LOG_LEVEL},DB_POOL_MAX=${DB_POOL_MAX},MOCK_PAYMENTS=${MOCK_PAYMENTS},MOCK_WHATSAPP=${MOCK_WHATSAPP},MOCK_AUTH=${MOCK_AUTH},AUTH_ENFORCE=${AUTH_ENFORCE},MOCK_LOGISTICS=${MOCK_LOGISTICS},LOGISTICS_PROVIDER=${LOGISTICS_PROVIDER},SHADOWFAX_BASE_URL=${SHADOWFAX_BASE_URL},SHADOWFAX_DEFAULT_CITY=${SHADOWFAX_DEFAULT_CITY},LOGISTICS_API_BASE_URL=${LOGISTICS_API_BASE_URL},LOGISTICS_QUOTE_PATH=${LOGISTICS_QUOTE_PATH},LOGISTICS_CREATE_PATH=${LOGISTICS_CREATE_PATH},LOGISTICS_GET_PATH=${LOGISTICS_GET_PATH},LOGISTICS_CANCEL_PATH=${LOGISTICS_CANCEL_PATH},WHATSAPP_API_VERSION=v21.0,GCS_UPLOADS_BUCKET=${UPLOADS_BUCKET},GCS_PUBLIC_MENU_BUCKET=${MENU_BUCKET}"
+          # PII_RETENTION_DAYS=180 matches DATA_RETENTION / Razorpay dispute buffer (do not lower without legal).
+          ENV_VARS="NODE_ENV=production,APP_ENV=${APP_ENV},LOG_LEVEL=${LOG_LEVEL},DB_POOL_MAX=${DB_POOL_MAX},TRUST_PROXY=${TRUST_PROXY},PII_RETENTION_DAYS=${{ vars.PII_RETENTION_DAYS || '180' }},MOCK_PAYMENTS=${MOCK_PAYMENTS},MOCK_WHATSAPP=${MOCK_WHATSAPP},MOCK_AUTH=${MOCK_AUTH},AUTH_ENFORCE=${AUTH_ENFORCE},MOCK_LOGISTICS=${MOCK_LOGISTICS},LOGISTICS_PROVIDER=${LOGISTICS_PROVIDER},SHADOWFAX_BASE_URL=${SHADOWFAX_BASE_URL},SHADOWFAX_DEFAULT_CITY=${SHADOWFAX_DEFAULT_CITY},LOGISTICS_API_BASE_URL=${LOGISTICS_API_BASE_URL},LOGISTICS_QUOTE_PATH=${LOGISTICS_QUOTE_PATH},LOGISTICS_CREATE_PATH=${LOGISTICS_CREATE_PATH},LOGISTICS_GET_PATH=${LOGISTICS_GET_PATH},LOGISTICS_CANCEL_PATH=${LOGISTICS_CANCEL_PATH},WHATSAPP_API_VERSION=v21.0,GCS_UPLOADS_BUCKET=${UPLOADS_BUCKET},GCS_PUBLIC_MENU_BUCKET=${MENU_BUCKET},INTERNAL_OIDC_SA_EMAIL=${RUN_SA_EMAIL}"
           if [ -n "$WEB_ORIGIN" ]; then
             ENV_VARS="${ENV_VARS},WEB_ORIGIN=${WEB_ORIGIN}"
           fi
@@ -266,9 +267,17 @@ jobs:
           if [ -n "$SOLO_SLUG" ]; then
             ENV_VARS="${ENV_VARS},SOLO_KITCHEN_SLUG=${SOLO_SLUG}"
           fi
-          # Scale-to-zero worker: only after `terraform apply` created the wake topic + scheduler.
-          if [ "${{ vars.WORKER_PUSH_MODE }}" = "true" ]; then
+          # Scale-to-zero worker (default ON). Requires terraform wake topic; set WORKER_PUSH_MODE=false to poll.
+          if [ "${{ vars.WORKER_PUSH_MODE || 'true' }}" != "false" ]; then
             ENV_VARS="${ENV_VARS},OUTBOX_WAKE_TOPIC=projects/${PROJECT_ID}/topics/localmeals.outbox-wake"
+          fi
+          # Scheduler OIDC audience = public API URL (must match terraform scheduler oidc_token.audience).
+          OIDC_AUD="${{ secrets.NEXT_PUBLIC_API_URL }}"
+          if [ -z "$OIDC_AUD" ]; then
+            OIDC_AUD=$(gcloud run services describe localmeals-api --region="${REGION}" --format='value(status.url)' 2>/dev/null || true)
+          fi
+          if [ -n "$OIDC_AUD" ]; then
+            ENV_VARS="${ENV_VARS},INTERNAL_OIDC_AUDIENCE=${OIDC_AUD%/}"
           fi
           # Existing service: stage the revision without traffic; promoted after smoke passes.
           # Also clear sticky danger keys (only when updating an existing service).
@@ -293,8 +302,9 @@ jobs:
             --startup-probe=httpGet.path=/ready,httpGet.port=8080,initialDelaySeconds=2,timeoutSeconds=3,periodSeconds=5,failureThreshold=24 \
             --liveness-probe=httpGet.path=/health,httpGet.port=8080,periodSeconds=30,timeoutSeconds=2,failureThreshold=3 \
             --memory=512Mi \
-            --cpu=1 \
-            --max-instances=5 \
+            --cpu=0.5 \
+            --concurrency=1 \
+            --max-instances=3 \
             --quiet
 
       - name: Smoke test API candidate, then promote
@@ -327,7 +337,7 @@ jobs:
           LOG_LEVEL="${{ vars.LOG_LEVEL || 'info' }}"
           DB_POOL_MAX="${{ vars.DB_POOL_MAX_WORKER || '2' }}"
 
-          if [ "${{ vars.WORKER_PUSH_MODE }}" = "true" ]; then
+          if [ "${{ vars.WORKER_PUSH_MODE || 'true' }}" != "false" ]; then
             WORKER_SCALE="--min-instances=0 --cpu-throttling"
             WORKER_MODE=push
           else
@@ -344,13 +354,14 @@ jobs:
             --service-account="${RUN_SA}" \
             ${VPC_FLAGS} \
             --add-cloudsql-instances="${SQL_INSTANCE}" \
-            --update-env-vars="NODE_ENV=production,APP_ENV=${APP_ENV},LOG_LEVEL=${LOG_LEVEL},DB_POOL_MAX=${DB_POOL_MAX},MOCK_WHATSAPP=${MOCK_WHATSAPP},WHATSAPP_API_VERSION=v21.0,ENABLE_AUTO_CUTOFF=false,ENABLE_AUTO_EOD=false,API_INTERNAL_URL=${API_URL},WORKER_MODE=${WORKER_MODE}" \
+            --update-env-vars="NODE_ENV=production,APP_ENV=${APP_ENV},LOG_LEVEL=${LOG_LEVEL},DB_POOL_MAX=${DB_POOL_MAX},PII_RETENTION_DAYS=${{ vars.PII_RETENTION_DAYS || '180' }},MOCK_WHATSAPP=${MOCK_WHATSAPP},WHATSAPP_API_VERSION=v21.0,ENABLE_AUTO_CUTOFF=false,ENABLE_AUTO_EOD=false,ENABLE_AUTO_EXPIRE=false,API_INTERNAL_URL=${API_URL},WORKER_MODE=${WORKER_MODE}" \
             --set-secrets="DATABASE_URL=DATABASE_URL:latest,INTERNAL_JOB_TOKEN=INTERNAL_JOB_TOKEN:latest,ADMIN_MOBILES=ADMIN_MOBILES:latest,WHATSAPP_VERIFY_TOKEN=WHATSAPP_VERIFY_TOKEN:latest,WHATSAPP_ACCESS_TOKEN=WHATSAPP_ACCESS_TOKEN:latest,WHATSAPP_APP_SECRET=WHATSAPP_APP_SECRET:latest,WHATSAPP_PHONE_NUMBER_ID=WHATSAPP_PHONE_NUMBER_ID:latest" \
             --startup-probe=httpGet.path=/ready,httpGet.port=8080,initialDelaySeconds=2,timeoutSeconds=3,periodSeconds=5,failureThreshold=24 \
             --liveness-probe=httpGet.path=/ready,httpGet.port=8080,periodSeconds=30,timeoutSeconds=2,failureThreshold=3 \
             --memory=512Mi \
-            --cpu=1 \
-            --max-instances=3 \
+            --cpu=0.5 \
+            --concurrency=1 \
+            --max-instances=2 \
             --quiet
 
       - name: Deploy web
@@ -372,8 +383,9 @@ jobs:
             --allow-unauthenticated \
             --set-env-vars="${WEB_ENV}" \
             --memory=512Mi \
-            --cpu=1 \
-            --max-instances=5 \
+            --cpu=0.5 \
+            --concurrency=1 \
+            --max-instances=3 \
             --quiet
 
       - name: Smoke test web candidate, then promote

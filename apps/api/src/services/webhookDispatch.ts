@@ -59,11 +59,14 @@ export async function dispatchStoredWebhook(
     verifyWebhook: (query) => wa.verifyWebhook(query),
   };
   for (const message of messages) {
-    if (!message.from || (!message.text && !message.image)) continue;
+    if (!message.from || (!message.text && !message.image && !message.location && !message.unsupportedType)) {
+      continue;
+    }
     const from = message.from;
     const outcome = await processWaInboundOnce(db, { wamid: message.messageId, from }, () =>
       handleWhatsAppInbound({
         db, from, text: message.text ?? "", image: message.image, localeHint: message.locale,
+        location: message.location, unsupportedType: message.unsupportedType,
         whatsapp: deferredWhatsApp,
       }),
     );

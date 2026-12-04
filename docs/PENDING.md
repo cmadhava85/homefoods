@@ -10,13 +10,14 @@ Product code for the lunch pilot + MVP-2 polish is **built**. Remaining work is 
 
 | # | Item | How |
 |---|------|-----|
+| 0 | **Apply cost lean profile** | `cd infra/terraform && terraform apply` after setting `api_url` / `worker_url` (CI Run URLs). Redeploy so `--cpu=0.5` + push worker ship. Pause any leftover B/D Scheduler jobs in Console if they pre-exist. [COST.md](./COST.md) |
 | 1 | **Rotate secrets** (if not done since `tfplan-solo-cost` leak) | `./scripts/rotate-secrets.sh` → update Razorpay + Meta dashboards → redeploy → disable old SM versions. [RUNBOOK §11](./RUNBOOK.md) · [OPS P0-1](./OPS_READINESS.md) |
-| 2 | **Alerts live** | Set `alert_email = "you@…"` in `infra/terraform/terraform.tfvars`, `terraform apply`, then test-fire policies ([OBSERVABILITY.md](./OBSERVABILITY.md)). |
-| 3 | **Status page bucket** | Set `enable_status_page = true` in tfvars, apply, upload `infra/status/index.html` (`gsutil cp …`). URL from `terraform output status_page_url`. |
+| 2 | **Alerts live** | `alert_email` set — after apply, confirm the Monitoring channel email + test-fire once ([OBSERVABILITY.md](./OBSERVABILITY.md)). |
+| 3 | **Status page** | Bucket enabled in tfvars — after apply, confirm `terraform output status_page_url` loads (HTML uploaded on apply). |
 | 4 | **Legal / support GitHub vars** | Repo → Settings → Variables: `NEXT_PUBLIC_LEGAL_ENTITY_NAME`, `NEXT_PUBLIC_LEGAL_ADDRESS`, `NEXT_PUBLIC_LEGAL_EFFECTIVE_DATE`, `NEXT_PUBLIC_SUPPORT_EMAIL`, `NEXT_PUBLIC_SUPPORT_PHONE`, `NEXT_PUBLIC_GRIEVANCE_OFFICER_NAME`, `NEXT_PUBLIC_GRIEVANCE_OFFICER_EMAIL` (+ optional GSTIN). Deploy enables `LEGAL_STRICT` only when all required vars are set. |
-| 5 | **WhatsApp phone test** | Meta → add your number as test recipient → OTP / Menu / pay ping on staging. |
+| 5 | **WhatsApp phone test** | `npm run ops:whatsapp` then Meta → test recipient → OTP / Menu / pay on a real phone. [OPS_TESTING.md](./OPS_TESTING.md) |
 | 6 | **WA utility templates** | Register pay / status / refund / menu templates and cook `ORDER_PAID`, `LATE_REQUEST`, `CANCEL_REQUEST` templates; set matching `WHATSAPP_TMPL_*` on the worker. Cook alerts fail visibly rather than sending invalid free-form messages outside the 24h window. |
-| 7 | **Post-deploy smoke** | Order CSK lunch → pay → cook desk → deliver → Admin Mark paid + Features kill-switch spot-check. |
+| 7 | **Post-deploy smoke + drills** | `API_URL=… ALLOW_REMOTE_PROBE=1 npm run ops:test` then live UPI → cook desk → Mark paid. Load: `npm run ops:load`. Restore: `npm run ops:restore`. [OPS_TESTING.md](./OPS_TESTING.md) |
 | 8 | **On-call roster** | Fill names/phones in [INCIDENTS.md](./INCIDENTS.md#on-call-roster). |
 | 9 | **Push + green CI** | Local tree has uncommitted CI/feature work — open a PR (main requires PR + CI) so Deploy Cloud Run can run. |
 
@@ -49,6 +50,7 @@ Product code for the lunch pilot + MVP-2 polish is **built**. Remaining work is 
 | Ads / reviews / week discounts / P2 growth | Built, flags OFF |
 | PostGIS radius, pantry, tiffin, auto-subscriptions | Later ([ROADMAP.md](./ROADMAP.md)) |
 | Self-delivery fee / distance limits | Keep OFF until GPS/PIN centroids reliable |
+| Dec 2026 gap-fix leftovers (SMS, tips, one payment across kitchens, ads phases, IVR, rider re-booking, second payment provider) | Details + where to start: [FUTURE_WORK.md](./FUTURE_WORK.md) |
 
 ---
 

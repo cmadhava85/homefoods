@@ -26,6 +26,12 @@
     "security:zap:all": "bash scripts/zap-dast.sh both",
     "secrets:sync": "bash scripts/sync-secrets-from-sm.sh",
     "smoke:whatsapp": "npm run build -w @localmeals/adapters && node scripts/smoke-whatsapp.mjs",
+    "ops:test": "bash scripts/run-ops-tests.sh",
+    "ops:money": "node scripts/ops-drill-money-path.mjs",
+    "ops:cutoff": "node scripts/ops-drill-cutoff-eod.mjs",
+    "ops:whatsapp": "node scripts/ops-drill-whatsapp.mjs",
+    "ops:load": "bash loadtest/run-cloud-browse.sh",
+    "ops:restore": "bash scripts/restore-drill.sh",
     "test:coverage": "npm run test:coverage -w @localmeals/domain && npm run test:coverage -w @localmeals/adapters && npm run test:coverage -w @localmeals/i18n && npm run test:coverage -w @localmeals/observability && npm run test:coverage -w @localmeals/api && npm run test:coverage -w @localmeals/worker && npm run test:coverage -w @localmeals/web"
   },
   "devDependencies": {

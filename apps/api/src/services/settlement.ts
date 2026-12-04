@@ -126,12 +126,21 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
           .set({ settledPayoutPaise: line.netPaise })
           .where(eq(orders.id, o.id));
       }
+      // Net clawbacks against this run's cook payout (first batch and same-day append alike).
+      const { applyPendingClawbacksToSettlement } = await import("./cookClawback.js");
+      const clawbackPaise = await applyPendingClawbacksToSettlement(tx, {
+        cookId,
+        settlementId: row.id,
+        availablePaise: claimedNet,
+        businessDate: settleDate,
+      });
       const [updated] = await tx
         .update(settlements)
         .set({
           grossPaise: sql`${settlements.grossPaise} + ${claimedGross}`,
           feesPaise: sql`${settlements.feesPaise} + ${claimedFees}`,
-          netPaise: sql`${settlements.netPaise} + ${claimedNet}`,
+          clawbackPaise: sql`${settlements.clawbackPaise} + ${clawbackPaise}`,
+          netPaise: sql`greatest(0, ${settlements.netPaise} + ${claimedNet} - ${clawbackPaise})`,
           orderCount: sql`${settlements.orderCount} + ${claimedOrders.length}`,
           status: "PENDING_TRANSFER",
         })
@@ -145,6 +154,7 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
         claimedOrders,
         addNet: claimedNet,
         addFees: claimedFees,
+        clawbackPaise,
       };
     });
     if (!claim) {
@@ -159,18 +169,9 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
       });
       continue;
     }
-    const { draft, isAppend, addNet, addFees, previousGatewayBatchId } = claim;
+    const { draft, isAppend, addNet, addFees, previousGatewayBatchId, clawbackPaise } = claim;
     const settledOrders = claim.claimedOrders;
 
-    const { applyPendingClawbacksToSettlement } = await import("./cookClawback.js");
-    const clawbackPaise = isAppend
-      ? 0
-      : await applyPendingClawbacksToSettlement(db, {
-          cookId,
-          settlementId: draft.id,
-          availablePaise: addNet,
-          businessDate: settleDate,
-        });
     const transferPaise = Math.max(0, addNet - clawbackPaise);
 
     let gatewayBatchId = `local_settle_${cookId.slice(0, 8)}_${settleDate}`;
@@ -261,14 +262,13 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
       }
     }
 
-    // Totals were already incremented atomically in the claim; only fold in this run's clawback.
-    // On append keep the first transfer's id (later transfers carry notes.settlementId for webhooks).
-    // A catch-up onto a manually paid day reopens it; paidPaise keeps what was already paid so
-    // Admin only sees (and pays) the difference.
-    // Route money already sent (or in flight) counts as paid, so Admin never re-pays it by hand.
+    // Totals + clawbacks were folded into the claim txn. This write only stamps gateway /
+    // Mark-paid status. On append keep the first transfer's id (later transfers carry
+    // notes.settlementId for webhooks). Catch-up onto a manually paid day reopens it;
+    // paidPaise keeps what was already paid so Admin only pays the difference.
     const routePaidPaise =
       transferPaise > 0 && (status === "COMPLETED" || status === "TRANSFER_INITIATED") ? transferPaise : 0;
-    const settledInFull = sql`(${settlements.paidPaise} > 0 and ${settlements.paidPaise} >= greatest(0, ${settlements.netPaise} - ${clawbackPaise}))`;
+    const settledInFull = sql`(${settlements.paidPaise} > 0 and ${settlements.paidPaise} >= ${settlements.netPaise})`;
     const [batch] = await db
       .update(settlements)
       .set({
@@ -294,7 +294,6 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
           : status === "AWAITING_MANUAL_PAY"
             ? sql`case when ${settledInFull} then 'MANUAL_PAID' else 'AWAITING_MANUAL_PAY' end`
             : status,
-        clawbackPaise: sql`${settlements.clawbackPaise} + ${clawbackPaise}`,
         paidPaise: attemptRef
           ? sql`${settlements.paidPaise} + case
               when ${settlements.gatewayBatchId} = ${attemptRef}
@@ -303,7 +302,6 @@ export async function runEodSettlement(db: Db, businessDate = serviceDateISO()) 
               else 0
             end`
           : sql`${settlements.paidPaise} + ${routePaidPaise}`,
-        netPaise: sql`greatest(0, ${settlements.netPaise} - ${clawbackPaise})`,
         ...(status === "AWAITING_MANUAL_PAY"
           ? {
               manualPaidAt: sql`case when ${settledInFull} then ${settlements.manualPaidAt} else null end`,

@@ -60,7 +60,7 @@ describe("feature flags", () => {
     );
     assert.equal(
       isFeatureEnabled({}, "not_a_real_flag" as typeof FEATURE_FLAG_DEFS[number]["key"]),
-      true,
+      false,
     );
   });
 });

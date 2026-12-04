@@ -7,6 +7,7 @@ import {
   ReferralApplyBody,
   RepeatPlanBody,
   RepeatPlanPauseBody,
+  RecommendationsQuery,
   WaitlistBody,
 } from "./growthRoutes.contract.js";
 import {
@@ -98,7 +99,12 @@ export async function growthRoutes(app: FastifyInstance, opts: { db: Db; auth: A
 
   app.get("/me/recommendations", async (req, reply) => {
     try {
-      return await recommendKitchens(db, bindCustomerMobile(req));
+      const mobile = bindCustomerMobile(req);
+      const { pin, lat, lng } = RecommendationsQuery.parse(req.query ?? {});
+      const { getFeatureFlags } = await import("../services/featureFlags.js");
+      const locationOn = (await getFeatureFlags(db)).location_search_enabled === true;
+      const near = locationOn && lat != null && lng != null ? { lat, lng } : undefined;
+      return await recommendKitchens(db, mobile, 4, { pinCode: pin, near });
     } catch (e) {
       return sendCaughtError(reply, e);
     }

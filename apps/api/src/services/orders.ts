@@ -36,6 +36,7 @@ import {
   isBeforeCutoff,
   isLateOrderWindowOpen,
   isIntakePausedForDate,
+  isOnLeave,
   isFeatureEnabled,
   isZeroDeliveryFulfillment,
   lineFoodDiscountPaise,
@@ -60,6 +61,9 @@ import {
   refundAmountPaise,
   type PaymentMethod,
   platformFeePaiseForCheckoutLine,
+  haversineKm,
+  parseLatLng,
+  servesPin,
 } from "@localmeals/domain";
 import {
   buildPaymentDescription,
@@ -69,6 +73,26 @@ import {
 } from "@localmeals/adapters";
 import { commissionBpsForCook, getPlatformPricing } from "./platformSettings.js";
 import { assertExpectedCharge, assertExpectedCredit } from "./credits.js";
+
+function coarseCoord(v: string | null | undefined): string | null {
+  const n = v == null || v === "" ? NaN : Number(v);
+  return Number.isFinite(n) ? n.toFixed(2) : null;
+}
+
+/** Leave only blocks intake while `cook_leave_enabled` is on; pause-today always applies. */
+async function assertCookIntakeOpen(
+  db: DbOrTx,
+  cook: {
+    intakePausedDate?: string | null;
+    leaveFrom?: string | null;
+    leaveTo?: string | null;
+  },
+  serviceDate: string,
+) {
+  const { getFeatureFlags } = await import("./featureFlags.js");
+  const leaveOn = isFeatureEnabled(await getFeatureFlags(db as Db), "cook_leave_enabled");
+  assertIntakeOpen(leaveOn ? cook : { intakePausedDate: cook.intakePausedDate }, serviceDate);
+}
 
 /**
  * Customer-facing kitchen card — never include cook personal mobile or payout rails.
@@ -89,6 +113,10 @@ export function publicCookDto(cook: {
   weekDiscountMinDays?: number | null;
   pickupEnabled?: boolean | null;
   intakePausedDate?: string | null;
+  leaveFrom?: string | null;
+  leaveTo?: string | null;
+  areaName?: string | null;
+  serviceAreas?: Array<{ name: string | null; pinCode: string }> | null;
   lateOrdersEnabled?: boolean | null;
   offerCookDelivery?: boolean | null;
   offerCustomerArrange?: boolean | null;
@@ -107,8 +135,9 @@ export function publicCookDto(cook: {
     kitchenName: cook.kitchenName,
     slugHandle: cook.slugHandle,
     pinCode: cook.pinCode,
-    lat: cook.lat ?? null,
-    lng: cook.lng ?? null,
+    // Cook kitchens are homes: publish only ~1 km precision (server quotes use exact coords).
+    lat: coarseCoord(cook.lat),
+    lng: coarseCoord(cook.lng),
     deliveryType: cook.deliveryType ?? "SELF",
     flatSelfDeliveryFee: cook.flatSelfDeliveryFee ?? "25.00",
     fssaiNumber: cook.fssaiNumber ?? null,
@@ -116,8 +145,12 @@ export function publicCookDto(cook: {
     weekDiscountPercent: cook.weekDiscountPercent ?? 0,
     weekDiscountMinDays: cook.weekDiscountMinDays ?? 3,
     pickupEnabled: Boolean(cook.pickupEnabled),
-    intakePaused: isIntakePausedForDate(cook.intakePausedDate, today),
+    intakePaused: isIntakePausedForDate(cook, today),
     intakePausedDate: cook.intakePausedDate ?? null,
+    leaveFrom: cook.leaveFrom ?? null,
+    leaveTo: cook.leaveTo ?? null,
+    areaName: cook.areaName ?? null,
+    servedAreas: (cook.serviceAreas ?? []).map((a) => ({ name: a.name, pinCode: a.pinCode })),
     lateOrdersEnabled: cook.lateOrdersEnabled !== false,
     fulfillmentOffers: offers,
     photoUrl: cook.photoUrl?.trim() || null,
@@ -631,7 +664,11 @@ async function resolveCheckoutFulfillment(
 async function applyDeliveryDistancePaise(
   db: Db,
   input: {
-    cook: { lat?: string | number | null; lng?: string | number | null };
+    cook: {
+      lat?: string | number | null;
+      lng?: string | number | null;
+      serviceAreas?: Array<{ name: string | null; pinCode: string }> | null;
+    };
     address: {
       lat?: string | number | null;
       lng?: string | number | null;
@@ -645,6 +682,9 @@ async function applyDeliveryDistancePaise(
   if (input.partnerDelivery) return 0;
   const { getFeatureFlags } = await import("./featureFlags.js");
   const flags = await getFeatureFlags(db);
+  const { pinCentres } = await import("./areas.js");
+  const pin = input.address.pinCode ?? null;
+  const addressPinCentre = pin ? ((await pinCentres(db, [pin])).get(pin) ?? null) : null;
   const resolved = resolveSelfDeliveryPaise({
     distanceLimitsEnabled: isFeatureEnabled(flags, "delivery_distance_limits_enabled"),
     fulfillmentMode: input.fulfillmentMode,
@@ -654,6 +694,9 @@ async function applyDeliveryDistancePaise(
     addressLat: input.address.lat,
     addressLng: input.address.lng,
     addressPinCode: input.address.pinCode,
+    addressPinCentre,
+    addressServedByCook:
+      !!pin && isFeatureEnabled(flags, "cook_service_areas_enabled") && servesPin(input.cook.serviceAreas, pin),
   });
   assertSelfDeliveryAllowed(resolved.band);
   return resolved.deliveryPaise;
@@ -805,8 +848,18 @@ export async function nextOpenSlotForCook(
     };
   }
   const today = serviceDateISO();
+  const closure = cook as {
+    leaveFrom?: string | null;
+    leaveTo?: string | null;
+    intakePausedDate?: string | null;
+  };
+  const { getFeatureFlags } = await import("./featureFlags.js");
+  const leaveOn = isFeatureEnabled(await getFeatureFlags(db), "cook_leave_enabled");
   for (let i = 0; i <= 7; i++) {
     const d = addDaysISO(today, i);
+    // Sold-out / pause-today only closes *today*; leave (when enabled) closes a date range.
+    if (leaveOn && isOnLeave(closure, d)) continue;
+    if (i === 0 && isIntakePausedForDate(closure, d)) continue;
     if (isBeforeCutoff(mealType, new Date(), d, schedule.cutoff, schedule.deliveryWindow)) {
       return {
         orderingOpen: i === 0,
@@ -829,27 +882,63 @@ export async function nextOpenSlotForCook(
   };
 }
 
-export async function listKitchens(db: Db, pinCode?: string) {
+/** Stored only when Admin → Features "Delivery note at checkout" is on. */
+async function deliveryNoteIfEnabled(db: DbOrTx, raw: string | null | undefined): Promise<string | null> {
+  const note = cleanDeliveryNote(raw);
+  if (!note) return null;
+  const { getFeatureFlags } = await import("./featureFlags.js");
+  return isFeatureEnabled(await getFeatureFlags(db as Db), "delivery_note_enabled") ? note : null;
+}
+
+function cleanDeliveryNote(raw: string | null | undefined): string | null {
+  const note = raw?.replace(/\s+/g, " ").trim().slice(0, 200);
+  return note || null;
+}
+
+/** Public distance: rounded up to 0.5 km so it can't pinpoint a home kitchen. */
+export function publicDistanceKm(km: number): number {
+  return Math.max(0.5, Math.ceil(km * 2) / 2);
+}
+
+/**
+ * Live kitchens. A kitchen matches `pinCode` when it is its own PIN or one of its served
+ * areas. With `near`, kitchens within `near.radiusKm` of the point also match.
+ */
+export async function listKitchens(
+  db: Db,
+  pinCode?: string,
+  near?: { lat: number; lng: number; radiusKm: number },
+  meal: MealPeriod = "LUNCH",
+) {
   const rows = await db.query.cookProfiles.findMany();
   const { getCookReviewSummary } = await import("./reviews.js");
   const { soloKitchenSlug } = await import("../soloKitchen.js");
+  const { getFeatureFlags } = await import("./featureFlags.js");
+  const servedAreasOn = isFeatureEnabled(await getFeatureFlags(db), "cook_service_areas_enabled");
   const soloOnly = soloKitchenSlug();
   const weekStart = addDaysISO(serviceDateISO(), -6);
   const out = [];
   for (const c of rows) {
     if (soloOnly && c.slugHandle !== soloOnly) continue;
-    if (
-      !(
-        c.onboardingStatus === "LIVE" &&
-        c.isActive &&
-        c.fssaiNumber &&
-        (!pinCode || c.pinCode === pinCode)
-      )
-    ) {
+    if (!(c.onboardingStatus === "LIVE" && c.isActive && c.fssaiNumber)) continue;
+    // Kitchen's own PIN or one of the extra areas it says it serves. Solo launch: the one
+    // kitchen matches every search; the delivery address is checked at checkout (as on the web).
+    const servesQueryPin =
+      !!pinCode &&
+      (!!soloOnly || c.pinCode === pinCode || (servedAreasOn && servesPin(c.serviceAreas, pinCode)));
+    let distanceKm: number | null = null;
+    if (near) {
+      const at = parseLatLng(c.lat, c.lng);
+      const d = at ? haversineKm(near, at) : null;
+      if (!(soloOnly || servesQueryPin || (d != null && d <= near.radiusKm))) continue;
+      distanceKm = d != null ? publicDistanceKm(d) : null;
+    } else if (pinCode && !servesQueryPin) {
       continue;
     }
-    const schedule = await scheduleForCook(db, c, "LUNCH");
-    const slot = await nextOpenSlotForCook(db, c, "LUNCH");
+    const schedule = await scheduleForCook(db, c, meal);
+    // Breakfast / dinner are opt-in per kitchen; lunch kitchens always list.
+    if (meal !== "LUNCH" && !schedule.enabled) continue;
+    const slot = await nextOpenSlotForCook(db, c, meal);
     const reviews = await getCookReviewSummary(db, c.id);
     const menus = await db.query.dailyMenus.findMany({
       where: (t, { eq: e }) => e(t.cookId, c.id),
@@ -876,12 +965,14 @@ export async function listKitchens(db: Db, pinCode?: string) {
     const priceDate =
       slot.nextServiceDate ?? (slot.orderingOpen ? serviceDateISO() : null);
     let fromPricePaise: number | null = null;
+    let allVeg: boolean | null = null;
     if (priceDate) {
-      const dayMenus = menusForServiceDate(menus, priceDate, "LUNCH");
+      const dayMenus = menusForServiceDate(menus, priceDate, meal);
       const prices = dayMenus
         .map((m) => m.pricePaise)
         .filter((p): p is number => Number.isFinite(p) && p > 0);
       if (prices.length > 0) fromPricePaise = Math.min(...prices);
+      if (dayMenus.length > 0) allVeg = dayMenus.every((m) => m.isVeg !== false);
     }
     out.push({
       ...publicCookDto(c),
@@ -890,7 +981,7 @@ export async function listKitchens(db: Db, pinCode?: string) {
       orderingOpen: slot.orderingOpen,
       nextServiceDate: slot.nextServiceDate,
       openStatusLabel: slot.statusLabel,
-      mealType: "LUNCH" as const,
+      mealType: meal,
       coverImageUrl: c.photoUrl?.trim() || withPhoto?.imageUrl || null,
       fromPricePaise,
       platesThisWeek,
@@ -898,20 +989,36 @@ export async function listKitchens(db: Db, pinCode?: string) {
         ? { average: reviews.average, count: reviews.count, public: true }
         : { average: null, count: reviews.count, public: false },
       sponsored: false,
+      distanceKm,
+      allVeg,
     });
   }
 
-  const { activeBoostCookIds } = await import("./ads.js");
-  const boostIds = pinCode ? await activeBoostCookIds(db, pinCode) : new Set<string>();
+  // Ads safeguards (docs/COOK_ADVERTISING.md): one sponsored slot per search; kitchen must be
+  // taking orders today or tomorrow. Sold-out (intakePaused) never holds the slot even when
+  // tomorrow is still open; leave is already skipped in nextOpenSlotForCook.
+  const { activeBoostCookIdsByPriority } = await import("./ads.js");
+  const boosted = pinCode ? await activeBoostCookIdsByPriority(db, pinCode) : [];
+  const tomorrow = addDaysISO(serviceDateISO(), 1);
+  const openIds = new Set<string>();
   for (const k of out) {
-    k.sponsored = boostIds.has(k.id);
+    if (k.intakePaused) continue;
+    if (k.orderingOpen || (k.nextServiceDate != null && k.nextServiceDate <= tomorrow)) {
+      openIds.add(k.id);
+    }
+  }
+  const sponsoredId = boosted.find((id) => openIds.has(id));
+  for (const k of out) {
+    k.sponsored = k.id === sponsoredId;
   }
 
-  // Sponsored (when ads on) then open kitchens first
+  // Sponsored (when ads on), then open kitchens, then closest
   out.sort((a, b) => {
     const s = Number(b.sponsored) - Number(a.sponsored);
     if (s !== 0) return s;
-    return Number(b.orderingOpen) - Number(a.orderingOpen);
+    const o = Number(b.orderingOpen) - Number(a.orderingOpen);
+    if (o !== 0) return o;
+    return (a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity);
   });
   return out;
 }
@@ -1097,7 +1204,7 @@ export async function getKitchenWeekPlan(
   const slot = await nextOpenSlotForCook(db, cook, mealType);
   const pickup = await resolvePickupAvailability(db, cook);
   const offers = cookFulfillmentOffersFromRow(cook);
-  const todayPaused = isIntakePausedForDate(cook.intakePausedDate, serviceDateISO());
+  const todayPaused = isIntakePausedForDate(cook, serviceDateISO());
   const orderingOpen = slot.orderingOpen && !todayPaused;
   const now = new Date();
   const lateOrderingOpen =
@@ -1143,7 +1250,7 @@ export async function getKitchenWeekPlan(
     plan: plan.map((day) => ({
       ...day,
       orderingOpen:
-        day.orderingOpen && !isIntakePausedForDate(cook.intakePausedDate, day.serviceDate),
+        day.orderingOpen && !isIntakePausedForDate(cook, day.serviceDate),
       lateOrderingOpen:
         schedule.enabled &&
         isLateOrderWindowOpen(
@@ -1246,6 +1353,21 @@ async function ensureUser(
     where: (t, { eq: e, and: a }) =>
       a(e(t.userMobile, mobile), e(t.label, "HOME")),
   });
+  // Soft-deleted HOME still holds the label unique key — revive it as a fresh row so
+  // pickup/checkout never keep a deletedAt addressId, and WA can require a real line1.
+  if (home?.deletedAt) {
+    const [revived] = await db
+      .update(addresses)
+      .set({
+        deletedAt: null,
+        line1: user.primaryAddress || "",
+        pinCode: user.pinCode ?? pinCode,
+        isDefault: true,
+      })
+      .where(eq(addresses.id, home.id))
+      .returning();
+    home = revived;
+  }
   if (!home) {
     const [createdAddr] = await db
       .insert(addresses)
@@ -1308,7 +1430,7 @@ async function resolveCheckoutAddress(
     const line = (home.line1 ?? "").trim();
     if (!line || /^address on file/i.test(line)) {
       throw DomainError.badRequest(
-        "Save your delivery address first — reply: Address Tower/flat/street area 600119",
+        "Save your delivery address first — reply: Save HOME <flat, street, area> <6-digit PIN>",
       );
     }
     return {
@@ -1662,7 +1784,7 @@ export async function usedKitchenDayQty(
   db: DbOrTx,
   cookId: string,
   serviceDate: string,
-  opts?: { menuItemId?: number },
+  opts?: { menuItemId?: number; mealType?: string },
 ) {
   const rows = await db.query.orders.findMany({
     where: (t, { eq: e, and: a, inArray: ia }) => {
@@ -1672,6 +1794,7 @@ export async function usedKitchenDayQty(
         ia(t.status, [...CAPACITY_HOLD_STATUSES]),
       ];
       if (opts?.menuItemId != null) parts.push(e(t.menuItemId, opts.menuItemId));
+      if (opts?.mealType) parts.push(e(t.mealType, opts.mealType as MealPeriod));
       return a(...parts);
     },
   });
@@ -1683,19 +1806,47 @@ async function assertCapacity(
   cookId: string,
   serviceDate: string,
   addQty: number,
-  opts?: { lock?: boolean },
+  opts?: { lock?: boolean; meals?: Partial<Record<MealPeriod, number>> },
 ) {
   if (opts?.lock) await lockCookCapacityRow(db, cookId);
   const cook = await db.query.cookProfiles.findFirst({
     where: (t, { eq: e }) => e(t.id, cookId),
   });
   if (!cook) return;
+  const limits = await capacityLimitsForDate(db, cookId, serviceDate, cook.maxDailyCapacity);
   const used = await usedKitchenDayQty(db, cookId, serviceDate);
-  if (used + addQty > cook.maxDailyCapacity) {
-    throw new Error(
-      `Kitchen at capacity (${cook.maxDailyCapacity} plates) — try another kitchen or tomorrow`,
-    );
+  if (used + addQty > limits.day) {
+    throw new Error(`Kitchen at capacity (${limits.day} plates) — try another kitchen or tomorrow`);
   }
+  for (const [meal, qty] of Object.entries(opts?.meals ?? {}) as Array<[MealPeriod, number]>) {
+    const max = limits.meals[meal];
+    if (max == null) continue;
+    const usedMeal = await usedKitchenDayQty(db, cookId, serviceDate, { mealType: meal });
+    if (usedMeal + qty > max) {
+      throw DomainError.conflict(
+        `${mealLabel(meal)} is full for this day (${max} plates) — try another meal or day`,
+      );
+    }
+  }
+}
+
+/** Day limit (date override or the kitchen default) and any per-meal limits for one date. */
+export async function capacityLimitsForDate(
+  db: DbOrTx,
+  cookId: string,
+  serviceDate: string,
+  defaultDay: number,
+): Promise<{ day: number; dayOverridden: boolean; meals: Partial<Record<MealPeriod, number>> }> {
+  const rows = await db.query.cookCapacityOverrides.findMany({
+    where: (t, { and: a, eq: e }) => a(e(t.cookId, cookId), e(t.serviceDate, serviceDate)),
+  });
+  const meals: Partial<Record<MealPeriod, number>> = {};
+  let day: number | null = null;
+  for (const r of rows) {
+    if (r.scope === "DAY") day = r.maxPlates;
+    else meals[r.scope as MealPeriod] = r.maxPlates;
+  }
+  return { day: day ?? defaultDay, dayOverridden: day != null, meals };
 }
 
 /** Enforce cook-set plate stock when totalStockAvailable ≥ 0 (−1 = unlimited). */
@@ -1747,6 +1898,7 @@ export async function createOrder(
     clientIdempotencyKey?: string | null;
     /** Spend wallet credit first (default true when the flag is on). */
     useCredit?: boolean;
+    deliveryNote?: string | null;
     /** Credit amount shown to the customer before confirming. */
     expectedCreditPaise?: number;
     /** Gateway amount shown to the customer before confirming. */
@@ -1824,9 +1976,13 @@ export async function createOrder(
   if (!serviceDate) {
     if (menu.dayOfWeek != null) {
       const today = serviceDateISO();
+      const { getFeatureFlags } = await import("./featureFlags.js");
+      const leaveOn = isFeatureEnabled(await getFeatureFlags(db), "cook_leave_enabled");
       for (let i = 0; i <= 7; i++) {
         const d = addDaysISO(today, i);
         if (dayOfWeekForServiceDate(d) !== menu.dayOfWeek) continue;
+        if (leaveOn && isOnLeave(cook, d)) continue;
+        if (i === 0 && isIntakePausedForDate(cook, d)) continue;
         if (
           isBeforeCutoff(mealType, new Date(), d, schedule.cutoff, schedule.deliveryWindow)
         ) {
@@ -1845,7 +2001,7 @@ export async function createOrder(
     }
   }
 
-  assertIntakeOpen(cook.intakePausedDate, serviceDate);
+  await assertCookIntakeOpen(db, cook, serviceDate);
   assertAdvanceServiceDate(serviceDate);
   assertMenuAppliesToDate(menu, serviceDate);
 
@@ -1972,7 +2128,10 @@ export async function createOrder(
   let order: typeof orders.$inferSelect;
   try {
     order = await db.transaction(async (tx) => {
-      await assertCapacity(tx, cook.id, serviceDate, input.qty, { lock: true });
+      await assertCapacity(tx, cook.id, serviceDate, input.qty, {
+        lock: true,
+        meals: { [menu.mealType]: input.qty },
+      });
       await assertMenuStock(tx, menu, serviceDate, input.qty);
       await lockCustomerCredit(tx, input.customerMobile);
       const pricing = await priceLinesForCustomer(tx, input.customerMobile, [amountPaise], pricingOpts);
@@ -2023,6 +2182,7 @@ export async function createOrder(
           status: "AWAITING_PAYMENT",
           fulfillmentMode,
           deliveryTargetAddress,
+          deliveryNote: await deliveryNoteIfEnabled(db, input.deliveryNote),
           channel,
           idempotencyKey: orderIdempotencyKey,
           idempotencyFingerprint: requestIdempotencyKey ? requestFingerprint : null,
@@ -2355,6 +2515,7 @@ export async function markOrderPaid(
           await tx.execute(sql`savepoint failed_recovery_capacity`);
           await assertCapacity(tx, fresh.cookId, fresh.serviceDate, fresh.qty, {
             lock: true,
+            meals: { [fresh.mealType]: fresh.qty },
           });
           await tx.execute(sql`release savepoint failed_recovery_capacity`);
         } catch (err) {
@@ -2553,6 +2714,7 @@ export async function createOrderBatch(
     clientIdempotencyKey?: string | null;
     /** Spend wallet credit first (default true when the flag is on). */
     useCredit?: boolean;
+    deliveryNote?: string | null;
     /** Credit amount shown to the customer before confirming. */
     expectedCreditPaise?: number;
     /** Gateway amount shown to the customer before confirming. */
@@ -2625,7 +2787,7 @@ export async function createOrderBatch(
   });
 
   for (const line of input.lines) {
-    assertIntakeOpen(cook.intakePausedDate, line.serviceDate);
+    await assertCookIntakeOpen(db, cook, line.serviceDate);
   }
 
   const { fulfillmentMode, pickupLandmark, deliveryPaise: fulfillDeliveryPaise } =
@@ -2684,6 +2846,7 @@ export async function createOrderBatch(
     spice: "NORMAL" | "LESS";
   }> = [];
   const qtyByDate = new Map<string, number>();
+  const mealQtyByDate = new Map<string, Partial<Record<MealPeriod, number>>>();
 
   for (const line of input.lines) {
     assertAdvanceServiceDate(line.serviceDate);
@@ -2727,6 +2890,9 @@ export async function createOrderBatch(
       spice: line.spice,
     });
     qtyByDate.set(line.serviceDate, (qtyByDate.get(line.serviceDate) ?? 0) + line.qty);
+    const dayMeals = mealQtyByDate.get(line.serviceDate) ?? {};
+    dayMeals[menu.mealType] = (dayMeals[menu.mealType] ?? 0) + line.qty;
+    mealQtyByDate.set(line.serviceDate, dayMeals);
   }
 
   // Same calendar day + meal twice → reject (B+L+D same day is OK)
@@ -2942,7 +3108,7 @@ export async function createOrderBatch(
         }
       }
       for (const [serviceDate, qty] of qtyByDate) {
-        await assertCapacity(tx, cook.id, serviceDate, qty);
+        await assertCapacity(tx, cook.id, serviceDate, qty, { meals: mealQtyByDate.get(serviceDate) });
       }
       for (const p of prepared) {
         await assertMenuStock(tx, p.menu, p.serviceDate, p.qty);
@@ -3005,6 +3171,7 @@ export async function createOrderBatch(
             status: "AWAITING_PAYMENT",
             fulfillmentMode,
             deliveryTargetAddress: targetAddress,
+            deliveryNote: await deliveryNoteIfEnabled(db, input.deliveryNote),
             channel,
             checkoutId,
             idempotencyKey: p.idempotencyKey,
@@ -4124,7 +4291,7 @@ export async function requestLateOrder(
   if (!menu.isAvailable) throw new Error("That plate is not available");
 
   const serviceDate = input.serviceDate ?? menu.serviceDate ?? serviceDateISO();
-  assertIntakeOpen(cook.intakePausedDate, serviceDate);
+  await assertCookIntakeOpen(db, cook, serviceDate);
   assertAdvanceServiceDate(serviceDate);
   assertMenuAppliesToDate(menu, serviceDate);
 
@@ -4206,7 +4373,10 @@ export async function requestLateOrder(
   }
 
   return db.transaction(async (tx) => {
-    await assertCapacity(tx, cook.id, serviceDate, input.qty, { lock: true });
+    await assertCapacity(tx, cook.id, serviceDate, input.qty, {
+      lock: true,
+      meals: { [menu.mealType]: input.qty },
+    });
     await assertMenuStock(tx, menu, serviceDate, input.qty);
 
     const pid = publicId();

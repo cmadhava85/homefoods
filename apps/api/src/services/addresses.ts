@@ -19,16 +19,21 @@ function normalizePin(pin: string) {
   return p;
 }
 
-/** Store trusted coords (PIN-anchored); reject GPS that drifts far from known PIN. */
-function resolveStoredCoords(input: {
-  pinCode: string;
-  lat?: string | number | null;
-  lng?: string | number | null;
-}): { lat: string | null; lng: string | null } {
+/** Store trusted coords (PIN-anchored); reject GPS that drifts far from the PIN's centre. */
+async function resolveStoredCoords(
+  db: Db,
+  input: {
+    pinCode: string;
+    lat?: string | number | null;
+    lng?: string | number | null;
+  },
+): Promise<{ lat: string | null; lng: string | null }> {
+  const { pinCentres } = await import("./areas.js");
   const trusted = resolveAddressLatLng({
     pinCode: input.pinCode,
     lat: input.lat,
     lng: input.lng,
+    pinCentre: (await pinCentres(db, [input.pinCode])).get(input.pinCode) ?? null,
   });
   if (!trusted) return { lat: null, lng: null };
   return { lat: trusted.lat.toFixed(7), lng: trusted.lng.toFixed(7) };
@@ -37,27 +42,34 @@ function resolveStoredCoords(input: {
 export async function listAddressesForMobile(db: Db, mobile: string) {
   const userMobile = normalizeMobile(mobile);
   const rows = await db.query.addresses.findMany({
-    where: (t, { eq: e }) => e(t.userMobile, userMobile),
+    where: (t, { eq: e, and: a, isNull: n }) => a(e(t.userMobile, userMobile), n(t.deletedAt)),
   });
+  // Older rows saved before the area directory existed have no coords: use the PIN centre.
+  const { pinCentres } = await import("./areas.js");
+  const centres = await pinCentres(db, rows.filter((r) => !r.lat || !r.lng).map((r) => r.pinCode));
   return rows
     .slice()
     .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.id - b.id)
-    .map((r) => ({
-      id: r.id,
-      label: r.label as AddressLabel,
-      line1: r.line1,
-      line2: r.line2,
-      pinCode: r.pinCode,
-      lat: r.lat ?? null,
-      lng: r.lng ?? null,
-      isDefault: r.isDefault,
-    }));
+    .map((r) => {
+      const centre = !r.lat || !r.lng ? centres.get(r.pinCode) : undefined;
+      return {
+        id: r.id,
+        label: r.label as AddressLabel,
+        line1: r.line1,
+        line2: r.line2,
+        pinCode: r.pinCode,
+        lat: centre ? centre.lat.toFixed(7) : (r.lat ?? null),
+        lng: centre ? centre.lng.toFixed(7) : (r.lng ?? null),
+        isDefault: r.isDefault,
+      };
+    });
 }
 
 export async function getAddressForUser(db: Db, mobile: string, addressId: number) {
   const userMobile = normalizeMobile(mobile);
   const row = await db.query.addresses.findFirst({
-    where: (t, { eq: e, and: a }) => a(e(t.id, addressId), e(t.userMobile, userMobile)),
+    where: (t, { eq: e, and: a, isNull: n }) =>
+      a(e(t.id, addressId), e(t.userMobile, userMobile), n(t.deletedAt)),
   });
   if (!row) throw new Error("Choose a delivery address from your saved list");
   return row;
@@ -66,7 +78,8 @@ export async function getAddressForUser(db: Db, mobile: string, addressId: numbe
 export async function getAddressByLabel(db: Db, mobile: string, label: AddressLabel) {
   const userMobile = normalizeMobile(mobile);
   const row = await db.query.addresses.findFirst({
-    where: (t, { eq: e, and: a }) => a(e(t.userMobile, userMobile), e(t.label, label)),
+    where: (t, { eq: e, and: a, isNull: n }) =>
+      a(e(t.userMobile, userMobile), e(t.label, label), n(t.deletedAt)),
   });
   if (!row) {
     throw DomainError.badRequest(
@@ -94,7 +107,7 @@ export async function createAddress(
   if (line1.length < 5) throw new Error("Enter a fuller address (tower / flat / street)");
   const pinCode = normalizePin(input.pinCode);
   const label = input.label;
-  const coords = resolveStoredCoords({
+  const coords = await resolveStoredCoords(db, {
     pinCode,
     lat: input.lat,
     lng: input.lng,
@@ -103,9 +116,9 @@ export async function createAddress(
   const existing = await db.query.addresses.findFirst({
     where: (t, { eq: e, and: a }) => a(e(t.userMobile, userMobile), e(t.label, label)),
   });
-  if (existing) {
+  if (existing && !existing.deletedAt) {
     throw DomainError.conflict(
-      `You already have a ${label.toLowerCase()} address — pick it at checkout or revoke and re-add later`,
+      `You already have a ${label.toLowerCase()} address — edit it in My account or pick it at checkout`,
     );
   }
 
@@ -131,19 +144,22 @@ export async function createAddress(
         .set({ isDefault: false })
         .where(eq(addresses.userMobile, userMobile));
     }
-    const [row] = await tx
-      .insert(addresses)
-      .values({
-        userMobile,
-        label,
-        line1,
-        line2: input.line2?.trim() || null,
-        pinCode,
-        lat: coords.lat,
-        lng: coords.lng,
-        isDefault: makeDefault,
-      })
-      .returning();
+    const fields = {
+      line1,
+      line2: input.line2?.trim() || null,
+      pinCode,
+      lat: coords.lat,
+      lng: coords.lng,
+      isDefault: makeDefault,
+    };
+    // Re-adding a removed label revives that row (unique per user + label).
+    const [row] = existing
+      ? await tx
+          .update(addresses)
+          .set({ ...fields, deletedAt: null })
+          .where(eq(addresses.id, existing.id))
+          .returning()
+      : await tx.insert(addresses).values({ userMobile, label, ...fields }).returning();
     return {
       id: row.id,
       label: row.label as AddressLabel,
@@ -183,7 +199,7 @@ export async function updateAddress(
 
   const nextPin = patch.pinCode ?? row.pinCode;
   if (input.lat !== undefined || input.lng !== undefined) {
-    const coords = resolveStoredCoords({
+    const coords = await resolveStoredCoords(db, {
       pinCode: nextPin,
       lat: input.lat,
       lng: input.lng,
@@ -191,7 +207,7 @@ export async function updateAddress(
     patch.lat = coords.lat;
     patch.lng = coords.lng;
   } else if (input.pinCode != null && (!row.lat || !row.lng)) {
-    const coords = resolveStoredCoords({ pinCode: nextPin });
+    const coords = await resolveStoredCoords(db, { pinCode: nextPin });
     patch.lat = coords.lat;
     patch.lng = coords.lng;
   }
@@ -220,4 +236,43 @@ export async function updateAddress(
       isDefault: updated.isDefault,
     };
   });
+}
+
+/**
+ * Customer removes a saved address. Blocked while an unfinished order uses it;
+ * hidden (soft-deleted) when past orders reference it, otherwise deleted.
+ */
+export async function deleteAddress(db: Db, mobile: string, addressId: number) {
+  const userMobile = normalizeMobile(mobile);
+  const row = await getAddressForUser(db, userMobile, addressId);
+  const { isTerminal } = await import("@localmeals/domain");
+  const linked = await db.query.orders.findMany({
+    where: (t, { eq: e }) => e(t.addressId, row.id),
+    columns: { status: true },
+  });
+  // FAILED payments are not upcoming fulfillment — allow remove/edit. Terminal statuses too.
+  if (
+    linked.some((o) => {
+      const status = o.status as Parameters<typeof isTerminal>[0];
+      return status !== "FAILED" && !isTerminal(status);
+    })
+  ) {
+    throw DomainError.conflict("This address is used by an upcoming order — change that order's address first");
+  }
+  const archived = linked.length > 0;
+  await db.transaction(async (tx) => {
+    if (archived) {
+      await tx.update(addresses).set({ deletedAt: new Date(), isDefault: false }).where(eq(addresses.id, row.id));
+    } else {
+      await tx.delete(addresses).where(eq(addresses.id, row.id));
+    }
+    if (row.isDefault) {
+      const next = await tx.query.addresses.findFirst({
+        where: (t, { eq: e, and: a, isNull: n }) => a(e(t.userMobile, userMobile), n(t.deletedAt)),
+        orderBy: (t, { asc }) => [asc(t.id)],
+      });
+      if (next) await tx.update(addresses).set({ isDefault: true }).where(eq(addresses.id, next.id));
+    }
+  });
+  return { ok: true as const, archived };
 }

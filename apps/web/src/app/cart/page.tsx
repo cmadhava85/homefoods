@@ -5,7 +5,8 @@ import { useEffect, useState } from "react";
 import { useLocale } from "@/components/LocaleProvider";
 import { flagOn, useFeatureFlags } from "@/lib/features";
 import { formatInrAmount } from "@/lib/money";
-import { clearKitchenCart, listKitchenCarts, type StoredCart } from "@/lib/multiCart";
+import { cartLineKey, clearKitchenCart, listKitchenCarts, setCartLineQty, type StoredCart } from "@/lib/multiCart";
+import { ORDER_QTY_MAX } from "@localmeals/domain";
 import { friendlyServiceDate } from "@/lib/serviceDate";
 import { localizedDishName } from "@localmeals/i18n";
 import { kitchensBrowseHref } from "@/lib/soloKitchen";
@@ -50,14 +51,50 @@ export default function CartPage() {
           <section key={cart.slug} className="card growth-cart">
             <h2>{cart.kitchenName}</h2>
             <ul className="growth-cart-lines">
-              {cart.lines.map((l) => (
-                <li key={`${l.serviceDate}-${l.mealType}-${l.menuItemId}`}>
-                  <span>
-                    {fmt(l.serviceDate)} · {l.mealLabel} · {l.qty}× {localizedDishName(locale, l)}
-                  </span>
-                  <span>₹{formatInrAmount(l.pricePaise * l.qty)}</span>
-                </li>
-              ))}
+              {cart.lines.map((l) => {
+                const key = cartLineKey(l);
+                const name = localizedDishName(locale, l);
+                const setQty = (qty: number) => {
+                  setCartLineQty(cart.slug, key, qty);
+                  setCarts(listKitchenCarts());
+                };
+                return (
+                  <li key={key}>
+                    <span>
+                      {fmt(l.serviceDate)} · {l.mealLabel} · {name}
+                    </span>
+                    <span className="growth-cart-line-edit">
+                      <button
+                        type="button"
+                        className="btn sm secondary"
+                        aria-label={`${t("growth.cartLess")} ${name}`}
+                        onClick={() => setQty(l.qty - 1)}
+                      >
+                        −
+                      </button>
+                      <span aria-live="polite">{l.qty}</span>
+                      <button
+                        type="button"
+                        className="btn sm secondary"
+                        aria-label={`${t("growth.cartMore")} ${name}`}
+                        disabled={l.qty >= ORDER_QTY_MAX}
+                        onClick={() => setQty(l.qty + 1)}
+                      >
+                        +
+                      </button>
+                      <span>₹{formatInrAmount(l.pricePaise * l.qty)}</span>
+                      <button
+                        type="button"
+                        className="cart-dock-line-remove"
+                        aria-label={`${t("cart.removeLine")} ${name}`}
+                        onClick={() => setQty(0)}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  </li>
+                );
+              })}
             </ul>
             <p className="muted">{t("growth.cartFood", { amount: formatInrAmount(food) })}</p>
             <div className="growth-plan-actions">

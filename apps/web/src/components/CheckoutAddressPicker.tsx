@@ -3,6 +3,7 @@
 import { useEffect, useId, useState } from "react";
 import { ADDRESS_LINE_MAX } from "@localmeals/domain";
 import { authFetch } from "@/lib/auth";
+import { AreaPinInput, pinNear } from "@/components/AreaPinInput";
 import { useLocale } from "@/components/LocaleProvider";
 import { validateAddressLine, validatePin } from "@localmeals/i18n";
 
@@ -67,7 +68,16 @@ export function CheckoutAddressPicker({
   const [label, setLabel] = useState<Label>("HOME");
   const [line1, setLine1] = useState("");
   const [line2, setLine2] = useState("");
-  const [pinCode, setPinCode] = useState("600119");
+  const [pinCode, setPinCode] = useState("");
+  // Prefill from the area the customer searched on Discover (never assume one).
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("lm_pin");
+      if (saved && /^\d{6}$/.test(saved)) setPinCode((cur) => cur || saved);
+    } catch {
+      /* ignore */
+    }
+  }, []);
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [locating, setLocating] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -85,6 +95,10 @@ export function CheckoutAddressPicker({
       const next = await readDeviceLocation();
       setCoords(next);
       if (!next) setErr(t("address.locationHint"));
+      else if (!/^\d{6}$/.test(pinCode.trim())) {
+        const pin = await pinNear(next.lat, next.lng);
+        if (pin) setPinCode(pin);
+      }
     } finally {
       setLocating(false);
     }
@@ -225,15 +239,12 @@ export function CheckoutAddressPicker({
             </select>
             <label className="checkout-address-field">
               <span className="checkout-address-label">{t("address.pin")}</span>
-              <input
+              <AreaPinInput
                 id="checkout-pin"
-                type="text"
                 value={pinCode}
-                onChange={(e) => setPinCode(e.target.value)}
-                maxLength={20}
-                inputMode="numeric"
-                aria-invalid={Boolean(fieldErr.pin)}
-                aria-describedby={fieldErr.pin ? "checkout-pin-err" : undefined}
+                onChange={setPinCode}
+                invalid={Boolean(fieldErr.pin)}
+                describedBy={fieldErr.pin ? "checkout-pin-err" : undefined}
               />
             </label>
           </div>

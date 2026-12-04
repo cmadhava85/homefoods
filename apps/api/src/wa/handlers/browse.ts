@@ -11,7 +11,7 @@ import type { WaSession } from "../session.js";
 export async function handleBrowse(s: WaSession): Promise<object> {
   const {
     db, from, text, intent, wa, mobile, replies, waSafe, wt,
-    customerServicePin, resolveWaDeliveryAddress, sendKitchenMenuWa, placeOrRequestLunch,
+    customerServicePin, askForArea, resolveWaDeliveryAddress, sendKitchenMenuWa, placeOrRequestLunch,
     ensureCustomerUser, clearWaSession, getWaSession, setWaSession,
   } = s;
   let { waLocale } = { waLocale: s.waLocale };
@@ -422,7 +422,9 @@ export async function handleBrowse(s: WaSession): Promise<object> {
         return sendKitchenMenuWa(slug);
       }
 
-      const kitchens = await listKitchens(db, await customerServicePin());
+      const servicePin = await customerServicePin();
+      if (!servicePin) return askForArea("MENU");
+      const kitchens = await listKitchens(db, servicePin);
       if (!kitchens.length) {
         await wa.send({
           to: from,
@@ -517,7 +519,13 @@ export async function handleBrowse(s: WaSession): Promise<object> {
       return { ok: true, intent, error: "bad_format", replies: replies() };
     }
     try {
-      const pin = await customerServicePin();
+      // PIN typed in the address wins; else the customer's saved area; never assume one.
+      const typedPin = parsed.line1.match(/(?<!\d)\d{6}(?!\d)/)?.[0] ?? null;
+      const pin = typedPin ?? (await customerServicePin());
+      if (!pin) {
+        await wa.send({ to: from, body: wt("wa.addressNeedsPin"), buttons: ["Help"] });
+        return { ok: true, intent, error: "need_pin", replies: replies() };
+      }
       const { createAddress } = await import("../../services/addresses.js");
       const row = await createAddress(db, {
         mobile,

@@ -43,6 +43,20 @@ describe("publicCookDto", () => {
     assert.deepEqual(dto.cuisineTags, []);
   });
 
+  it("publishes kitchen coordinates at ~1 km precision only", () => {
+    const dto = publicCookDto({
+      id: "cook-3",
+      kitchenName: "Home",
+      slugHandle: "home",
+      pinCode: "600129",
+      lat: "12.9374309",
+      lng: "80.1774249",
+    });
+    assert.equal(dto.lat, "12.94");
+    assert.equal(dto.lng, "80.18");
+    assert.equal(publicCookDto({ ...dto, lat: null, lng: "" }).lat, null);
+  });
+
   it("exposes trimmed identity fields and caps cuisine tags at 5", () => {
     const dto = publicCookDto({
       id: "cook-2",

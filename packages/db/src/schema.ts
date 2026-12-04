@@ -115,6 +115,8 @@ export const addresses = pgTable(
     lat: numeric("lat", { precision: 10, scale: 7 }),
     lng: numeric("lng", { precision: 10, scale: 7 }),
     isDefault: boolean("is_default").default(false).notNull(),
+    /** Customer removed it; kept (hidden) because past orders still point at it. */
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [
@@ -131,6 +133,13 @@ export const cookProfiles = pgTable("cook_profiles", {
   lat: numeric("lat", { precision: 10, scale: 7 }),
   lng: numeric("lng", { precision: 10, scale: 7 }),
   pinCode: varchar("pin_code", { length: 6 }).notNull(),
+  /** Neighbourhood the cook named at enrollment (e.g. Nanmangalam); becomes searchable when LIVE. */
+  areaName: varchar("area_name", { length: 80 }),
+  /** Extra areas the kitchen serves (customers in these PINs see it). Validated by the API. */
+  serviceAreas: jsonb("service_areas")
+    .$type<Array<{ name: string | null; pinCode: string }>>()
+    .default([])
+    .notNull(),
   deliveryType: logisticsModeEnum("delivery_type").default("SELF").notNull(),
   flatSelfDeliveryFee: numeric("flat_self_delivery_fee", { precision: 5, scale: 2 })
     .default("25.00")
@@ -168,6 +177,9 @@ export const cookProfiles = pgTable("cook_profiles", {
    * Clears automatically the next calendar day (no cron).
    */
   intakePausedDate: varchar("intake_paused_date", { length: 10 }),
+  /** Planned leave (holidays): no intake for any service date in [leaveFrom, leaveTo]. */
+  leaveFrom: varchar("leave_from", { length: 10 }),
+  leaveTo: varchar("leave_to", { length: 10 }),
   /**
    * Cook opts into post–cut-off late asks (still gated by platform `late_orders_enabled`
    * and delivery−4h timing). Default on so existing kitchens keep prior behaviour.
@@ -187,6 +199,53 @@ export const cookProfiles = pgTable("cook_profiles", {
   cuisineTags: text("cuisine_tags").array().notNull().default([]),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
+
+/**
+ * Searchable area names → PIN + approximate centre. Loaded from the India Post
+ * pincode directory (`npm run import:localities -w @localmeals/db`) and grown
+ * automatically from LIVE cooks' area names (source COOK).
+ */
+export const localities = pgTable(
+  "localities",
+  {
+    id: serial("id").primaryKey(),
+    name: varchar("name", { length: 80 }).notNull(),
+    /** normalizeAreaName(name) — sound-alike [a-z0-9] key (Tamil script folds in) for LIKE search. */
+    nameKey: varchar("name_key", { length: 80 }).notNull(),
+    pinCode: varchar("pin_code", { length: 6 }).notNull(),
+    district: varchar("district", { length: 80 }),
+    state: varchar("state", { length: 60 }),
+    lat: numeric("lat", { precision: 10, scale: 7 }),
+    lng: numeric("lng", { precision: 10, scale: 7 }),
+    /** INDIA_POST | COOK | ADMIN | SEED */
+    source: varchar("source", { length: 20 }).default("INDIA_POST").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex("localities_name_pin_uidx").on(t.nameKey, t.pinCode),
+    index("localities_pin_idx").on(t.pinCode),
+    index("localities_lat_idx").on(t.lat),
+  ],
+);
+
+/**
+ * Plate limit for one date: the whole day (scope DAY, replaces maxDailyCapacity that day) or
+ * one meal (scope BREAKFAST | LUNCH | DINNER, on top of the day limit).
+ */
+export const cookCapacityOverrides = pgTable(
+  "cook_capacity_overrides",
+  {
+    id: serial("id").primaryKey(),
+    cookId: uuid("cook_id")
+      .notNull()
+      .references(() => cookProfiles.id, { onDelete: "cascade" }),
+    serviceDate: date("service_date").notNull(),
+    scope: varchar("scope", { length: 10 }).notNull(),
+    maxPlates: integer("max_plates").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [uniqueIndex("cook_capacity_overrides_uidx").on(t.cookId, t.serviceDate, t.scope)],
+);
 
 /** Per-meal cut-off + delivery ETA (breakfast / lunch / dinner). */
 export const cookMealSettings = pgTable(
@@ -359,6 +418,8 @@ export const orders = pgTable(
     /** Last provider status reconciliation attempt. */
     partnerShipmentCheckedAt: timestamp("partner_shipment_checked_at", { withTimezone: true }),
     deliveryTargetAddress: text("delivery_target_address").notNull(),
+    /** Customer's handoff instructions (gate code, call on arrival, landmark). */
+    deliveryNote: varchar("delivery_note", { length: 200 }),
     channel: platformChannelEnum("channel").default("WEB_STOREFRONT").notNull(),
     /** Shared id when several day-lines are paid in one checkout (CHK-xxxx). */
     checkoutId: varchar("checkout_id", { length: 20 }),

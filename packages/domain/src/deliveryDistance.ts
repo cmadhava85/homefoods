@@ -46,15 +46,17 @@ export function pinCentroid(pinCode: string | null | undefined): LatLng | null {
 
 /**
  * Trusted coords for delivery distance / storage.
- * Client GPS is used only when a known PIN centroid exists and GPS is near it;
- * otherwise the centroid. Unknown PINs never trust client lat/lng alone (spoof bypass).
+ * Client GPS is used only when a known PIN centre exists and GPS is near it;
+ * otherwise the centre. Unknown PINs never trust client lat/lng alone (spoof bypass).
+ * `pinCentre` (from the area directory) takes precedence over the built-in table.
  */
 export function resolveAddressLatLng(input: {
   lat?: string | number | null;
   lng?: string | number | null;
   pinCode?: string | null;
+  pinCentre?: LatLng | null;
 }): LatLng | null {
-  const centroid = pinCentroid(input.pinCode);
+  const centroid = input.pinCentre ?? pinCentroid(input.pinCode);
   if (!centroid) return null;
   const explicit = parseLatLng(input.lat, input.lng);
   if (explicit && haversineKm(explicit, centroid) <= MAX_CLIENT_GPS_PIN_DRIFT_KM) {
@@ -105,6 +107,10 @@ export function resolveSelfDeliveryPaise(input: {
   addressLng?: string | number | null;
   /** Used when address lat/lng missing — pin centroid fallback. */
   addressPinCode?: string | null;
+  /** PIN centre from the area directory (server); overrides the built-in table. */
+  addressPinCentre?: LatLng | null;
+  /** Address PIN is one of the cook's listed served areas → flat fee even beyond the km limit. */
+  addressServedByCook?: boolean;
 }): {
   deliveryPaise: number;
   band: SelfDeliveryBand | "FLAT" | "ZERO_FULFILLMENT";
@@ -124,8 +130,10 @@ export function resolveSelfDeliveryPaise(input: {
     lat: input.addressLat,
     lng: input.addressLng,
     pinCode: input.addressPinCode,
+    pinCentre: input.addressPinCentre,
   });
   if (!cook || !addr) {
+    if (input.addressServedByCook) return { deliveryPaise: flat, band: "PAID", distanceKm: null };
     return { deliveryPaise: 0, band: "MISSING_COORDS", distanceKm: null };
   }
 
@@ -133,6 +141,8 @@ export function resolveSelfDeliveryPaise(input: {
   const band = selfDeliveryBand(distanceKm);
   if (band === "FREE") return { deliveryPaise: 0, band, distanceKm };
   if (band === "PAID") return { deliveryPaise: flat, band, distanceKm };
+  // The cook chose to serve this area: deliver at their flat fee despite the distance.
+  if (input.addressServedByCook) return { deliveryPaise: flat, band: "PAID", distanceKm };
   return { deliveryPaise: 0, band: "TOO_FAR", distanceKm };
 }
 

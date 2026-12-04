@@ -323,6 +323,48 @@
       "when": 1732568400000,
       "tag": "0045_ticket_owner",
       "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1732572000000,
+      "tag": "0046_localities",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1732575600000,
+      "tag": "0047_cook_service_areas",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1732579200000,
+      "tag": "0048_address_soft_delete",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1732582800000,
+      "tag": "0049_cook_leave",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1732586400000,
+      "tag": "0050_order_delivery_note",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1732672800000,
+      "tag": "0051_cook_capacity_overrides",
+      "breakpoints": true
     }
   ]
 }

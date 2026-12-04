@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   assertCanAcceptPaidOrders,
   canAcceptPaidOrders,
+  cookApplicationStatus,
   hasCookPayoutDetails,
   isLikelyUpiVpa,
 } from "./cookGates.js";
@@ -97,3 +98,19 @@ describe("cook LIVE/FSSAI gates", () => {
     assert.equal(isLikelyUpiVpa(""), false);
   });
 });
+
+describe("cookApplicationStatus", () => {
+  it("lists what an applicant still has to send", () => {
+    assert.deepEqual(cookApplicationStatus({ onboardingStatus: "DRAFT", isActive: false }), {
+      state: "MISSING_DOCS",
+      missing: ["FSSAI", "PAYOUT"],
+    });
+    assert.deepEqual(
+      cookApplicationStatus({ onboardingStatus: "DOCS_SUBMITTED", isActive: false, fssaiNumber: "12345678901234", payoutUpiId: "a@upi" }),
+      { state: "IN_REVIEW", missing: [] },
+    );
+    assert.equal(cookApplicationStatus({ onboardingStatus: "REJECTED", isActive: false }).state, "REJECTED");
+    assert.equal(cookApplicationStatus({ onboardingStatus: "LIVE", isActive: false }).state, "SUSPENDED");
+  });
+});
+

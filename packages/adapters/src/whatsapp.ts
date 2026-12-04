@@ -178,6 +178,29 @@ export class MetaWhatsAppProvider implements WhatsAppProvider {
             },
           },
         };
+      } else if (!message.replyButtons?.length && (message.buttons ?? []).filter((t) => t.trim()).length > 3) {
+        // More than 3 quick replies: a list keeps every option instead of silently dropping some.
+        const options = (message.buttons ?? []).map((t) => t.trim()).filter(Boolean).slice(0, 10);
+        payload = {
+          messaging_product: "whatsapp",
+          to,
+          type: "interactive",
+          interactive: {
+            type: "list",
+            body: { text: message.body.slice(0, 1024) },
+            action: {
+              button: "Options",
+              sections: [
+                {
+                  rows: options.map((title, i) => ({
+                    id: `btn_${i}_${title}`.slice(0, 200),
+                    title: title.slice(0, 24),
+                  })),
+                },
+              ],
+            },
+          },
+        };
       } else {
         const buttons = (message.buttons ?? [])
           .map((t) => t.trim())
@@ -366,6 +389,7 @@ export type WhatsAppIntent =
   | "COOK_MENU_SKIP"
   | "COOK_MENU_PHOTO"
   | "COOK_CANCEL_LIST"
+  | "AREA"
   | "UNKNOWN";
 
 export type WaAddressLabel = "HOME" | "OFFICE" | "OTHER";
@@ -385,6 +409,73 @@ export function parsePickNumber(text: string): number | undefined {
   return Number(m[1]);
 }
 
+/**
+ * Tamil / Tanglish command words → the English command the bot understands. Only the leading
+ * words are rewritten; anything after (an order id like LM-1234, a number) is kept.
+ * Longer phrases first so "ரத்து செய்" wins over "ரத்து".
+ */
+const WA_COMMAND_ALIASES: ReadonlyArray<readonly [string, string]> = [
+  // Customer
+  ["என் ஆர்டர்கள்", "orders"],
+  ["என் ஆர்டர்", "orders"],
+  ["ஆர்டர்கள்", "orders"],
+  ["en orders", "orders"],
+  ["en order", "orders"],
+  ["ஆர்டர்", "order"],
+  ["ரத்து செய்", "cancel"],
+  ["ரத்து", "cancel"],
+  ["rathu pannu", "cancel"],
+  ["rathu", "cancel"],
+  ["cancel pannu", "cancel"],
+  ["பணம் செலுத்து", "pay"],
+  ["பணம் கட்டு", "pay"],
+  ["panam kattu", "pay"],
+  ["pay pannu", "pay"],
+  ["உறுதி செய்", "confirm"],
+  ["உறுதி", "confirm"],
+  ["confirm pannu", "confirm"],
+  ["முகவரி", "addresses"],
+  ["mugavari", "addresses"],
+  ["இன்றைய மெனு", "menu"],
+  ["enna saapadu", "menu"],
+  ["udhavi", "help"],
+  ["uthavi", "help"],
+  ["பின்செல்", "back"],
+  ["மாற்று", "change"],
+  // Cook
+  ["நிலை", "status"],
+  ["nilai", "status"],
+  ["ஏற்றுக்கொள்", "accept"],
+  ["ஏற்று", "accept"],
+  ["நிராகரி", "decline"],
+  ["சமைக்கிறேன்", "cooking"],
+  ["சமையல்", "cooking"],
+  ["samayal", "cooking"],
+  ["பேக் ஆச்சு", "packed"],
+  ["பேக்", "packed"],
+  ["pack aachu", "packed"],
+  ["அனுப்பியாச்சு", "dispatched"],
+  ["அனுப்பு", "dispatched"],
+  ["anuppiyaachu", "dispatched"],
+  ["கொடுத்தாச்சு", "delivered"],
+  ["டெலிவரி ஆச்சு", "delivered"],
+  ["kuduthaachu", "delivered"],
+  ["delivery aachu", "delivered"],
+];
+
+export function canonicalWaCommand(text: string): string {
+  const trimmed = text.trim();
+  const lower = trimmed.toLowerCase();
+  for (const [alias, command] of WA_COMMAND_ALIASES) {
+    if (!lower.startsWith(alias)) continue;
+    const rest = trimmed.slice(alias.length);
+    if (rest && !/^[\s:\-]/.test(rest)) continue;
+    const tail = rest.replace(/^[\s:\-]+/, "");
+    return tail ? `${command} ${tail}` : command;
+  }
+  return text;
+}
+
 function normalizeWaIntentText(text: string): string {
   return text
     .trim()
@@ -401,6 +492,10 @@ export function parseWhatsAppIntent(text: string): {
   // Guided checkout: reply with a single digit
   if (parsePickNumber(text) != null) {
     return { intent: "PICK", raw: text };
+  }
+  // Customer area / PIN for kitchen search ("Area Medavakkam", "PIN 600129", "600129", "பகுதி …")
+  if (parseAreaCommand(text).matched) {
+    return { intent: "AREA", raw: text };
   }
   // Marketing opt-out / opt-in (Meta-style STOP / START)
   if (
@@ -456,7 +551,7 @@ export function parseWhatsAppIntent(text: string): {
     return { intent: "MENU", raw: text };
   }
   // Cook kitchen ops (before customer Menu/Order)
-  if (t === "status" || t === "desk" || t === "kitchen status") {
+  if (t === "status" || t === "desk" || t === "kitchen status" || /^(status|desk) \d{1,2}$/.test(t)) {
     return { intent: "COOK_STATUS", raw: text };
   }
   if (
@@ -636,6 +731,21 @@ export function parsePayCommand(text: string): { publicId?: string; checkoutId?:
 }
 
 /** Parse "Follow csk-homemade-delights" / "Unfollow csk-homemade-delights". */
+const AREA_COMMAND =
+  /^(?:my\s+area(?:\s+is)?|change\s+area|set\s+area|area|pin\s*code|pincode|pin|location|பகுதி|இடம்|ஏரியா)(?=$|[\s:\-])\s*[:\-]?\s*(.*)$/iu;
+
+/**
+ * "Area Medavakkam" / "PIN 600129" / "600129" / "பகுதி நன்மங்கலம்" / "change area".
+ * `query` is empty when the customer only asked to change area.
+ */
+export function parseAreaCommand(text: string): { matched: boolean; query: string } {
+  const raw = text.trim().replace(/\s+/g, " ");
+  if (/^\d{6}$/.test(raw)) return { matched: true, query: raw };
+  const m = raw.match(AREA_COMMAND);
+  if (!m) return { matched: false, query: "" };
+  return { matched: true, query: (m[1] ?? "").trim().slice(0, 80) };
+}
+
 export function parseFollowCommand(text: string): { slug?: string } {
   const m = text.trim().match(/^(?:un)?follow(?:\s+([a-z0-9-]+))?$/i);
   return { slug: m?.[1]?.toLowerCase() };
@@ -900,7 +1010,14 @@ export type WaInboundMessage = {
   locale?: string;
   /** Meta Cloud API message id (`wamid.…`) for inbound dedupe. */
   messageId?: string;
+  /** "Share location" pin from the customer. */
+  location?: { lat: number; lng: number };
+  /** Voice note / video / document / sticker / contact — the bot replies with a hint. */
+  unsupportedType?: string;
 };
+
+/** Message types we answer with a "please type or tap" hint (reactions stay silent). */
+const UNSUPPORTED_REPLY_TYPES = new Set(["audio", "voice", "video", "document", "sticker", "contacts"]);
 
 /** Download Meta media by id → bytes (real WA only). */
 export async function downloadWhatsAppMedia(
@@ -940,6 +1057,8 @@ export function extractInboundWhatsApp(body: unknown): WaInboundMessage {
     imageUrl?: string;
     imageBase64?: string;
     mimeType?: string;
+    lat?: number;
+    lng?: number;
     entry?: Array<{
       changes?: Array<{
         value?: {
@@ -949,6 +1068,7 @@ export function extractInboundWhatsApp(body: unknown): WaInboundMessage {
             type?: string;
             text?: { body?: string };
             image?: { id?: string; mime_type?: string; caption?: string };
+            location?: { latitude?: number; longitude?: number };
             interactive?: {
               button_reply?: { title?: string; id?: string };
               list_reply?: { title?: string; id?: string };
@@ -980,6 +1100,10 @@ export function extractInboundWhatsApp(body: unknown): WaInboundMessage {
     };
   }
 
+  if (b.from && typeof b.lat === "number" && typeof b.lng === "number") {
+    return { from: normFrom(b.from), location: { lat: b.lat, lng: b.lng }, ...(locale ? { locale } : {}) };
+  }
+
   if (b.from && b.text) {
     return {
       from: normFrom(b.from),
@@ -1002,6 +1126,14 @@ export function extractInboundWhatsApp(body: unknown): WaInboundMessage {
         mimeType: msg.image?.mime_type ?? "image/jpeg",
       },
     };
+  }
+  const lat = Number(msg.location?.latitude);
+  const lng = Number(msg.location?.longitude);
+  if (msg.type === "location" && Number.isFinite(lat) && Number.isFinite(lng)) {
+    return { from, ...(messageId ? { messageId } : {}), location: { lat, lng } };
+  }
+  if (msg.type && UNSUPPORTED_REPLY_TYPES.has(msg.type)) {
+    return { from, ...(messageId ? { messageId } : {}), unsupportedType: msg.type };
   }
   const buttonId =
     msg.interactive?.button_reply?.id ?? msg.interactive?.list_reply?.id;

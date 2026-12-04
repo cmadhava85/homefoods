@@ -26,7 +26,7 @@ Defined in `cutoff-rush.js` `options.thresholds`:
 | `http_req_duration{kind:read}` | `p(95)<500`, `p(99)<1500` (ms) |
 | `order_create_ms` (writes only) | `p(95)<1500` |
 
-409 / capacity rejections are business outcomes, not errors (`orders_rejected_capacity`). k6 exits non-zero when any threshold fails.
+409 / capacity rejections are business outcomes, not errors (`orders_rejected_capacity`). On live Cloud Run, **429 rate limits** are also expected when many VUs share one IP (`ALLOW_429=true`, default in `run-cloud-browse.sh`). Set `ALLOW_429=false` only after raising `RATE_LIMIT_MAX` for a real capacity run. k6 exits non-zero when any threshold fails.
 
 ## Against Cloud Run (staging)
 
@@ -56,3 +56,13 @@ docker run --rm -i \
 6. **Record** date, `PEAK_VUS`, pass/fail thresholds, p95, and `num_backends` peak in [docs/RUNBOOK.md](../docs/RUNBOOK.md) (Observability / capacity notes).
 
 **Before launch**, run browse (and optionally writes on mock staging) and keep results next to the restore-drill log.
+
+### One-liner (Cloud Run browse)
+
+```bash
+./loadtest/run-cloud-browse.sh
+# or: npm run ops:load
+# QUICK=true npm run ops:load   # ~30s
+```
+
+See [OPS_TESTING.md](../docs/OPS_TESTING.md) for the full ops drill suite.

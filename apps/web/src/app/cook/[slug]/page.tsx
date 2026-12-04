@@ -19,16 +19,23 @@ import {
   assertMealDeliveryWindow,
   assertPlatePriceRupees,
   ITEM_NAME_MAX,
+  suggestTamilDishName,
   PLATE_PRICE_RUPEES_MAX,
 } from "@localmeals/domain";
 import type { MsgKey } from "@localmeals/i18n";
 import { CookDeskHero } from "./CookDeskHero";
 import { CookIdentityCard } from "./CookIdentityCard";
 import { CookSettingsCards } from "./CookSettingsCards";
+import { CookLocationCard } from "./CookLocationCard";
+import { CookLeaveCard } from "./CookLeaveCard";
+import { CookPayoutCard } from "./CookPayoutCard";
+import { CookEarningsCard } from "./CookEarningsCard";
 import { CateringDeskPanel } from "./CateringDeskPanel";
 import type { DeskReview, Manifest, MealType, MenuItem, WaFeedItem } from "./types";
 import { formatInr, formatInrAmount } from "@/lib/money";
 import { friendlyServiceDate } from "@/lib/serviceDate";
+import { CookNewOrderAlert } from "./CookNewOrderAlert";
+import { CookCapacityCard } from "./CookCapacityCard";
 
 type ManifestOrder = Manifest["orders"][number];
 type DeskStop = CookStopGroup<ManifestOrder>;
@@ -110,6 +117,7 @@ function CookDeskInner() {
       spice: string;
       customerMobile: string;
       deliveryTargetAddress: string;
+      deliveryNote?: string | null;
       status: string;
     }>
   >([]);
@@ -120,6 +128,7 @@ function CookDeskInner() {
       qty: number;
       customerMobile: string;
       deliveryTargetAddress: string | null;
+      deliveryNote?: string | null;
       status: string;
       serviceDate?: string;
       mealType?: string;
@@ -143,6 +152,13 @@ function CookDeskInner() {
   const menuTemplatesOn = flagOn(cookFlags, "menu_templates_enabled");
   const cookIdentityOn = flagOn(cookFlags, "cook_identity_enabled");
   const cookTicketsOn = flagOn(cookFlags, "cook_tickets_enabled");
+  const leaveOn = flagOn(cookFlags, "cook_leave_enabled");
+  const capacityPlanOn = flagOn(cookFlags, "cook_capacity_plan_enabled");
+  const earningsOn = flagOn(cookFlags, "cook_earnings_enabled");
+  const payoutSelfOn = flagOn(cookFlags, "cook_payout_self_service_enabled");
+  const newOrderAlertsOn = flagOn(cookFlags, "cook_new_order_alerts_enabled");
+  const printSheetOn = flagOn(cookFlags, "cook_print_sheet_enabled");
+  const tamilSuggestOn = flagOn(cookFlags, "tamil_dish_suggest_enabled");
   const [deskReviews, setDeskReviews] = useState<DeskReview[]>([]);
   const [reviewSummary, setReviewSummary] = useState<{
     average: number | null;
@@ -1405,6 +1421,7 @@ function CookDeskInner() {
 
   return (
     <main className={`cook-desk${deskPanel === "run" ? " cook-desk-run" : ""}`}>
+      {newOrderAlertsOn ? <CookNewOrderAlert slug={slug} onShow={load} /> : null}
       <CookDeskHero
         slug={slug}
         kitchenName={data.cook.kitchenName}
@@ -1644,6 +1661,11 @@ function CookDeskInner() {
                   <p style={{ margin: "0.4rem 0 0", fontWeight: 650 }}>
                     {o.deliveryTargetAddress || t("cook.addressMissing")}
                   </p>
+                  {o.deliveryNote ? (
+                    <p className="muted" style={{ margin: "0.2rem 0 0" }}>
+                      {t("cart.deliveryNote")}: {o.deliveryNote}
+                    </p>
+                  ) : null}
                   <div className="actions">
                     <button
                       className="btn"
@@ -2029,7 +2051,23 @@ function CookDeskInner() {
                 maxLength={ITEM_NAME_MAX}
                 onChange={(e) => setItemNameTa(e.target.value)}
                 autoComplete="off"
+                lang="ta"
               />
+              {tamilSuggestOn && !itemNameTa.trim() && itemName.trim() ? (
+                (() => {
+                  const suggestion = suggestTamilDishName(itemName);
+                  return suggestion ? (
+                    <span className="muted cook-ta-suggest">
+                      {t("cook.itemNameTaSuggest", { name: suggestion })}{" "}
+                      <button type="button" className="btn sm secondary" onClick={() => setItemNameTa(suggestion)}>
+                        {t("cook.itemNameTaUse")}
+                      </button>
+                    </span>
+                  ) : (
+                    <span className="muted cook-ta-suggest">{t("cook.itemNameTaHint")}</span>
+                  );
+                })()
+              ) : null}
             </label>
             <label className="cook-add-field">
               <span>{t("cook.portionNote")}</span>
@@ -2113,6 +2151,12 @@ function CookDeskInner() {
         </>
       ) : null}
 
+      <CookLocationCard slug={slug} />
+      {leaveOn ? <CookLeaveCard slug={slug} /> : null}
+      {capacityPlanOn ? <CookCapacityCard slug={slug} /> : null}
+      {payoutSelfOn ? <CookPayoutCard slug={slug} /> : null}
+      {earningsOn ? <CookEarningsCard slug={slug} /> : null}
+
       <CookSettingsCards
         mealType={mealType}
         mealLabel={mealLabel}
@@ -2179,6 +2223,11 @@ function CookDeskInner() {
                   <p style={{ margin: "0.45rem 0 0.15rem", fontWeight: 650 }}>
                     {o.deliveryTargetAddress || t("cook.addressMissing")}
                   </p>
+                  {o.deliveryNote ? (
+                    <p className="muted" style={{ margin: "0.2rem 0 0" }}>
+                      {t("cart.deliveryNote")}: {o.deliveryNote}
+                    </p>
+                  ) : null}
                   <p className="muted" style={{ margin: 0 }}>
                     {o.customerMobile}
                     {" · "}
@@ -2310,6 +2359,17 @@ function CookDeskInner() {
                         </p>
                       ) : null}
                       <div className="actions cook-stop-actions">
+                        {o.status === "LOGISTICS_EXCEPTION" ? (
+                          <button
+                            className="btn"
+                            type="button"
+                            disabled={actionBusy != null}
+                            title={t("cook.partnerFailedHint")}
+                            onClick={() => void post(`/orders/${o.publicId}/cook-delivers`)}
+                          >
+                            {t("cook.deliverMyself")}
+                          </button>
+                        ) : null}
                         {cancelAsk ? (
                           <>
                             <button
@@ -2572,6 +2632,16 @@ function CookDeskInner() {
               >
                 {t("cook.batchDispatched")}
               </button>
+              {printSheetOn ? (
+                <a
+                  className="btn secondary"
+                  href={`/cook/${slug}/print?meal=${mealType}`}
+                  target="_blank"
+                  rel="noopener"
+                >
+                  {t("cook.printList")}
+                </a>
+              ) : null}
             </div>
             <button
               type="button"

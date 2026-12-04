@@ -743,6 +743,32 @@ export async function drainOutboxOnce(
             ...(await templateOutsideWindow(db, customerMobile, tmpl)),
           });
         }
+        if (customerMobile.length > 5 && to === "DELAYED") {
+          const tmpl = templateFromEnv("ORDER_STATUS", [publicId || "order", "running late"]);
+          await sendWa(logger, wa, {
+            to: customerMobile,
+            body: [
+              `⏰ Running late · ${publicId}`,
+              itemLine,
+              "Sorry — your delivery is delayed. We’ll message you when it’s on the way. Reply Help if you need us.",
+            ].join("\n"),
+            buttons: ["Orders", "Help"],
+            ...(await templateOutsideWindow(db, customerMobile, tmpl)),
+          });
+        }
+        if (customerMobile.length > 5 && to === "LOGISTICS_EXCEPTION") {
+          const tmpl = templateFromEnv("ORDER_STATUS", [publicId || "order", "delivery issue"]);
+          await sendWa(logger, wa, {
+            to: customerMobile,
+            body: [
+              `⚠️ Delivery issue · ${publicId}`,
+              itemLine,
+              "Our delivery partner couldn’t take this order. Our team is arranging another way to get it to you — if we can’t, you’ll be refunded in full.",
+            ].join("\n"),
+            buttons: ["Orders", "Help"],
+            ...(await templateOutsideWindow(db, customerMobile, tmpl)),
+          });
+        }
         if (customerMobile.length > 5 && to === "CANCEL_REQUESTED") {
           await sendWa(logger, wa, {
             to: customerMobile,

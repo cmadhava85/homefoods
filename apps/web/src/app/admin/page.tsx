@@ -1,5 +1,7 @@
 "use client";
+import { AdminActivityPanel } from "./AdminActivityPanel";
 
+import { CookAdminControls } from "./CookAdminControls";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
@@ -14,7 +16,10 @@ import { errorText } from "@/lib/http";
 import { adminHref } from "@/lib/adminPath";
 import { CateringAdminPanel } from "./CateringAdminPanel";
 import { AdminWaitlistCard } from "./AdminWaitlistCard";
+import { AdminAreaCard } from "./AdminAreaCard";
+import { AdminOrderDeliveryFix } from "./AdminOpsFixes";
 import { friendlyServiceDate } from "@/lib/serviceDate";
+import { downloadCsv, maskMobile, toCsv } from "@/lib/csv";
 
 type Ticket = {
   id: number;
@@ -45,6 +50,10 @@ type Cook = {
   pickupEnabled?: boolean;
   deliveryType?: "SELF" | "PARTNER";
   commissionBps?: number | null;
+  pinCode?: string;
+  areaName?: string | null;
+  serviceAreas?: Array<{ name: string | null; pinCode: string }>;
+  lat?: string | null;
 };
 
 type Pricing = {
@@ -144,7 +153,7 @@ type TurnoverReport = {
   cooks: TurnoverCook[];
 };
 
-type Tab = "payouts" | "analytics" | "cooks" | "tickets" | "orders" | "features" | "ads" | "parties";
+type Tab = "payouts" | "analytics" | "cooks" | "tickets" | "orders" | "features" | "ads" | "parties" | "activity";
 
 type AdCampaign = {
   id: number;
@@ -283,6 +292,31 @@ function AdminInner() {
         ? t("admin.unpaidMonths", { n: Math.floor(days / 30) })
         : t("admin.unpaidDays", { n: days });
   const [tab, setTab] = useState<Tab>("payouts");
+  const [scopes, setScopes] = useState<string[] | null>(null);
+  useEffect(() => {
+    authFetch("/admin/me")
+      .then(async (r) => (r.ok ? setScopes(((await r.json()).scopes as string[]) ?? []) : undefined))
+      .catch(() => undefined);
+  }, []);
+  // Tabs this ops role can use (server enforces the same; this just hides dead ends).
+  const TAB_SCOPE: Record<Tab, string> = {
+    payouts: "FINANCE",
+    analytics: "FINANCE",
+    features: "PLATFORM",
+    ads: "PLATFORM",
+    cooks: "SUPPORT",
+    tickets: "SUPPORT",
+    orders: "SUPPORT",
+    parties: "SUPPORT",
+    activity: "SUPPORT",
+  };
+  const canSee = (id: Tab) => !scopes || scopes.includes("OWNER") || scopes.includes(TAB_SCOPE[id]);
+  useEffect(() => {
+    if (!scopes || canSee(tab)) return;
+    const first = (["cooks", "orders", "payouts", "features"] as Tab[]).find(canSee);
+    if (first) setTab(first);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopes]);
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [ticketOwnerFilter, setTicketOwnerFilter] = useState<"ALL" | "PLATFORM" | "COOK">("ALL");
   const [cooks, setCooks] = useState<Cook[]>([]);
@@ -301,7 +335,7 @@ function AdminInner() {
   const [adForm, setAdForm] = useState({
     type: "EXTERNAL" as "KITCHEN_BOOST" | "EXTERNAL",
     status: "DRAFT" as AdCampaign["status"],
-    pinCode: "600119",
+    pinCode: "",
     cookId: "",
     title: "",
     body: "",
@@ -334,8 +368,13 @@ function AdminInner() {
   const [searchRows, setSearchRows] = useState<AdminOrderRow[]>([]);
   const [attentionRows, setAttentionRows] = useState<AdminAttentionRow[]>([]);
 
+  const [cookFilter, setCookFilter] = useState<{ status: string; q: string; pin: string }>({ status: "", q: "", pin: "" });
   const refreshCooks = useCallback(() => {
-    return authFetch("/admin/cooks")
+    const qs = new URLSearchParams();
+    if (cookFilter.status) qs.set("status", cookFilter.status);
+    if (cookFilter.q.trim()) qs.set("q", cookFilter.q.trim());
+    if (/^\d{6}$/.test(cookFilter.pin.trim())) qs.set("pin", cookFilter.pin.trim());
+    return authFetch(`/admin/cooks${qs.size ? `?${qs}` : ""}`)
       .then(async (r) => {
         const json = await r.json();
         if (!r.ok || !Array.isArray(json)) {
@@ -370,7 +409,8 @@ function AdminInner() {
         setCookCommissionDraft(commission);
       })
       .catch((e) => setErr(e instanceof Error ? e.message : String(e)));
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cookFilter]);
 
   const applyPricing = useCallback((p: Pricing) => {
     setPricing(p);
@@ -381,6 +421,7 @@ function AdminInner() {
   const refreshPricing = useCallback(() => {
     return authFetch("/admin/pricing")
       .then(async (r) => {
+        if (r.status === 403) return; // not this ops role
         const json = await r.json();
         if (!r.ok) throw new Error(json.error ?? "Failed to load pricing");
         applyPricing(json as Pricing);
@@ -398,6 +439,7 @@ function AdminInner() {
   const refreshSessionPolicy = useCallback(() => {
     return authFetch("/admin/session-policy")
       .then(async (r) => {
+        if (r.status === 403) return; // not this ops role
         const json = await r.json();
         if (!r.ok) throw new Error(json.error ?? "Failed to load session policy");
         applySessionPolicy(json as SessionPolicy);
@@ -408,6 +450,7 @@ function AdminInner() {
   const refreshSettlements = useCallback(() => {
     return authFetch(`/admin/settlements?filter=${settleFilter}`)
       .then(async (r) => {
+        if (r.status === 403) return; // not this ops role
         const json = await r.json();
         if (!r.ok) throw new Error(json.error ?? "Failed to load settlements");
         setSettlements(Array.isArray(json) ? json : []);
@@ -418,6 +461,7 @@ function AdminInner() {
   const refreshFeatures = useCallback(() => {
     return authFetch("/admin/features")
       .then(async (r) => {
+        if (r.status === 403) return; // not this ops role
         const json = await r.json();
         if (!r.ok) throw new Error(json.error ?? "Failed to load features");
         setFeatures(json.flags ?? []);
@@ -428,6 +472,7 @@ function AdminInner() {
   const refreshAds = useCallback(() => {
     return authFetch("/admin/ads")
       .then(async (r) => {
+        if (r.status === 403) return; // not this ops role
         const json = await r.json();
         if (!r.ok) throw new Error(json.error ?? "Failed to load ads");
         setAdsEnabled(Boolean(json.adsEnabled));
@@ -439,12 +484,81 @@ function AdminInner() {
   const refreshTurnover = useCallback(() => {
     return authFetch(`/admin/analytics/turnover?period=${analyticsPeriod}`)
       .then(async (r) => {
+        if (r.status === 403) return; // not this ops role
         const json = await r.json();
         if (!r.ok) throw new Error(json.error ?? "Failed to load turnover");
         setTurnover(json as TurnoverReport);
       })
       .catch((e) => setErr((e as Error).message));
   }, [analyticsPeriod]);
+
+  const today = () => new Date().toISOString().slice(0, 10);
+
+  // Exports carry what's on screen (current filters) and no customer contact details.
+  function exportCooksCsv() {
+    downloadCsv(
+      `localmeals-cooks-${today()}.csv`,
+      toCsv(
+        ["kitchen", "slug", "status", "active", "pin", "area", "served_pins", "delivery", "pickup", "fssai", "commission_bps"],
+        cooks.map((c) => [
+          c.kitchenName,
+          c.slugHandle,
+          c.onboardingStatus,
+          c.isActive,
+          c.pinCode ?? "",
+          c.areaName ?? "",
+          (c.serviceAreas ?? []).map((a) => a.pinCode).join(" "),
+          c.deliveryType ?? "",
+          Boolean(c.pickupEnabled),
+          c.fssaiNumber ? "yes" : "no",
+          c.commissionBps ?? "",
+        ]),
+      ),
+    );
+  }
+
+  function exportOrdersCsv() {
+    downloadCsv(
+      `localmeals-orders-${today()}.csv`,
+      toCsv(
+        ["order", "checkout", "status", "service_date", "meal", "kitchen", "item", "qty", "total_inr", "held", "customer"],
+        searchRows.map((o) => [
+          o.publicId,
+          o.checkoutId ?? "",
+          o.status,
+          o.serviceDate,
+          o.mealType,
+          o.kitchenName ?? o.cookSlug ?? "",
+          o.itemName,
+          o.qty,
+          (o.totalPaise / 100).toFixed(2),
+          o.settlementHold,
+          maskMobile(o.customerMobile),
+        ]),
+      ),
+    );
+  }
+
+  function exportTicketsCsv() {
+    const visible = tickets.filter((tk) => ticketOwnerFilter === "ALL" || tk.owner === ticketOwnerFilter);
+    downloadCsv(
+      `localmeals-tickets-${today()}.csv`,
+      toCsv(
+        ["id", "status", "category", "owner", "order_id", "order_status", "sla_due", "decision", "summary"],
+        visible.map((tk) => [
+          tk.id,
+          tk.status,
+          tk.category,
+          tk.owner ?? "",
+          tk.orderId ?? "",
+          tk.orderStatus ?? "",
+          tk.slaDueAt ?? "",
+          tk.decision ?? "",
+          tk.summary,
+        ]),
+      ),
+    );
+  }
 
   function downloadTurnoverCsv() {
     if (!turnover) return;
@@ -663,12 +777,15 @@ function AdminInner() {
     }
   }
 
-  async function runOrderSearch() {
+  const [searchNext, setSearchNext] = useState<number | null>(null);
+
+  async function runOrderSearch(beforeId?: number) {
     setBusy("order-search");
     setErr(null);
     setMsg(null);
     try {
       const q = new URLSearchParams();
+      if (beforeId) q.set("beforeId", String(beforeId));
       if (searchMobile.trim()) q.set("mobile", searchMobile.trim());
       if (searchCook.trim()) q.set("cookSlug", searchCook.trim());
       if (searchDate.trim()) q.set("serviceDate", searchDate.trim());
@@ -677,8 +794,10 @@ function AdminInner() {
       const res = await authFetch(`/admin/orders?${q.toString()}`);
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "Search failed");
-      setSearchRows(Array.isArray(json.orders) ? json.orders : []);
-      if (!json.orders?.length) setMsg(t("admin.searchEmpty"));
+      const rows = Array.isArray(json.orders) ? json.orders : [];
+      setSearchRows((prev) => (beforeId ? [...prev, ...rows] : rows));
+      setSearchNext(typeof json.nextBeforeId === "number" ? json.nextBeforeId : null);
+      if (!beforeId && !rows.length) setMsg(t("admin.searchEmpty"));
     } catch (e) {
       setSearchRows([]);
       setErr((e as Error).message);
@@ -744,18 +863,6 @@ function AdminInner() {
         method: "POST",
         body: JSON.stringify({ orderId, reason: "Dispute pending" }),
       }),
-    );
-  }
-
-  function pause(cookId: string) {
-    return runOpsAction(
-      `ops-pause-${cookId}`,
-      () =>
-        authFetch(`/internal/ops/cooks/${cookId}/pause`, {
-          method: "POST",
-          body: JSON.stringify({ reason: "Ops pause" }),
-        }),
-      () => void refreshCooks(),
     );
   }
 
@@ -961,6 +1068,7 @@ function AdminInner() {
     tickets: t("admin.tabTickets"),
     orders: t("admin.tabOrders"),
     parties: t("cat.myParties"),
+    activity: t("admin.tabActivity"),
   };
 
   return (
@@ -972,8 +1080,8 @@ function AdminInner() {
 
       <div className="seg desk-tabs" role="tablist" aria-label={t("admin.title")}>
         {(
-          ["payouts", "analytics", "features", "ads", "cooks", "tickets", "orders", "parties"] as const
-        ).map((id) => (
+          ["payouts", "analytics", "features", "ads", "cooks", "tickets", "orders", "parties", "activity"] as const
+        ).filter(canSee).map((id) => (
           <button
             key={id}
             type="button"
@@ -991,6 +1099,7 @@ function AdminInner() {
       {msg ? <pre className="ok">{msg}</pre> : null}
 
       {tab === "parties" ? <CateringAdminPanel /> : null}
+      {tab === "activity" ? <AdminActivityPanel /> : null}
 
       {tab === "analytics" ? (
         <section>
@@ -1642,6 +1751,41 @@ function AdminInner() {
 
       {tab === "cooks" ? (
         <section>
+          <form
+            className="row"
+            style={{ gap: "0.5rem", flexWrap: "wrap", marginBottom: "0.75rem" }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void refreshCooks();
+            }}
+          >
+            <input
+              placeholder={t("admin.cookSearch")}
+              value={cookFilter.q}
+              onChange={(e) => setCookFilter({ ...cookFilter, q: e.target.value })}
+            />
+            <input
+              placeholder="PIN"
+              inputMode="numeric"
+              maxLength={6}
+              value={cookFilter.pin}
+              onChange={(e) => setCookFilter({ ...cookFilter, pin: e.target.value })}
+            />
+            <select value={cookFilter.status} onChange={(e) => setCookFilter({ ...cookFilter, status: e.target.value })}>
+              <option value="">{t("admin.cookStatusAll")}</option>
+              {["DRAFT", "DOCS_SUBMITTED", "LIVE", "SUSPENDED", "REJECTED"].map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+            <button className="btn sm" type="submit">
+              {t("admin.searchRun")}
+            </button>
+            <button className="btn sm secondary" type="button" disabled={!cooks.length} onClick={exportCooksCsv}>
+              {t("admin.exportCsv")}
+            </button>
+          </form>
           {cooks.map((c) => (
             <div key={c.id} className="card">
               <div className="row">
@@ -1791,20 +1935,29 @@ function AdminInner() {
                   </button>
                 ) : null}
                 <Link className="btn secondary" href={`/cook/${c.slugHandle}`}>{t("admin.desk")}</Link>
-                {c.isActive ? (
-                  <button className="btn secondary" type="button" onClick={() => pause(c.id)}>
-                    {t("admin.pauseCook")}
-                  </button>
-                ) : null}
               </div>
+              <CookAdminControls
+                key={`${c.id}-${c.onboardingStatus}-${c.isActive}-${c.kitchenName}`}
+                cook={c}
+                onChanged={(done) => {
+                  setMsg(done);
+                  void refreshCooks();
+                }}
+              />
             </div>
           ))}
+          <AdminAreaCard />
         </section>
       ) : null}
 
       {tab === "tickets" ? (
         <section>
-          <h2>{t("admin.tabTickets")}</h2>
+          <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+            <h2>{t("admin.tabTickets")}</h2>
+            <button className="btn sm secondary" type="button" disabled={!tickets.length} onClick={exportTicketsCsv}>
+              {t("admin.exportCsv")}
+            </button>
+          </div>
           <div className="seg" role="group" aria-label="Ticket owner" style={{ marginBottom: "0.75rem" }}>
             {(["ALL", "PLATFORM", "COOK"] as const).map((f) => (
               <button
@@ -1945,6 +2098,7 @@ function AdminInner() {
                     >
                       {t("admin.openSupport")}
                     </button>
+                    <AdminOrderDeliveryFix publicId={o.publicId} />
                   </li>
                 ))}
               </ul>
@@ -2010,6 +2164,9 @@ function AdminInner() {
               >
                 {busy === "order-search" ? "…" : t("admin.searchRun")}
               </button>
+              <button className="btn secondary" type="button" disabled={!searchRows.length} onClick={exportOrdersCsv}>
+                {t("admin.exportCsv")}
+              </button>
             </div>
             {searchRows.length > 0 ? (
               <ul style={{ listStyle: "none", margin: "0.75rem 0 0", padding: 0 }}>
@@ -2043,9 +2200,20 @@ function AdminInner() {
                     >
                       {t("admin.openSupport")}
                     </button>
+                    <AdminOrderDeliveryFix publicId={o.publicId} />
                   </li>
                 ))}
               </ul>
+            ) : null}
+            {searchNext ? (
+              <button
+                className="btn sm secondary"
+                type="button"
+                disabled={busy === "order-search"}
+                onClick={() => void runOrderSearch(searchNext)}
+              >
+                {t("admin.loadOlder")}
+              </button>
             ) : null}
           </div>
 

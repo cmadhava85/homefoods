@@ -27,9 +27,10 @@ test.describe("customer address → checkout", () => {
     await expect(addForm).toBeVisible({ timeout: 10_000 });
     // Form uses labelled inputs (no placeholders on line1/PIN).
     await addForm.locator("#checkout-line1").fill(line1);
-    await addForm.locator("#checkout-pin").fill("6001199");
+    // AreaPinInput caps digits at 6 when area-name search is off — use a short PIN to assert invalid.
+    await addForm.locator("#checkout-pin").fill("60011");
     await saveAddr.click();
-    await expect(addForm.locator("#checkout-pin")).toHaveValue("6001199");
+    await expect(addForm.locator("#checkout-pin")).toHaveValue("60011");
     await expect(addForm.locator("#checkout-pin")).toHaveAttribute("aria-invalid", "true");
     await addForm.locator("#checkout-pin").fill("600119");
     await saveAddr.click();

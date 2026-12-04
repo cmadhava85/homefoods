@@ -22,6 +22,7 @@ type HistoryOrder = {
   id: number;
   publicId: string;
   checkoutId?: string | null;
+  menuItemId?: number | null;
   status: string;
   itemName: string;
   itemNameTa?: string | null;
@@ -189,6 +190,7 @@ function OrdersInner() {
   const flags = useFeatureFlags();
   const plansOn = flagOn(flags, "repeat_plans_enabled");
   const concernsOn = flagOn(flags, "order_concerns_enabled");
+  const payAgainOn = flagOn(flags, "pay_again_enabled");
   const [plans, setPlans] = useState<RepeatPlan[]>([]);
 
   useEffect(() => {
@@ -214,17 +216,24 @@ function OrdersInner() {
   const [leanWaPlatformOn, setLeanWaPlatformOn] = useState(false);
   const [savingLeanWa, setSavingLeanWa] = useState(false);
 
+  const [loadFailed, setLoadFailed] = useState(false);
   const load = useCallback(() => {
     setLoading(true);
+    setLoadFailed(false);
     authFetch("/me/orders")
       .then(async (r) => {
-        const json = await r.json();
-        if (!r.ok) throw new Error(json.error ?? "Failed to load orders");
+        const json = await r.json().catch(() => ({}));
+        // API errors are already localized; anything else (network, 5xx) gets friendly copy.
+        if (!r.ok) throw new Error(r.status < 500 && json.error ? json.error : t("orders.loadFailed"));
         setOrders(json.orders ?? []);
+        setErr(null);
       })
-      .catch((e) => setErr((e as Error).message))
+      .catch((e) => {
+        setLoadFailed(true);
+        setErr(e instanceof TypeError ? t("orders.loadFailed") : (e as Error).message);
+      })
       .finally(() => setLoading(false));
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     load();
@@ -338,6 +347,26 @@ function OrdersInner() {
       )
     ) {
       return null;
+    }
+    // A failed payment's link is dead — start a fresh checkout with the same dish instead.
+    if (o.status === "FAILED" && payAgainOn && o.cookSlug && o.menuItemId != null) {
+      return (
+        <Link
+          className="btn sm"
+          href={kitchenOrderHref({
+            slug: o.cookSlug,
+            mealType: o.mealType,
+            retry: {
+              menuItemId: o.menuItemId,
+              serviceDate: o.serviceDate,
+              qty: o.qty,
+              spice: o.spice === "LESS" ? "LESS" : "NORMAL",
+            },
+          })}
+        >
+          {t("pay.retry")}
+        </Link>
+      );
     }
     if (!(o.paymentUrl || o.gatewayTxnId || o.status === "FAILED")) return null;
     const label = o.status === "FAILED" ? t("pay.retry") : t("orders.payNow");
@@ -698,7 +727,16 @@ function OrdersInner() {
       ) : null}
 
       {loading ? <p className="muted">{t("common.loading")}</p> : null}
-      {err ? <p className="err">{err}</p> : null}
+      {err ? (
+        <p className="err" role="alert">
+          {err}{" "}
+          {loadFailed ? (
+            <button className="btn sm secondary" type="button" onClick={load}>
+              {t("orders.retry")}
+            </button>
+          ) : null}
+        </p>
+      ) : null}
       {msg ? <p className="ok">{msg}</p> : null}
 
       {!loading && !err && orders.length === 0 ? (

@@ -16,10 +16,10 @@ import {
   resetWhatsAppProvider,
 } from "@localmeals/adapters";
 import { eq, sql } from "drizzle-orm";
-import { closeDb, createDb, dailyMenus, orders } from "@localmeals/db";
+import { closeDb, createDb, dailyMenus, orders, waCheckoutSessions } from "@localmeals/db";
 import { serviceDateISO } from "@localmeals/domain";
 import { buildApp } from "./app.js";
-import { loginCook, testMobile, OPEN_LUNCH_MEAL_SETTINGS } from "./testHelpers.js";
+import { enableFeatureFlags, loginCook, OPEN_LUNCH_MEAL_SETTINGS, testMobile } from "./testHelpers.js";
 
 process.env.LUNCH_CUTOFF_HOUR = "23";
 process.env.LUNCH_CUTOFF_MINUTE = "59";
@@ -53,7 +53,18 @@ describe("WhatsApp bot e2e", () => {
   const app = buildApp(db);
   let cookHeaders: { authorization: string };
 
+  // New customers have no area; the bot asks once. Most tests start in the seeded kitchen's PIN.
+  const withArea = new Set<string>();
   async function wa(from: string, text: string, extra?: Record<string, unknown>): Promise<WaResult> {
+    if (!withArea.has(from) && !extra?.skipArea) {
+      withArea.add(from);
+      await post(from, "Area 600119");
+    }
+    const { skipArea: _skip, ...rest } = extra ?? {};
+    return post(from, text, rest);
+  }
+
+  async function post(from: string, text: string, extra?: Record<string, unknown>): Promise<WaResult> {
     const res = await app.inject({
       method: "POST",
       url: "/webhooks/whatsapp",
@@ -70,8 +81,11 @@ describe("WhatsApp bot e2e", () => {
     return body;
   }
 
+  let restoreFlags: () => Promise<void> = async () => {};
+
   before(async () => {
     await app.ready();
+    restoreFlags = await enableFeatureFlags(db, ["area_name_search_enabled", "location_search_enabled", "wa_tamil_commands_enabled"]);
     // OTP rate limits are Postgres-backed and persist across test runs.
     await db.execute(sql`DELETE FROM rate_limit_buckets`);
     cookHeaders = (await loginCook(app, "csk-homemade-delights")).headers;
@@ -88,6 +102,7 @@ describe("WhatsApp bot e2e", () => {
 
   after(async () => {
     await app.close();
+    await restoreFlags();
     await closeDb(db);
   });
 
@@ -114,9 +129,18 @@ describe("WhatsApp bot e2e", () => {
     assert.ok(isMockWhatsApp(mock));
     const sentBefore = mock.sent.length;
 
-    const hi = await wa(from, "Hi");
+    // No area yet → the bot asks instead of assuming one, then continues to the menu.
+    withArea.add(from);
+    const ask = await wa(from, "Hi");
+    assert.equal(ask.intent, "AREA_ASK");
+    assert.match(replyBody(ask), /area name or 6-digit PIN/i);
+    const hi = await wa(from, "Sholinganallur");
     assert.equal(hi.intent, "MENU");
-    assert.match(replyBody(hi), /csk-homemade-delights|kitchen|Menu|Reply/i);
+    assert.match(hi.replies?.[0]?.body ?? "", /Area set: .*600119/);
+    assert.match(hi.replies?.[1]?.body ?? "", /csk-homemade-delights|kitchen|Menu|Reply/i);
+
+    const unknownArea = await wa(from, "Area Zzzqqq");
+    assert.match(replyBody(unknownArea), /couldn’t find “Zzzqqq”/);
 
     const save = await wa(from, "Save HOME WA Bot E2E Tower 1, Flat 101");
     assert.equal(save.intent, "SAVE_ADDRESS");
@@ -341,8 +365,47 @@ describe("WhatsApp bot e2e", () => {
     assert.match(replyBody(help), /ticket|help|support|team/i);
   });
 
+  it("answers voice notes with a hint instead of silence", async () => {
+    const fromDigits = testMobile("78").replace(/\D/g, "");
+    const res = await app.inject({
+      method: "POST",
+      url: "/webhooks/whatsapp",
+      payload: {
+        object: "whatsapp_business_account",
+        entry: [{ changes: [{ value: { messages: [{ from: fromDigits, id: `wamid.voice${fromDigits}`, type: "audio", audio: { id: "m1" } }] } }] }],
+      },
+    });
+    assert.equal(res.statusCode, 200, res.body);
+    const body = res.json() as WaResult;
+    assert.equal(body.intent, "UNSUPPORTED_MEDIA");
+    assert.match(replyBody(body), /can’t read voice notes/);
+  });
+
+  it("shared location sets the area and shows kitchens", async () => {
+    const from = testMobile("79");
+    const res = await post(from, "", { lat: 12.8985, lng: 80.2305 });
+    assert.match(res.replies?.[0]?.body ?? "", /Area set: .*\(600119\)/, JSON.stringify(res));
+    assert.equal(res.intent, "MENU");
+    const far = await post(testMobile("80"), "", { lat: 28.61, lng: 77.2 });
+    assert.equal(far.intent, "LOCATION");
+    assert.match(replyBody(far), /don’t have kitchens mapped/);
+  });
+
+  it("tells the customer when a checkout timed out", async () => {
+    const from = testMobile("81");
+    await wa(from, "Menu csk-homemade-delights");
+    await db
+      .update(waCheckoutSessions)
+      .set({ expiresAt: new Date(Date.now() - 60_000) })
+      .where(eq(waCheckoutSessions.mobileNumber, from));
+    const late = await wa(from, "1");
+    assert.equal(late.intent, "SESSION_EXPIRED");
+    assert.match(replyBody(late), /timed out after 30 minutes/);
+  });
+
   it("Meta Cloud API envelope is accepted", async () => {
     const fromDigits = testMobile("76").replace(/\D/g, "");
+    await wa(`+${fromDigits}`, "Help");
     const res = await app.inject({
       method: "POST",
       url: "/webhooks/whatsapp",

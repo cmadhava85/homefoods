@@ -6,6 +6,7 @@ import {
   cookProfiles,
   dailyMenus,
   familyLinks,
+  localities,
   orders,
   payments,
   subscriptions,
@@ -16,6 +17,7 @@ import {
   addDaysISO,
   defaultMealSchedule,
   MEAL_PERIODS,
+  normalizeAreaName,
   serviceDateISO,
 } from "@localmeals/domain";
 
@@ -94,6 +96,36 @@ async function main() {
       status: "ACTIVE",
       activatedAt: new Date(),
     })
+    .onConflictDoNothing();
+
+  // Dev sample of the area directory; real data: `npm run import:localities -w @localmeals/db`.
+  const devAreas: Array<[string, string, number, number]> = [
+    ["Sholinganallur", "600119", 12.8981, 80.2307],
+    ["Semmancheri", "600119", 12.8632, 80.2272],
+    ["Kovilambakkam", "600129", 12.9407, 80.18],
+    ["Medavakkam", "600100", 12.9202, 80.1872],
+    ["Pallikaranai", "600100", 12.9305, 80.2078],
+    ["Karapakkam", "600097", 12.9178, 80.2307],
+    ["Navalur", "600130", 12.8456, 80.2272],
+    ["Perungudi", "600096", 12.971, 80.2418],
+    ["Velachery", "600042", 12.9773, 80.2209],
+    ["Madipakkam", "600091", 12.9611, 80.2001],
+    ["Chennai", "600001", 13.0921, 80.2822],
+  ];
+  await db
+    .insert(localities)
+    .values(
+      devAreas.map(([name, pinCode, lat, lng]) => ({
+        name,
+        nameKey: normalizeAreaName(name),
+        pinCode,
+        district: "Chennai",
+        state: "Tamil Nadu",
+        lat: lat.toFixed(7),
+        lng: lng.toFixed(7),
+        source: "SEED",
+      })),
+    )
     .onConflictDoNothing();
 
   // Migrate older local seed slug → launch kitchen.

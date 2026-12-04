@@ -53,7 +53,8 @@ import {
 import { createOrderConcern } from "../services/admin.js";
 import { applyAsCook } from "../services/cookApply.js";
 import { saveConcernImage } from "../uploads.js";
-import { formatDeliveryWindowLabel, isOrderReviewable } from "@localmeals/domain";
+import { formatDeliveryWindowLabel, isOrderReviewable, clampSearchRadiusKm } from "@localmeals/domain";
+import { nearestArea, searchAreas } from "../services/areas.js";
 import { requireRole } from "../services/auth.js";
 import {
   assertSafeConcernPhotoUrl,
@@ -67,6 +68,7 @@ import {
   AddressCreateBody,
   AddressPatchBody,
   AdsQuery,
+  AreasQuery,
   CheckoutIdParams,
   ConcernBody,
   CookApplyBody,
@@ -85,6 +87,7 @@ import {
   ChangeOrderAddressBody,
   LateOrderBody,
   MyOrdersQuery,
+  NearestAreaQuery,
   ProfilePatchBody,
   PublicIdParams,
   RefundBody,
@@ -100,9 +103,53 @@ export async function customerRoutes(
 ) {
   const { db, auth } = opts;
   const { currentUser, assertAuthed, assertKitchenStaff, assertOrderKitchenStaff, bindCustomerMobile } = auth;
-app.get("/kitchens", async (req) => {
-  const q = KitchensQuery.parse(req.query ?? {});
-  return listKitchens(db, q.pin);
+app.get("/kitchens", async (req, reply) => {
+  const q = KitchensQuery.safeParse(req.query ?? {});
+  if (!q.success) {
+    return reply.code(400).send({ error: q.error.issues[0]?.message ?? "Invalid search" });
+  }
+  const { pin, lat, lng, radiusKm, meal } = q.data;
+  if ((lat == null) !== (lng == null)) {
+    return reply.code(400).send({ error: "lat and lng go together" });
+  }
+  try {
+    const { assertFeatureEnabled } = await import("../services/featureFlags.js");
+    if (lat != null) {
+      await assertFeatureEnabled(db, "location_search_enabled", "Near-me search isn't available yet — enter your 6-digit PIN");
+    }
+    if (meal && meal !== "LUNCH") {
+      await assertFeatureEnabled(db, "discover_meal_switch_enabled", "Breakfast and dinner search isn't available yet");
+    }
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+  const near =
+    lat != null && lng != null ? { lat, lng, radiusKm: clampSearchRadiusKm(radiusKm) } : undefined;
+  return listKitchens(db, pin, near, meal ?? "LUNCH");
+});
+
+app.get("/areas", async (req, reply) => {
+  const q = AreasQuery.safeParse(req.query ?? {});
+  if (!q.success) return reply.code(400).send({ error: "Type an area name or 6-digit PIN" });
+  try {
+    const { assertFeatureEnabled } = await import("../services/featureFlags.js");
+    await assertFeatureEnabled(db, "area_name_search_enabled", "Area-name search isn't available yet — enter your 6-digit PIN");
+    return { areas: await searchAreas(db, q.data.q) };
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+app.get("/areas/nearest", async (req, reply) => {
+  const q = NearestAreaQuery.safeParse(req.query ?? {});
+  if (!q.success) return reply.code(400).send({ error: "Valid lat and lng required" });
+  try {
+    const { assertFeatureEnabled } = await import("../services/featureFlags.js");
+    await assertFeatureEnabled(db, "location_search_enabled", "Near-me search isn't available yet — enter your 6-digit PIN");
+    return { area: await nearestArea(db, q.data) };
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
 });
 
 /** Pin ads / kitchen boosts — empty when ads_enabled is off. */
@@ -207,6 +254,22 @@ app.post("/me/addresses", async (req, reply) => {
   }
 });
 
+app.delete("/me/addresses/:id", async (req, reply) => {
+  const user = currentUser(req);
+  if (!user || user.role !== "CUSTOMER") {
+    return reply.code(401).send({ error: "Sign in as customer" });
+  }
+  const { id } = IdParams.parse(req.params);
+  try {
+    const { assertFeatureEnabled } = await import("../services/featureFlags.js");
+    await assertFeatureEnabled(db, "address_edit_enabled", "Removing saved addresses isn't available yet");
+    const { deleteAddress } = await import("../services/addresses.js");
+    return await deleteAddress(db, user.mobile, Number(id));
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
 app.patch("/me/addresses/:id", async (req, reply) => {
   const user = currentUser(req);
   if (!user || user.role !== "CUSTOMER") {
@@ -215,6 +278,8 @@ app.patch("/me/addresses/:id", async (req, reply) => {
   const { id } = IdParams.parse(req.params);
   const body = AddressPatchBody.parse(req.body);
   try {
+    const { assertFeatureEnabled } = await import("../services/featureFlags.js");
+    await assertFeatureEnabled(db, "address_edit_enabled", "Editing saved addresses isn't available yet");
     const { updateAddress } = await import("../services/addresses.js");
     return await updateAddress(db, {
       mobile: user.mobile,

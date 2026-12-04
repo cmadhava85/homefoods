@@ -1,3 +1,4 @@
+import { parseAdminScopes, type AdminScope } from "../http/adminScopes.js";
 import { DomainError } from "@localmeals/domain";
 import { createHash, createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import { and, eq, lt, sql } from "drizzle-orm";
@@ -27,6 +28,19 @@ function normalizeMobile(mobile: string) {
   if (trimmed.startsWith("91") && trimmed.length === 12) return `+${trimmed}`;
   if (trimmed.length === 10) return `+91${trimmed}`;
   return trimmed.startsWith("+") ? trimmed : `+${trimmed}`;
+}
+
+/**
+ * Ops role scopes for an admin mobile.
+ * - `ADMIN_SCOPES` unset → OWNER (solo-ops / local default).
+ * - Set but mobile missing → empty (fail closed; no accidental OWNER).
+ */
+export function adminScopesFor(mobile: string): Set<AdminScope> {
+  const raw = process.env.ADMIN_SCOPES;
+  const configured = parseAdminScopes(raw, normalizeMobile).get(normalizeMobile(mobile));
+  if (configured) return configured;
+  if (raw?.trim()) return new Set<AdminScope>();
+  return new Set<AdminScope>(["OWNER"]);
 }
 
 function adminMobiles(): Set<string> {
@@ -313,7 +327,7 @@ async function resolveUser(
         mobileNumber: mobile,
         fullName: "Guest",
         primaryAddress: "Address on file",
-        pinCode: "600119",
+        pinCode: null,
         // Match ensureCustomerUser — column default is still "ta" for older rows.
         preferredLanguage: "en",
         segment: "BACHELOR",
@@ -325,7 +339,7 @@ async function resolveUser(
     mobile,
     role: "CUSTOMER",
     fullName: row.fullName || "Guest",
-    pinCode: row.pinCode || "600119",
+    pinCode: row.pinCode || undefined,
   };
 }
 

@@ -30,7 +30,7 @@ Decided for HomeSamayal (formerly LocalMeals) launch and near-term roadmap. Do n
 | Convenience fee on cancel | Not refunded when the **customer** cancels (gateway already charged it); refunded on cook / platform-fault refunds |
 | Refund after payout | Recovery (`CLAWBACK_PENDING`) = what the line paid the cook (`settled_payout_paise`) − what the refund still lets them keep (`cook_payout_paise`) |
 | Chargebacks | `payment.dispute.*` freezes unsettled lines of that payment; won/closed releases only those holds; lost → ops decides liability |
-| Ads / kitchen boosts | Scaffolded behind `ads_enabled` (**default OFF**). Flat boost packages later — **not** a % of food. Turn on only when pin volume is healthy |
+| Ads / kitchen boosts | Scaffolded behind `ads_enabled` (**default OFF**). Flat boost packages later — **not** a % of food. Turn on only when pin volume is healthy. Sold as exclusive **sponsored days** (one per PIN + meal + day), card generated from the kitchen profile, platform-funded pilot before charging — [COOK_ADVERTISING.md](./COOK_ADVERTISING.md) |
 
 ## Trust & reviews (MVP-2)
 

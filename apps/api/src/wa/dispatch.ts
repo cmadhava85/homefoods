@@ -9,6 +9,7 @@ import { handlePay } from "./handlers/pay.js";
 import { handleFamilyReview } from "./handlers/familyReview.js";
 import { handleOptOut } from "./handlers/optOut.js";
 import { handleUnknown } from "./handlers/unknown.js";
+import { handleArea, handleSharedLocation } from "./handlers/area.js";
 import type { WaSession } from "./session.js";
 
 export type { WhatsAppInboundInput } from "./session.js";
@@ -74,6 +75,7 @@ const SESSION_SAFE = new Set([
   "WEEK",
   "REORDER",
   "LATE",
+  "AREA",
 ]);
 
 const GUARD_CONTINUE = new Set(["continue", "தொடர்", "தொடர"]);
@@ -86,6 +88,7 @@ const INTENT_HANDLERS: Record<string, WaHandler> = {
   PAY: handlePay,
   STOP: handleOptOut,
   START: handleOptOut,
+  AREA: handleArea,
 };
 
 function resolveHandler(intent: string): WaHandler {
@@ -98,6 +101,30 @@ function resolveHandler(intent: string): WaHandler {
 
 export async function handleWhatsAppInbound(input: WhatsAppInboundInput) {
   const session = await createWaSession(input);
+
+  if (session.unsupportedType) {
+    await session.wa.send({
+      to: session.from,
+      body: session.wt("wa.unsupportedMedia"),
+      buttons: ["Menu", "Orders", "Help"],
+    });
+    return { ok: true, intent: "UNSUPPORTED_MEDIA", type: session.unsupportedType, replies: session.replies() };
+  }
+  if (session.location) return handleSharedLocation(session);
+
+  // A tap / number reply into a checkout that timed out: say so instead of acting on nothing.
+  if (["PICK", "CHECKOUT_CONFIRM", "CHECKOUT_EDIT", "CHECKOUT_BACK"].includes(session.intent)) {
+    const { hasExpiredCheckout, clearWaSession } = await import("../services/waSession.js");
+    if (await hasExpiredCheckout(session.db, session.mobile)) {
+      await clearWaSession(session.db, session.mobile);
+      await session.wa.send({
+        to: session.from,
+        body: session.wt("wa.sessionExpired"),
+        buttons: ["Menu", "Again", "Orders"],
+      });
+      return { ok: true, intent: "SESSION_EXPIRED", replies: session.replies() };
+    }
+  }
 
   // Mid-checkout topic switch — don't drop the cart silently (UX-W4).
   if (!COOK_INTENTS.has(session.intent)) {
@@ -143,6 +170,13 @@ export async function handleWhatsAppInbound(input: WhatsAppInboundInput) {
         };
       }
     }
+  }
+
+  // Free-text reply while the bot is waiting for an area name ("Nanmangalam").
+  if (session.intent === "UNKNOWN" && !session.image) {
+    const { getWaSession } = await import("../services/waSession.js");
+    const active = await getWaSession(session.db, session.mobile);
+    if (active?.step === "AWAIT_AREA") return handleArea(session);
   }
 
   const handler = resolveHandler(session.intent);

@@ -68,15 +68,14 @@ curl -sS -X POST "$API_URL/internal/settlements/eod" \
 
 If EOD flag is off: Ops console → Features → `eod_settlement_enabled`.
 
-### Scheduler OIDC migration (preferred over plaintext token)
+### Scheduler OIDC (preferred; dual-auth during migration)
 
-Today Scheduler jobs send `X-Internal-Token` (Secret Manager value mirrored into job headers). Prefer **OIDC** so the token is not stored on the job:
+Terraform (`scheduler_oidc_enabled=true`) attaches **Google OIDC** (run SA, audience = API URL) to cut-off / EOD / expire-unpaid jobs. The API verifies Bearer tokens when `INTERNAL_OIDC_AUDIENCE` (+ optional `INTERNAL_OIDC_SA_EMAIL`) is set on Cloud Run.
 
-1. Create (or reuse) a Scheduler SA with `roles/run.invoker` on the API service.
-2. Update each job to `oidcToken.serviceAccountEmail` + audience = API URL (see `gcloud scheduler jobs update http … --oidc-service-account-email=…`).
-3. **API during migration:** keep accepting `X-Internal-Token`. Optionally set `INTERNAL_OIDC_STUB=true` so any `Authorization: Bearer …` is accepted as Scheduler (stub only — **not** full Google JWKS verification). Leave stub off in long-lived prod.
-4. Follow-up (not yet implemented): verify Google-signed OIDC against the run SA audience, then remove the header token from Scheduler jobs and rotate `INTERNAL_JOB_TOKEN`.
-5. Always send `X-Job-Caller: scheduler` so audits stay attributable after OIDC cut-over.
+1. Keep `scheduler_send_internal_token=true` until OIDC is confirmed in logs (dual auth).
+2. Deploy sets `INTERNAL_OIDC_AUDIENCE` from the public API URL — never enable `INTERNAL_OIDC_STUB` in prod (accepts any Bearer).
+3. After a green lunch window on OIDC: set `scheduler_send_internal_token=false`, `terraform apply`, then rotate `INTERNAL_JOB_TOKEN` (worker still uses the token header).
+4. Always send `X-Job-Caller: scheduler` so audits stay attributable.
 
 **Terraform import** (jobs already created outside TF; names stay `localmeals-lunch-cutoff` / `localmeals-eod`):
 
@@ -116,6 +115,33 @@ The pipeline does, in order (a failed step stops the deploy; earlier revisions k
 5. **Web:** same candidate → smoke (`/`, `/legal/terms`, 404 page) → promote flow.
 
 Manual migration (if ever needed): `gcloud run jobs execute localmeals-migrate --region=$REGION --wait`.
+
+### Ops roles
+
+`ADMIN_SCOPES` (API env) limits what each admin mobile in `ADMIN_MOBILES` can do, e.g. `ADMIN_SCOPES="+919811111111=SUPPORT;+919822222222=FINANCE,SUPPORT"`. Mobiles not listed keep **OWNER** (everything).
+
+| Role | Can |
+|------|-----|
+| SUPPORT | Orders, tickets, kitchens (approve / suspend / correct), refunds, outbox retry, waitlist, catering bookings |
+| FINANCE | Settlements & payouts, cook payout details & commission, turnover, catering money actions, payment reconcile, refunds |
+| PLATFORM | Feature switches, pricing, session policy, ads |
+
+Enforced centrally in `apps/api/src/http/adminScopes.ts`; the ops page hides tabs the role can't use (`GET /admin/me`).
+
+**SMS backup:** not configured (decision 3 Dec 2026) — transactional messages go over WhatsApp only.
+
+### Area directory (kitchen search by area name / location)
+
+Customers can search by area name (e.g. “Nanmangalam”), PIN, or current location. Area names come from the `localities` table:
+
+- **India Post directory** (all PINs, post-office names + coordinates). Load once per environment and refresh occasionally; re-runs are safe (upsert):
+  - Local: `DATA_GOV_IN_API_KEY=… npm run import:localities -w @localmeals/db` (free key from data.gov.in → My Account), or `npm run import:localities -w @localmeals/db -- --csv <All-India-Pincode-Directory.csv>`. Default `--state "TAMIL NADU"`; `--state ALL` for India.
+  - Cloud: `gcloud run jobs execute localmeals-migrate --region=$REGION --wait --args=/app/packages/db/dist/import-localities.js --update-env-vars=DATA_GOV_IN_API_KEY=…`
+- **Cook-added areas** — neighbourhoods without a post office (Nanmangalam is served by Kovilambakkam 600129). Cooks enter an area name + kitchen GPS at enrollment or in the cook desk (“Kitchen location”); the name becomes searchable when the kitchen goes LIVE (`source = 'COOK'`). Remove a bad name with `DELETE FROM localities WHERE source = 'COOK' AND name_key = '…'`.
+
+- **Served areas** — cooks can list other areas they serve, comma-separated (“Medavakkam, Nanmangalam 600129, 600100”; max 15, each within 15 km of the kitchen). Names without a PIN must already be in the directory; new names need a PIN and become searchable when LIVE. Stored in `cook_profiles.service_areas`.
+
+`GET /kitchens?lat&lng` returns kitchens within 5 km of the point, plus kitchens that list the searched PIN as served; kitchens without GPS still match by PIN. Kitchen coordinates are only published at ~1 km precision and distances in 0.5 km steps.
 
 ### Sticky Cloud Run env
 
@@ -224,11 +250,13 @@ Smoke: `node scripts/smoke-whatsapp.mjs`.
 2. Confirm `INTERNAL_JOB_TOKEN` matches Run env.  
 3. Run curl from §3 manually.  
 4. EOD: Admin **Run EOD** then **Mark paid** for cooks.  
-5. Alert on next miss (5xx / Scheduler failure).
+5. Alert on next miss (5xx / Scheduler failure).  
+6. Worker-scheduled EOD (21:00) and retention (03:00) now catch up: if the worker was down at that minute, it runs the job on its next poll the same IST day. Last run day is in `platform_settings` keys `job_last_day:eod` / `job_last_day:retention` (YYYYMMDD); a failed job releases the day so it retries.
 
 ### E. Cook cannot go LIVE / accept paid orders
 
 Domain gates: `onboardingStatus=LIVE`, `isActive`, FSSAI non-blank, payout UPI **or** bank note **or** Route `acc_…`.  
+New bank details must be structured (`Name · A/c 123456789 · IFSC ABCD0123456`; the forms build this). Older free-text notes keep working until changed.  
 Whitespace-only UPI counts as missing. Admin → Cooks → payout details.
 
 ### F. Photos missing / 404 on `/uploads/…`
@@ -249,6 +277,11 @@ Multi-instance without GCS loses local disk files. Set `GCS_UPLOADS_BUCKET` (Ter
 - Admin tickets + refunds/holds (`/internal/ops/refunds`, holds, pause cook).  
 - Pause cook: `POST /internal/ops/cooks/:id/pause` with internal token or Admin tools.  
 - Feature-flag reviews/WA if spam wave.  
+- **Take a dish off sale** (wrong photo, unsafe, mislabelled): Admin → Cooks → kitchen → **Plates** → reason → **Take off sale**. Orders already placed are untouched; the cook gets a WhatsApp. **Put back** restores it.  
+- **Fix an order's delivery text / note** (typo, missing flat number): Admin → Orders search or attention queue → **Fix delivery details** + reason. Same area only; fees don't change; the cook is alerted. A different area needs cancel + reorder.  
+- **Cook lost / changed phone:** Admin → Cooks → **Correct details** → WhatsApp mobile + reason. The old number is signed out of the desk; both numbers get a WhatsApp. Kitchen name is corrected the same way.  
+- **Partner rider failed (LOGISTICS_EXCEPTION):** the cook taps **Rider failed — I'll deliver** on the desk (or `POST /orders/:publicId/cook-delivers` as admin). The partner booking is cancelled and the order continues as self-delivery. The customer's delivery fee is unchanged and, because the order is now self-delivery, EOD pays it to the cook. Check the partner dashboard for any cancellation charge. If the cook can't deliver either, refund from Admin.  
+- **Missing area name in search** (e.g. a neighbourhood India Post doesn't list): Admin → Cooks → **Add an area name** with its PIN.
 - **Already settled then refunded:** food amount → `cook_ledger` `CLAWBACK_PENDING` → next EOD nets `settlements.clawback_paise` (Admin Payouts shows recovery; cook desk shows pending). Customer refund is still platform Razorpay.
 
 ### I. High 5xx / rate-limit / DB
@@ -350,6 +383,7 @@ replacement. Gateway refund idempotency keys remain required.
 | WA send storm / Meta down | `whatsapp_outbound_enabled` |
 | Bad EOD transfers | `eod_settlement_enabled` (then Mark paid manually) |
 | Pickup confusion | `pickup_enabled` (default off) |
+| A Dec 2026 upgrade misbehaves | Its own toggle — list, release order and test steps in [RELEASE_TOGGLES.md](./RELEASE_TOGGLES.md) |
 
 ---
 
@@ -473,10 +507,11 @@ Cloud SQL keeps 14 daily backups and 7 days of transaction logs (`infra/terrafor
 5. Reconcile payments captured **after** the restore point from the Razorpay dashboard (webhook redelivery or Admin → Mark paid) — they are not in the restored DB.
 6. Import the new instance into Terraform (`terraform import`) or rename back during a maintenance window.
 
-**Drill (automated):** `./scripts/restore-drill.sh` clones via PITR, waits for `RUNNABLE`, optional `psql` row counts through `cloud-sql-proxy`, prints elapsed time. Pass `--confirm` to delete the clone when finished. Target RTO &lt; 1 h, RPO &lt; 5 min with PITR. Off-project weekly export destination: Terraform `backup_export_bucket` (stub until the bucket exists).
+**Drill (automated):** `npm run ops:restore` (`./scripts/restore-drill.sh`) clones via PITR, waits for `RUNNABLE`, optional `psql` row counts through `cloud-sql-proxy`, prints elapsed time. Pass `--confirm` to delete the clone when finished. Target RTO &lt; 1 h, RPO &lt; 5 min with PITR. Off-project weekly export destination: Terraform `backup_export_bucket` (stub until the bucket exists). Related drills: [OPS_TESTING.md](./OPS_TESTING.md) (`ops:test`, `ops:load`).
 
 ### Restore drill log
 
 | Date | Who | RTO measured | Issues |
 |------|-----|--------------|--------|
+| 2026-12-03 | ops drill | ~34m to RUNNABLE (PITR clone) | gcloud CLI timed out before DONE — script now waits on operation; clone verified RUNNABLE then deleted. psql row counts skipped (proxy not ready). Under 1h RTO target. |
 | _yyyy-mm-dd_ | _name_ | _e.g. 18m_ | _none / notes_ |

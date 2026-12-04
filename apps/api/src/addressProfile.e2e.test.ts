@@ -6,15 +6,9 @@ import "dotenv/config";
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { buildApp } from "./app.js";
-import { closeDb, createDb } from "@localmeals/db";
-import {
-  customerWithAddress,
-  ensureHomeAddress,
-  loginCook,
-  loginCustomer,
-  testMobile,
-  OPEN_LUNCH_MEAL_SETTINGS,
-} from "./testHelpers.js";
+import { closeDb, createDb, orders } from "@localmeals/db";
+import { eq } from "drizzle-orm";
+import { customerWithAddress, enableFeatureFlags, ensureHomeAddress, loginCook, loginCustomer, OPEN_LUNCH_MEAL_SETTINGS, testMobile } from "./testHelpers.js";
 import { setFeatureFlag } from "./services/featureFlags.js";
 
 process.env.LUNCH_CUTOFF_HOUR = "23";
@@ -30,8 +24,11 @@ describe("address + profile e2e", () => {
   let cookHeaders: { authorization: string };
   let menuItemId = 1;
 
+  let restoreFlags: () => Promise<void> = async () => {};
+
   before(async () => {
     await app.ready();
+    restoreFlags = await enableFeatureFlags(db, ["address_edit_enabled"]);
     const cookAuth = await loginCook(app, "csk-homemade-delights");
     cookHeaders = cookAuth.headers;
     await app.inject({
@@ -47,6 +44,7 @@ describe("address + profile e2e", () => {
 
   after(async () => {
     await app.close();
+    await restoreFlags();
     await closeDb(db);
   });
 
@@ -143,6 +141,45 @@ describe("address + profile e2e", () => {
     assert.match(res.json().deliveryTargetAddress, /Test Tower|E2E|Tower|Flat/i);
   });
 
+  it("DELETE /me/addresses/:id: blocked by an upcoming order, hidden when only past orders use it", async () => {
+    const { mobile, addressId, headers } = await customerWithAddress(app);
+    const order = await app.inject({
+      method: "POST",
+      url: "/orders",
+      headers,
+      payload: { customerMobile: mobile, cookSlug: "csk-homemade-delights", menuItemId, qty: 1, spice: "NORMAL", addressId },
+    });
+    assert.equal(order.statusCode, 200, order.body);
+    const blocked = await app.inject({ method: "DELETE", url: `/me/addresses/${addressId}`, headers });
+    assert.equal(blocked.statusCode, 409, blocked.body);
+
+    await db.update(orders).set({ status: "CANCELLED" }).where(eq(orders.publicId, order.json().publicId));
+    const removed = await app.inject({ method: "DELETE", url: `/me/addresses/${addressId}`, headers });
+    assert.equal(removed.statusCode, 200, removed.body);
+    assert.equal(removed.json().archived, true);
+    const profile = await app.inject({ method: "GET", url: "/me/profile", headers });
+    assert.equal(profile.json().addresses.some((a: { id: number }) => a.id === addressId), false);
+
+    // Re-adding the same label revives it with the new details.
+    const readd = await app.inject({
+      method: "POST",
+      url: "/me/addresses",
+      headers,
+      payload: { label: "HOME", line1: "New Home Tower 5, Flat 9", pinCode: "600119", isDefault: true },
+    });
+    assert.equal(readd.statusCode, 200, readd.body);
+    assert.equal(readd.json().id, addressId);
+
+    const fresh = await app.inject({
+      method: "POST",
+      url: "/me/addresses",
+      headers,
+      payload: { label: "OTHER", line1: "Unused Lane 12, Block C", pinCode: "600119" },
+    });
+    const gone = await app.inject({ method: "DELETE", url: `/me/addresses/${fresh.json().id}`, headers });
+    assert.equal(gone.json().archived, false);
+  });
+
   it("batch checkout requires addressId for delivery", async () => {
     const { mobile, addressId, headers } = await customerWithAddress(app);
     const week = await app.inject({
@@ -194,7 +231,7 @@ describe("address + profile e2e", () => {
       url: "/webhooks/whatsapp",
       payload: {
         from: m,
-        text: "Save HOME E2E WA Tower 9, Flat 202",
+        text: "Save HOME E2E WA Tower 9, Flat 202, OMR 600119",
         locale: "en",
       },
     });

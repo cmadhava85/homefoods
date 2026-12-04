@@ -1,5 +1,6 @@
 import type { Db } from "@localmeals/db";
 import {
+  canonicalWaCommand,
   getWhatsAppProvider,
   isMockWhatsApp,
   parseWhatsAppIntent,
@@ -22,7 +23,7 @@ import {
   type Locale,
   type MsgKey,
 } from "@localmeals/i18n";
-import { lineGatewayPaise } from "@localmeals/domain";
+import { isFeatureEnabled, lineGatewayPaise, type FeatureFlagKey } from "@localmeals/domain";
 
 export type WhatsAppInboundInput = {
   db: Db;
@@ -35,13 +36,21 @@ export type WhatsAppInboundInput = {
     imageBase64?: string;
   };
   localeHint?: string | null;
+  /** Customer tapped "share location". */
+  location?: { lat: number; lng: number };
+  /** Voice note / video / document … we can't read. */
+  unsupportedType?: string;
   whatsapp?: WhatsAppProvider;
 };
 
 export type WaSession = Awaited<ReturnType<typeof createWaSession>>;
 
 export async function createWaSession(input: WhatsAppInboundInput) {
-  const { db, from, text, image } = input;
+  const { db, from, image } = input;
+  const { getFeatureFlags } = await import("../services/featureFlags.js");
+  const flags = await getFeatureFlags(db);
+  const flagOn = (key: FeatureFlagKey) => isFeatureEnabled(flags, key);
+  const text = flagOn("wa_tamil_commands_enabled") ? canonicalWaCommand(input.text ?? "") : (input.text ?? "");
   const { intent: textIntent } = parseWhatsAppIntent(text || " ");
   const intent = image ? ("COOK_MENU_PHOTO" as const) : textIntent;
   const wa = input.whatsapp ?? getWhatsAppProvider();
@@ -87,13 +96,36 @@ export async function createWaSession(input: WhatsAppInboundInput) {
     }
   }
 
-  async function customerServicePin() {
+  /** Customer's saved PIN, or null when we don't know their area yet (never assume one). */
+  async function customerServicePin(): Promise<string | null> {
     try {
-      return (await getCustomerProfile(db, mobile)).pinCode || "600119";
+      const pin = (await getCustomerProfile(db, mobile)).pinCode;
+      if (pin && /^\d{6}$/.test(pin)) return pin;
     } catch (e) {
       if (httpStatusForError(e) >= 500) throw e;
-      return "600119";
     }
+    // Solo launch: one kitchen, so don't ask for an area — use the kitchen's own PIN.
+    const { soloKitchenSlug } = await import("../soloKitchen.js");
+    const solo = soloKitchenSlug();
+    if (!solo) return null;
+    const kitchen = await db.query.cookProfiles.findFirst({ where: (t, { eq: e }) => e(t.slugHandle, solo) });
+    return kitchen?.pinCode ?? null;
+  }
+
+  /** Ask for area name / PIN; the reply resumes `resumeIntent` (see handlers/area.ts). */
+  async function askForArea(resumeIntent = "MENU") {
+    await setWaSession(db, mobile, "AWAIT_AREA", { resumeIntent });
+    const byName = flagOn("area_name_search_enabled");
+    const byLocation = flagOn("location_search_enabled");
+    const prompt = byName
+      ? byLocation
+        ? "wa.areaAsk"
+        : "wa.areaAskNoLocation"
+      : byLocation
+        ? "wa.areaAskPinOrLocation"
+        : "wa.areaAskPin";
+    await wa.send({ to: from, body: wt(prompt), buttons: ["Help"] });
+    return { ok: true, intent: "AREA_ASK", resumeIntent, replies: replies() };
   }
 
   async function resolveWaDeliveryAddress(label?: "HOME" | "OFFICE" | "OTHER") {
@@ -130,7 +162,7 @@ export async function createWaSession(input: WhatsAppInboundInput) {
         return {
           kind: "missing_label" as const,
           list,
-          error: "Save a real address first (Address Tower/flat area 600119)",
+          error: "Save a real address first (Save HOME <flat, street, area> <6-digit PIN>)",
         };
       }
       return { kind: "ok" as const, list, addressId: row.id, label };
@@ -705,6 +737,8 @@ export async function createWaSession(input: WhatsAppInboundInput) {
     from,
     text,
     image,
+    location: input.location,
+    unsupportedType: input.unsupportedType,
     intent,
     wa,
     mobile,
@@ -714,6 +748,8 @@ export async function createWaSession(input: WhatsAppInboundInput) {
     replies,
     waSafe,
     customerServicePin,
+    askForArea,
+    flagOn,
     resolveWaDeliveryAddress,
     sendKitchenMenuWa,
     placeOrRequestLunch,

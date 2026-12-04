@@ -24,6 +24,15 @@ import {
   AdminCookCommissionBody,
   AdminCookIdParams,
   AdminApproveCookBody,
+  AdminCookProfileBody,
+  AdminCooksQuery,
+  AdminAuditQuery,
+  AdminOutboxQuery,
+  AdminAreaBody,
+  AdminOrderPublicIdParams,
+  AdminOrderDeliveryBody,
+  AdminMenuAvailabilityBody,
+  AdminCookStatusBody,
   AdminFeatureBody,
   AdminFeatureKeyParams,
   AdminIdParams,
@@ -252,10 +261,50 @@ app.post("/admin/outbox/:id/retry", async (req, reply) => {
   }
 });
 
+app.get("/admin/audit", async (req, reply) => {
+  try {
+    assertAuthed(req, ["ADMIN"]);
+    const { searchAdminAudit } = await import("../services/opsInsight.js");
+    return await searchAdminAudit(db, AdminAuditQuery.parse(req.query ?? {}));
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+app.get("/admin/outbox", async (req, reply) => {
+  try {
+    assertAuthed(req, ["ADMIN"]);
+    const { listStuckOutbox } = await import("../services/opsInsight.js");
+    return await listStuckOutbox(db, AdminOutboxQuery.parse(req.query ?? {}));
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+app.post("/admin/areas", async (req, reply) => {
+  try {
+    assertAuthed(req, ["ADMIN"]);
+    const { addAdminLocality } = await import("../services/areas.js");
+    return await addAdminLocality(db, AdminAreaBody.parse(req.body ?? {}));
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+app.get("/admin/me", async (req, reply) => {
+  try {
+    const user = assertAuthed(req, ["ADMIN"]);
+    const { adminScopesFor } = await import("../services/auth.js");
+    return { mobile: user.mobile, scopes: [...adminScopesFor(user.mobile)] };
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
 app.get("/admin/cooks", async (req, reply) => {
   try {
     assertAuthed(req, ["ADMIN"]);
-    return listCooks(db);
+    return listCooks(db, AdminCooksQuery.parse(req.query ?? {}));
   } catch (e) {
     return sendCaughtError(reply, e);
   }
@@ -272,6 +321,64 @@ app.post("/admin/cooks/:id/approve", async (req, reply) => {
   }
 });
 
+app.post("/admin/cooks/:id/status", async (req, reply) => {
+  try {
+    assertAuthed(req, ["ADMIN"]);
+    const { id } = AdminCookIdParams.parse(req.params);
+    const body = AdminCookStatusBody.parse(req.body ?? {});
+    const { adminSetCookStatus } = await import("../services/cookApply.js");
+    return await adminSetCookStatus(db, id, body);
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+app.patch("/admin/cooks/:id", async (req, reply) => {
+  try {
+    assertAuthed(req, ["ADMIN"]);
+    const { id } = AdminCookIdParams.parse(req.params);
+    const body = AdminCookProfileBody.parse(req.body ?? {});
+    const { adminUpdateCookProfile } = await import("../services/cookApply.js");
+    return await adminUpdateCookProfile(db, id, body);
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+app.patch("/admin/orders/:publicId/delivery", async (req, reply) => {
+  try {
+    assertAuthed(req, ["ADMIN"]);
+    const { publicId } = AdminOrderPublicIdParams.parse(req.params);
+    const body = AdminOrderDeliveryBody.parse(req.body ?? {});
+    const { adminCorrectOrderDelivery } = await import("../services/opsCorrections.js");
+    return await adminCorrectOrderDelivery(db, publicId, body);
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+app.get("/admin/cooks/:id/menus", async (req, reply) => {
+  try {
+    assertAuthed(req, ["ADMIN"]);
+    const { id } = AdminCookIdParams.parse(req.params);
+    const { adminListCookMenus } = await import("../services/opsCorrections.js");
+    return await adminListCookMenus(db, id);
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+app.post("/admin/menus/:id/availability", async (req, reply) => {
+  try {
+    assertAuthed(req, ["ADMIN"]);
+    const { id } = AdminIdParams.parse(req.params);
+    const body = AdminMenuAvailabilityBody.parse(req.body ?? {});
+    const { adminSetMenuAvailability } = await import("../services/opsCorrections.js");
+    return await adminSetMenuAvailability(db, Number(id), body);
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
 
 /** Route / RBI turnover: week | month | year | custom (from & to). */
 app.get("/admin/analytics/turnover", async (req, reply) => {

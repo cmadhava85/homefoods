@@ -12,6 +12,7 @@ import {
   IsoDate,
   MealType,
   Mobile,
+  OrderPublicId,
   OrderStatus,
   Paise,
   PinCode,
@@ -49,7 +50,34 @@ export const AdminOrdersQuery = z.object({
   serviceDate: IsoDate.optional().describe("YYYY-MM-DD"),
   status: OrderStatus.optional().describe("Order status"),
   limit: z.coerce.number().int().min(1).max(100).optional().describe("Max rows (default 40)"),
+  beforeId: z.coerce.number().int().min(1).max(2_147_483_647).optional().describe("Cursor from nextBeforeId"),
 });
+export const AdminCooksQuery = z.object({
+  status: z
+    .enum(["DRAFT", "DOCS_SUBMITTED", "GATEWAY_KYC_PENDING", "LIVE", "REJECTED", "SUSPENDED"])
+    .optional()
+    .describe("Onboarding status (SUSPENDED = LIVE but paused)"),
+  pin: z.string().length(6).regex(/^\d{6}$/).optional().describe("Kitchen or served-area PIN"),
+  q: z.string().max(80).optional().describe("Kitchen name, slug or mobile contains"),
+});
+export const AdminAuditQuery = z.object({
+  entityType: z.string().max(40).optional(),
+  entityId: z.string().max(80).optional(),
+  actor: z.string().max(80).optional(),
+  action: z.string().max(80).optional(),
+  beforeId: z.coerce.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+});
+export const AdminOutboxQuery = z.object({
+  staleMinutes: z.coerce.number().int().min(1).max(1440).optional().describe("Unsent for at least this long (default 10)"),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+});
+export const AdminAreaBody = z
+  .object({
+    name: z.string().trim().min(2).max(80).describe("Neighbourhood name customers type, e.g. Nanmangalam"),
+    pinCode: PinCode,
+  })
+  .describe("Add a neighbourhood name missing from the India Post directory");
 export const AdminAttentionQuery = z.object({
   limit: z.coerce.number().int().min(1).max(80).optional().describe("Max rows (default 40)"),
 });
@@ -62,6 +90,18 @@ export const AdminOrderKeyParams = z.object({
 });
 export const AdminIdParams = z.object({ id: IdParam });
 export const AdminCookIdParams = z.object({ id: Uuid.describe("Cook id") });
+export const AdminOrderPublicIdParams = z.object({ publicId: OrderPublicId });
+const OpsReason = z.string().trim().min(3).max(300).describe("Why (kept in the audit log)");
+export const AdminOrderDeliveryBody = z
+  .object({
+    deliveryTargetAddress: z.string().max(300).optional().describe("Corrected address text (same area)"),
+    deliveryNote: z.string().max(200).nullable().optional(),
+    reason: OpsReason,
+  })
+  .describe("Fix an open order's delivery text / note; fees and area are unchanged");
+export const AdminMenuAvailabilityBody = z
+  .object({ available: z.boolean(), reason: OpsReason })
+  .describe("Take a plate off sale or put it back");
 export const AdminApproveCookBody = z
   .object({
     fssaiChecked: z
@@ -70,6 +110,36 @@ export const AdminApproveCookBody = z
       .describe("Admin confirms the FSSAI registration was checked (required unless already recorded)"),
   })
   .describe("Approval confirmation");
+const AdminReason = z.string().min(5).max(500).describe("Why — recorded in the admin log");
+export const AdminCookStatusBody = z
+  .object({
+    action: z
+      .enum(["REJECT", "SUSPEND", "REINSTATE", "REOPEN"])
+      .describe("REJECT application · SUSPEND / REINSTATE a LIVE kitchen · REOPEN a rejected application"),
+    reason: AdminReason.describe("Shared with the cook on WhatsApp and recorded in the admin log"),
+  })
+  .describe("Change a kitchen's status");
+export const AdminCookProfileBody = z
+  .object({
+    kitchenName: z.string().min(3).max(100).optional(),
+    mobileNumber: z
+      .string()
+      .min(10)
+      .max(16)
+      .optional()
+      .describe("New kitchen WhatsApp / login number (old number is signed out)"),
+    pinCode: z.string().length(6).regex(/^\d{6}$/).optional().describe("Kitchen PIN"),
+    areaName: z.string().max(80).nullable().optional().describe("Neighbourhood customers search for"),
+    serviceAreas: z
+      .string()
+      .max(600)
+      .nullable()
+      .optional()
+      .describe("Other areas served, comma-separated names and/or PINs; empty clears"),
+    clearLocation: z.boolean().optional().describe("Remove the kitchen GPS so the cook re-saves it"),
+    reason: AdminReason,
+  })
+  .describe("Correct a kitchen's enrollment details");
 export const AdminTicketPatchBody = z
   .object({
     category: TicketCategory.optional(),
@@ -507,7 +577,11 @@ export const adminOperations = defineOperations([
     tags: Tags,
     access: "admin",
     query: AdminOrdersQuery,
-    response: z.object({ count: Count, orders: z.array(OrderListRow).max(100) }),
+    response: z.object({
+      count: Count,
+      orders: z.array(OrderListRow).max(100),
+      nextBeforeId: z.number().int().min(1).max(2_147_483_647).nullable().describe("Pass as beforeId for the next page"),
+    }),
     errors: { 404: "Kitchen not found" },
   },
   {
@@ -655,11 +729,87 @@ export const adminOperations = defineOperations([
   },
   {
     method: "get",
-    path: "/admin/cooks",
-    operationId: "adminListCooks",
-    summary: "All kitchens (pending applications first)",
+    path: "/admin/audit",
+    operationId: "adminAuditLog",
+    summary: "Admin action log (who changed what), newest first",
     tags: Tags,
     access: "admin",
+    query: AdminAuditQuery,
+    response: z.object({
+      entries: z
+        .array(
+          z.object({
+            id: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+            actor: z.string().max(80),
+            action: z.string().max(80),
+            entityType: z.string().max(40),
+            entityId: z.string().max(80),
+            reason: z.string().max(5000).nullable(),
+            payload: z.string().max(5000).nullable().describe("JSON text (before / after values)"),
+            createdAt: z.string().max(40),
+          }),
+        )
+        .max(200),
+      nextBeforeId: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).nullable(),
+    }),
+  },
+  {
+    method: "get",
+    path: "/admin/outbox",
+    operationId: "adminStuckOutbox",
+    summary: "Notifications that failed or are stuck (retry with POST /admin/outbox/:id/retry)",
+    tags: Tags,
+    access: "admin",
+    query: AdminOutboxQuery,
+    response: z.object({
+      items: z
+        .array(
+          z.object({
+            id: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+            eventName: z.string().max(100),
+            attempts: z.number().int().min(0).max(1000),
+            lastError: z.string().max(300).nullable(),
+            publicId: z.string().max(40).nullable(),
+            ageMinutes: z.number().int().min(0).max(10_000_000),
+          }),
+        )
+        .max(200),
+    }),
+  },
+  {
+    method: "post",
+    path: "/admin/areas",
+    operationId: "adminAddArea",
+    summary: "Add a neighbourhood name → PIN to the area search directory",
+    tags: Tags,
+    access: "admin",
+    body: AdminAreaBody,
+    response: z.object({
+      name: z.string().max(80),
+      pinCode: z.string().max(6),
+      added: z.boolean().describe("False when the name already existed for that PIN"),
+    }),
+  },
+  {
+    method: "get",
+    path: "/admin/me",
+    operationId: "adminMe",
+    summary: "Signed-in admin's ops role scopes (OWNER, SUPPORT, FINANCE, PLATFORM)",
+    tags: Tags,
+    access: "admin",
+    response: z.object({
+      mobile: z.string().max(16),
+      scopes: z.array(z.enum(["OWNER", "SUPPORT", "FINANCE", "PLATFORM"])).max(4),
+    }),
+  },
+  {
+    method: "get",
+    path: "/admin/cooks",
+    operationId: "adminListCooks",
+    summary: "Kitchens (pending applications first), optionally filtered",
+    tags: Tags,
+    access: "admin",
+    query: AdminCooksQuery,
     response: z.array(CookProfileRow).max(100_000),
   },
   {
@@ -672,6 +822,83 @@ export const adminOperations = defineOperations([
     params: AdminCookIdParams,
     body: AdminApproveCookBody,
     response: CookProfileRow,
+  },
+  {
+    method: "post",
+    path: "/admin/cooks/:id/status",
+    operationId: "adminSetCookStatus",
+    summary: "Reject, suspend, reinstate or reopen a kitchen (reason required; WhatsApps the cook)",
+    tags: Tags,
+    access: "admin",
+    params: AdminCookIdParams,
+    body: AdminCookStatusBody,
+    response: CookProfileRow,
+    errors: { 404: "Cook not found", 409: "Action not allowed in the current status" },
+  },
+  {
+    method: "patch",
+    path: "/admin/cooks/:id",
+    operationId: "adminUpdateCookProfile",
+    summary: "Correct kitchen name, PIN, area name, served areas or clear GPS (audited)",
+    tags: Tags,
+    access: "admin",
+    params: AdminCookIdParams,
+    body: AdminCookProfileBody,
+    response: CookProfileRow,
+    errors: { 404: "Cook not found" },
+  },
+  {
+    method: "patch",
+    path: "/admin/orders/:publicId/delivery",
+    operationId: "adminCorrectOrderDelivery",
+    summary: "Correct an open order's delivery address text or note (audited; cook alerted)",
+    tags: Tags,
+    access: "admin",
+    params: AdminOrderPublicIdParams,
+    body: AdminOrderDeliveryBody,
+    response: z.object({
+      publicId: z.string().max(40),
+      deliveryTargetAddress: Text(2000),
+      deliveryNote: Text(200).nullable(),
+      changed: z.boolean(),
+    }),
+    errors: { 404: "Order not found", 409: "Order already finished" },
+  },
+  {
+    method: "get",
+    path: "/admin/cooks/:id/menus",
+    operationId: "adminListCookMenus",
+    summary: "A kitchen's current and weekly plates, including ones taken off sale",
+    tags: Tags,
+    access: "admin",
+    params: AdminCookIdParams,
+    response: z.object({
+      menus: z
+        .array(
+          z.object({
+            id: Id,
+            itemName: Text(100),
+            serviceDate: IsoDate.nullable(),
+            dayOfWeek: z.number().int().min(0).max(6).nullable(),
+            mealType: MealType,
+            pricePaise: Paise,
+            isAvailable: z.boolean(),
+          }),
+        )
+        .max(200),
+    }),
+  },
+  {
+    method: "post",
+    path: "/admin/menus/:id/availability",
+    operationId: "adminSetMenuAvailability",
+    summary: "Take a plate off sale (or restore it); cook is told on WhatsApp",
+    tags: Tags,
+    access: "admin",
+    params: AdminIdParams,
+    body: AdminMenuAvailabilityBody,
+    response: z.object({ id: Id, itemName: Text(100), isAvailable: z.boolean() }),
+    errors: { 404: "Plate not found" },
   },
   {
     method: "get",

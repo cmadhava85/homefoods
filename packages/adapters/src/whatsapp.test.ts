@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import {
+  parseAreaCommand,
   extractInboundWhatsApp,
   extractWhatsAppWebhook,
   isNonRetryableWhatsAppError,
@@ -20,6 +21,7 @@ import {
   parseSaveAddressCommand,
   parseWeekCommand,
   parseWhatsAppIntent,
+  canonicalWaCommand,
 } from "./whatsapp.js";
 
 describe("order-id commands accept real (hex) public ids", () => {
@@ -40,6 +42,30 @@ describe("order-id commands accept real (hex) public ids", () => {
       rating: 5,
       comment: "lovely",
     });
+  });
+});
+
+describe("canonicalWaCommand (Tamil / Tanglish aliases)", () => {
+  it("rewrites the command word and keeps the order id", () => {
+    assert.equal(canonicalWaCommand("ரத்து LM-AB12"), "cancel LM-AB12");
+    assert.equal(canonicalWaCommand("ரத்து செய்"), "cancel");
+    assert.equal(canonicalWaCommand("Pack aachu LM-77"), "packed LM-77");
+    assert.equal(canonicalWaCommand("நிலை 2"), "status 2");
+    assert.equal(canonicalWaCommand("என் ஆர்டர்கள்"), "orders");
+    assert.equal(canonicalWaCommand("ஏற்று: LM-9"), "accept LM-9");
+  });
+
+  it("leaves other text alone (no partial-word matches)", () => {
+    assert.equal(canonicalWaCommand("Rathulam street"), "Rathulam street");
+    assert.equal(canonicalWaCommand("Sambar rice"), "Sambar rice");
+  });
+
+  it("aliases reach the right intents", () => {
+    assert.equal(parseWhatsAppIntent(canonicalWaCommand("ரத்து")).intent, "CANCEL");
+    assert.equal(parseWhatsAppIntent(canonicalWaCommand("பணம் செலுத்து")).intent, "PAY");
+    assert.equal(parseWhatsAppIntent(canonicalWaCommand("nilai")).intent, "COOK_STATUS");
+    assert.equal(parseWhatsAppIntent(canonicalWaCommand("கொடுத்தாச்சு LM-1")).intent, "COOK_DELIVER");
+    assert.equal(parseWhatsAppIntent(canonicalWaCommand("சமையல் LM-1")).intent, "COOK_COOKING");
   });
 });
 
@@ -404,6 +430,26 @@ describe("extractInboundWhatsApp", () => {
 });
 
 describe("MetaWhatsAppProvider", () => {
+  it("sends more than three quick replies as a list instead of dropping them", async () => {
+    const previous = { fetch: globalThis.fetch, phoneId: process.env.WHATSAPP_PHONE_NUMBER_ID, token: process.env.WHATSAPP_ACCESS_TOKEN };
+    process.env.WHATSAPP_PHONE_NUMBER_ID = "test-phone";
+    process.env.WHATSAPP_ACCESS_TOKEN = "test-token";
+    let payload: { type?: string; interactive?: { type: string; action: { sections: Array<{ rows: Array<{ title: string }> }> } } } | undefined;
+    globalThis.fetch = (async (_url, init) => {
+      payload = JSON.parse(String(init?.body));
+      return Response.json({ messages: [{ id: "wamid.test" }] });
+    }) as typeof fetch;
+    try {
+      await new MetaWhatsAppProvider().send({ to: "+919876543211", body: "Pick", buttons: ["A", "B", "C", "D", "E"] });
+      assert.equal(payload?.interactive?.type, "list");
+      assert.deepEqual(payload?.interactive?.action.sections[0]!.rows.map((r) => r.title), ["A", "B", "C", "D", "E"]);
+    } finally {
+      globalThis.fetch = previous.fetch;
+      process.env.WHATSAPP_PHONE_NUMBER_ID = previous.phoneId;
+      process.env.WHATSAPP_ACCESS_TOKEN = previous.token;
+    }
+  });
+
   it("supports short customer-facing button labels with full action ids", async () => {
     const previous = {
       fetch: globalThis.fetch,
@@ -683,3 +729,40 @@ describe("MetaWhatsAppProvider HTTP errors", () => {
     });
   });
 });
+
+describe("parseAreaCommand", () => {
+  it("recognises area / PIN replies in English and Tamil", () => {
+    assert.deepEqual(parseAreaCommand("Area Medavakkam"), { matched: true, query: "Medavakkam" });
+    assert.deepEqual(parseAreaCommand("pin: 600129"), { matched: true, query: "600129" });
+    assert.deepEqual(parseAreaCommand(" 600129 "), { matched: true, query: "600129" });
+    assert.deepEqual(parseAreaCommand("my area is Nanmangalam"), { matched: true, query: "Nanmangalam" });
+    assert.deepEqual(parseAreaCommand("பகுதி நன்மங்கலம்"), { matched: true, query: "நன்மங்கலம்" });
+    assert.deepEqual(parseAreaCommand("change area"), { matched: true, query: "" });
+    assert.equal(parseAreaCommand("areas").matched, false);
+    assert.equal(parseAreaCommand("menu").matched, false);
+    assert.equal(parseAreaCommand("60012").matched, false);
+    assert.equal(parseWhatsAppIntent("Area Velachery").intent, "AREA");
+    assert.equal(parseWhatsAppIntent("600100").intent, "AREA");
+    assert.equal(parseWhatsAppIntent("2").intent, "PICK");
+    assert.equal(parseWhatsAppIntent("Status 2").intent, "COOK_STATUS");
+  });
+});
+
+describe("extractInboundWhatsApp media types", () => {
+  const envelope = (message: Record<string, unknown>) => ({
+    entry: [{ changes: [{ value: { messages: [{ from: "919800000001", id: "wamid.x", ...message }] } }] }],
+  });
+  it("captures shared locations", () => {
+    const m = extractInboundWhatsApp(envelope({ type: "location", location: { latitude: 12.93, longitude: 80.17 } }));
+    assert.deepEqual(m.location, { lat: 12.93, lng: 80.17 });
+    assert.equal(m.from, "+919800000001");
+  });
+  it("flags voice notes and documents, ignores reactions", () => {
+    assert.equal(extractInboundWhatsApp(envelope({ type: "audio", audio: { id: "a" } })).unsupportedType, "audio");
+    assert.equal(extractInboundWhatsApp(envelope({ type: "document" })).unsupportedType, "document");
+    const reaction = extractInboundWhatsApp(envelope({ type: "reaction", reaction: { emoji: "👍" } }));
+    assert.equal(reaction.unsupportedType, undefined);
+    assert.equal(reaction.text, undefined);
+  });
+});
+

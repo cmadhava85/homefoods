@@ -487,9 +487,18 @@ export async function adminPauseCook(db: Db, cookId: string, reason: string) {
   return updated;
 }
 
-export async function listCooks(db: Db) {
+/** Ops cook list; optional filters by status, PIN (own or served) and name / slug / mobile text. */
+export async function listCooks(db: Db, filters: { status?: string; pin?: string; q?: string } = {}) {
   const { listCooksForAdmin } = await import("./cookApply.js");
-  return listCooksForAdmin(db);
+  const rows = await listCooksForAdmin(db);
+  const q = filters.q?.trim().toLowerCase();
+  return rows.filter(
+    (c) =>
+      (!filters.status ||
+        (filters.status === "SUSPENDED" ? c.onboardingStatus === "LIVE" && !c.isActive : c.onboardingStatus === filters.status)) &&
+      (!filters.pin || c.pinCode === filters.pin || (c.serviceAreas ?? []).some((a) => a.pinCode === filters.pin)) &&
+      (!q || c.kitchenName.toLowerCase().includes(q) || c.slugHandle.includes(q) || c.mobileNumber.includes(q)),
+  );
 }
 
 export async function adminApproveCook(
@@ -592,15 +601,12 @@ export async function listSettlementsForAdmin(
 ) {
   const filter = opts.filter ?? "open";
   const limit = opts.limit ?? 80;
-  const rows = await db.query.settlements.findMany({
+  // Filter "open" in SQL so an old unpaid day can't fall behind newer paid ones.
+  const filtered = await db.query.settlements.findMany({
+    ...(filter === "open" ? { where: (t) => sql`${t.netPaise} > ${t.paidPaise}` } : {}),
     orderBy: (t, { desc: d }) => [d(t.businessDate), d(t.id)],
-    limit: filter === "open" ? 200 : limit,
+    limit,
   });
-
-  const filtered =
-    filter === "open"
-      ? rows.filter((s) => s.netPaise > s.paidPaise).slice(0, limit)
-      : rows.slice(0, limit);
 
   const cookIds = [...new Set(filtered.map((s) => s.cookId))];
   const cooks = cookIds.length

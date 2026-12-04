@@ -18,6 +18,8 @@ import {
   type MsgKey,
 } from "@localmeals/i18n";
 import { isSoloKitchenMode, kitchensBrowseHref } from "@/lib/soloKitchen";
+import { AreaPinInput } from "@/components/AreaPinInput";
+import { flagOn, useFeatureFlags } from "@/lib/features";
 
 type Profile = {
   mobile: string;
@@ -45,6 +47,7 @@ function labelKey(label: string): MsgKey {
 function AccountInner() {
   const { user, setUser } = useAuth();
   const { t } = useLocale();
+  const addressEditOn = flagOn(useFeatureFlags(), "address_edit_enabled");
   const [profile, setProfile] = useState<Profile | null>(null);
   const [fullName, setFullName] = useState("");
   const [pinCode, setPinCode] = useState("");
@@ -56,7 +59,7 @@ function AccountInner() {
   const [addrLabel, setAddrLabel] = useState<AddrLabel>("HOME");
   const [addrLine1, setAddrLine1] = useState("");
   const [addrLine2, setAddrLine2] = useState("");
-  const [addrPin, setAddrPin] = useState("600119");
+  const [addrPin, setAddrPin] = useState("");
   const [addrBusy, setAddrBusy] = useState(false);
   const [addrFieldErr, setAddrFieldErr] = useState<{ line?: string; pin?: string }>({});
 
@@ -67,9 +70,9 @@ function AccountInner() {
         if (!r.ok) throw new Error(json.error ?? "Could not load profile");
         setProfile(json as Profile);
         setFullName(json.fullName === "Guest" ? "" : json.fullName);
-        const pin = json.pinCode ?? "600119";
+        const pin = json.pinCode ?? "";
         setPinCode(pin);
-        setAddrPin((prev) => (prev === "600119" || !prev ? pin : prev));
+        setAddrPin((prev) => prev || pin);
       })
       .catch((e) => setErr((e as Error).message));
   }, []);
@@ -118,6 +121,58 @@ function AccountInner() {
       setShowAddAddr(false);
       setAddrLine1("");
       setAddrLine2("");
+      load();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setAddrBusy(false);
+    }
+  }
+
+  const [editing, setEditing] = useState<{ id: number; line1: string; line2: string; pin: string } | null>(null);
+
+  async function saveEditedAddress() {
+    if (!editing) return;
+    const lineKey = validateAddressLine(editing.line1);
+    const pinKey = validatePin(editing.pin);
+    if (lineKey || pinKey) {
+      setErr(t((lineKey ?? pinKey)!));
+      return;
+    }
+    setAddrBusy(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await authFetch(`/me/addresses/${editing.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          line1: editing.line1.trim(),
+          line2: editing.line2.trim() || null,
+          pinCode: editing.pin.trim(),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? t("error.generic"));
+      setEditing(null);
+      setMsg(t("account.addressUpdated"));
+      load();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setAddrBusy(false);
+    }
+  }
+
+  async function removeAddress(id: number) {
+    if (!window.confirm(t("account.removeAddressConfirm"))) return;
+    setAddrBusy(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await authFetch(`/me/addresses/${id}`, { method: "DELETE" });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? t("error.generic"));
+      setMsg(t("account.addressRemoved"));
       load();
     } catch (e) {
       setErr((e as Error).message);
@@ -257,16 +312,11 @@ function AccountInner() {
 
           <label className="account-field">
             <span className="account-field-label">{t("account.pin")}</span>
-            <input
-              type="text"
-              inputMode="numeric"
+            <AreaPinInput
               value={pinCode}
-              onChange={(e) => setPinCode(e.target.value)}
-              maxLength={20}
-              placeholder="600119"
-              autoComplete="postal-code"
-              aria-invalid={Boolean(fieldErr.pin)}
-              aria-describedby="account-pin-help"
+              onChange={setPinCode}
+              invalid={Boolean(fieldErr.pin)}
+              describedBy="account-pin-help"
             />
             <span id="account-pin-help" className="account-field-hint">
               {t("account.pinHelp")}
@@ -309,11 +359,62 @@ function AccountInner() {
                       <span className="account-address-badge">{t("account.defaultBadge")}</span>
                     ) : null}
                   </div>
-                  <p className="account-address-line">{a.line1}</p>
-                  {a.line2 ? <p className="account-address-line muted">{a.line2}</p> : null}
-                  <p className="account-address-pin">
-                    {t("address.pin")} {a.pinCode}
-                  </p>
+                  {editing?.id === a.id ? (
+                    <div className="account-address-edit">
+                      <input
+                        value={editing.line1}
+                        maxLength={ADDRESS_LINE_MAX}
+                        aria-label={t("account.addressLine")}
+                        onChange={(e) => setEditing({ ...editing, line1: e.target.value })}
+                      />
+                      <input
+                        value={editing.line2}
+                        maxLength={ADDRESS_LINE_MAX}
+                        aria-label={t("address.line2")}
+                        onChange={(e) => setEditing({ ...editing, line2: e.target.value })}
+                      />
+                      <AreaPinInput
+                        value={editing.pin}
+                        onChange={(pin) => setEditing((cur) => (cur ? { ...cur, pin } : cur))}
+                      />
+                      <div className="actions">
+                        <button className="btn sm" type="button" disabled={addrBusy} onClick={() => void saveEditedAddress()}>
+                          {t("common.update")}
+                        </button>
+                        <button className="btn sm secondary" type="button" onClick={() => setEditing(null)}>
+                          {t("account.cancelEdit")}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <p className="account-address-line">{a.line1}</p>
+                      {a.line2 ? <p className="account-address-line muted">{a.line2}</p> : null}
+                      <p className="account-address-pin">
+                        {t("address.pin")} {a.pinCode}
+                      </p>
+                      {addressEditOn ? (
+                      <div className="account-address-tools">
+                        <button
+                          className="btn sm secondary"
+                          type="button"
+                          disabled={addrBusy}
+                          onClick={() => setEditing({ id: a.id, line1: a.line1, line2: a.line2 ?? "", pin: a.pinCode })}
+                        >
+                          {t("account.editAddress")}
+                        </button>
+                        <button
+                          className="btn sm secondary"
+                          type="button"
+                          disabled={addrBusy}
+                          onClick={() => void removeAddress(a.id)}
+                        >
+                          {t("account.removeAddress")}
+                        </button>
+                      </div>
+                      ) : null}
+                    </>
+                  )}
                 </div>
                 {!a.isDefault ? (
                   <button
@@ -381,15 +482,7 @@ function AccountInner() {
               </label>
               <label className="account-field">
                 <span className="account-field-label">{t("account.addressPin")}</span>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={addrPin}
-                  onChange={(e) => setAddrPin(e.target.value)}
-                  maxLength={20}
-                  placeholder="600119"
-                  autoComplete="postal-code"
-                />
+                <AreaPinInput value={addrPin} onChange={setAddrPin} invalid={Boolean(addrFieldErr.pin)} />
                 {addrFieldErr.pin ? (
                   <span className="err account-field-err">{addrFieldErr.pin}</span>
                 ) : null}
@@ -418,7 +511,7 @@ function AccountInner() {
               type="button"
               onClick={() => {
                 setShowAddAddr(true);
-                setAddrPin(pinCode || "600119");
+                setAddrPin(pinCode || "");
               }}
             >
               {t("account.addAddress")}

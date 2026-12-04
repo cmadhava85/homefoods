@@ -5,7 +5,13 @@ set -euo pipefail
 PROJECT_ID="${GCP_PROJECT_ID:-home-food-513806}"
 REGION="${GCP_REGION:-asia-south1}"
 PREFIX="${NAME_PREFIX:-localmeals}"
-WORKER_MIN="${WORKER_MIN_INSTANCES:-1}"
+# Push mode (default): keep min 0. Poll mode: set WORKER_PUSH_MODE=false and/or WORKER_MIN_INSTANCES=1.
+PUSH="${WORKER_PUSH_MODE:-true}"
+if [[ "${PUSH}" == "false" ]]; then
+  WORKER_MIN="${WORKER_MIN_INSTANCES:-1}"
+else
+  WORKER_MIN="${WORKER_MIN_INSTANCES:-0}"
+fi
 
 echo "==> Project $PROJECT_ID · region $REGION"
 
@@ -29,7 +35,7 @@ else
 fi
 
 if gcloud run services describe "${PREFIX}-worker" --region="$REGION" --format='value(name)' >/dev/null 2>&1; then
-  echo "==> Cloud Run worker min-instances → $WORKER_MIN"
+  echo "==> Cloud Run worker min-instances → $WORKER_MIN (push=${PUSH})"
   gcloud run services update "${PREFIX}-worker" \
     --region="$REGION" \
     --min-instances="$WORKER_MIN" \

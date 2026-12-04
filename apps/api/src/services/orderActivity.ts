@@ -383,10 +383,13 @@ export async function searchAdminOrders(
     serviceDate?: string;
     status?: string;
     limit?: number;
+    /** Cursor: only orders with id below this (from the previous page's nextBeforeId). */
+    beforeId?: number;
   },
 ) {
   const limit = Math.min(Math.max(opts.limit ?? 40, 1), 100);
   const clauses = [];
+  if (opts.beforeId) clauses.push(lt(orders.id, opts.beforeId));
 
   if (opts.mobile?.trim()) {
     const mobile = tryNormalizeMobile(opts.mobile.trim());
@@ -423,7 +426,7 @@ export async function searchAdminOrders(
     .select()
     .from(orders)
     .where(clauses.length ? and(...clauses) : undefined)
-    .orderBy(desc(orders.createdAt))
+    .orderBy(desc(orders.id))
     .limit(limit);
 
   const cookIds = [...new Set(rows.map((r) => r.cookId))];
@@ -438,6 +441,7 @@ export async function searchAdminOrders(
   return {
     count: rows.length,
     orders: rows.map((o) => adminOrderListRow(o, cookById)),
+    nextBeforeId: rows.length === limit ? rows[rows.length - 1]!.id : null,
   };
 }
 

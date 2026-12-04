@@ -136,6 +136,29 @@ export async function handleCookOps(s: WaSession): Promise<object> {
       return { ok: true, intent, error: "not_cook", replies: replies() };
     }
 
+    // Applicants / suspended kitchens: tell them where they stand instead of desk commands.
+    if (cook.onboardingStatus !== "LIVE" || !cook.isActive) {
+      const { cookApplicationStatus } = await import("@localmeals/domain");
+      const status = cookApplicationStatus(cook);
+      const stateKey = {
+        MISSING_DOCS: "wa.cookAppMissingDocs",
+        IN_REVIEW: "wa.cookAppInReview",
+        REJECTED: "wa.cookAppRejected",
+        SUSPENDED: "wa.cookAppSuspended",
+        LIVE: "wa.cookAppInReview",
+      } as const;
+      const missingKey = { FSSAI: "wa.cookAppNeedFssai", PAYOUT: "wa.cookAppNeedPayout" } as const;
+      await wa.send({
+        to: from,
+        body: [
+          wt(stateKey[status.state], { kitchen: cook.kitchenName }),
+          ...status.missing.map((m) => `• ${wt(missingKey[m])}`),
+        ].join("\n"),
+        buttons: ["Help"],
+      });
+      return { ok: true, intent: "COOK_APPLICATION_STATUS", state: status.state, replies: replies() };
+    }
+
     try {
       if (
         intent === "COOK_MENU_ADD" ||
@@ -494,7 +517,19 @@ export async function handleCookOps(s: WaSession): Promise<object> {
             orders: rows.length,
             plates: rows.reduce((total, order) => total + order.qty, 0),
           });
-        const lines = day.orders.slice(0, 20).map((order) => {
+        // Orders needing the cook's action first, so paging never hides them.
+        const PAGE = 15;
+        const page = Math.max(1, Number(text.trim().match(/\d{1,2}$/)?.[0] ?? 1));
+        const urgency: Record<string, number> = { PAID: 0, COOKING: 1, PACKED: 2, DISPATCHED: 3, DELAYED: 3 };
+        const ordered = [
+          ...day.orders
+            .filter((o) => actionForOrder(o))
+            .sort((a, b) => (urgency[a.status] ?? 9) - (urgency[b.status] ?? 9)),
+          ...day.orders.filter((o) => !actionForOrder(o)),
+        ];
+        const pages = Math.max(1, Math.ceil(ordered.length / PAGE));
+        const pageOrders = ordered.slice((Math.min(page, pages) - 1) * PAGE, Math.min(page, pages) * PAGE);
+        const lines = pageOrders.map((order) => {
           const statusKey = `wa.status.${order.status}` as MsgKey;
           const statusLabel = wt(statusKey) !== statusKey
             ? wt(statusKey)
@@ -506,9 +541,10 @@ export async function handleCookOps(s: WaSession): Promise<object> {
             action ? `  → ${wt(action.label)} (${actionButton(action.intent, order.publicId)})` : null,
           ].filter(Boolean).join("\n");
         });
-        const moreOrders = day.orders.length > lines.length
-          ? `… ${day.orders.length - lines.length} more orders · open the Cook Desk for the full manifest`
-          : null;
+        const moreOrders =
+          pages > 1
+            ? wt("wa.cookStatusPage", { page: Math.min(page, pages), pages, next: Math.min(page, pages) < pages ? Math.min(page, pages) + 1 : 1 })
+            : null;
         const dashboard = [
           wt("wa.cookStatusTitle", { kitchen: cook.kitchenName, date: day.serviceDate }),
           "",
@@ -549,7 +585,9 @@ export async function handleCookOps(s: WaSession): Promise<object> {
           to: from,
           body: dashboard,
           replyButtons: [
-            { id: "Late requests", title: "Late requests" },
+            pages > 1 && Math.min(page, pages) < pages
+              ? { id: `Status ${Math.min(page, pages) + 1}`, title: `Status ${Math.min(page, pages) + 1}` }
+              : { id: "Late requests", title: "Late requests" },
             { id: "Cancel requests", title: "Cancel requests" },
             { id: "Menu", title: wt("wa.customerMenu") },
           ],

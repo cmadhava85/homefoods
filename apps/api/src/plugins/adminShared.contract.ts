@@ -96,6 +96,7 @@ export const OrderRow = z
     partnerShipmentId: Text(100).nullable(),
     partnerTrackingUrl: Url.nullable(),
     deliveryTargetAddress: Text(2000),
+    deliveryNote: Text(200).nullable(),
     channel: ChannelEnum,
     checkoutId: Text(20).nullable(),
     traceId: Text(40),
@@ -146,10 +147,17 @@ export const CookProfileRow = z
     pickupLandmark: Text(2000).nullable(),
     pickupEnabled: z.boolean(),
     intakePausedDate: Text(10).nullable(),
+    leaveFrom: Text(10).nullable().describe("Planned leave start (no orders until leaveTo)"),
+    leaveTo: Text(10).nullable(),
     lateOrdersEnabled: z.boolean(),
     offerCookDelivery: z.boolean(),
     offerCustomerArrange: z.boolean(),
     commissionBps: Bps.nullable().describe("Per-cook commission override (null = platform default)"),
+    areaName: Text(80).nullable(),
+    serviceAreas: z
+      .array(z.object({ name: Text(80).nullable(), pinCode: Text(6) }))
+      .max(15)
+      .describe("Other areas the kitchen serves"),
     createdAt: Timestamp,
   })
   .describe("Cook profile");

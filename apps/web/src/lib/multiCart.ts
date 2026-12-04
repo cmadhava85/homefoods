@@ -111,6 +111,27 @@ export function saveKitchenCart(
   }
 }
 
+export const cartLineKey = (l: Pick<StoredCartLine, "serviceDate" | "mealType" | "menuItemId">) =>
+  `${l.serviceDate}|${l.mealType}|${l.menuItemId}`;
+
+/** Change one dish's quantity (0 removes it; the last dish removes the kitchen's cart). */
+export function setCartLineQty(
+  slug: string,
+  key: string,
+  qty: number,
+  store = browserStore(),
+  now = Date.now(),
+): StoredCart | null {
+  const cart = loadKitchenCart(slug, store, now);
+  if (!cart) return null;
+  const next = Math.min(Math.max(Math.trunc(qty), 0), ORDER_QTY_MAX);
+  const lines = cart.lines
+    .map((l) => (cartLineKey(l) === key ? { ...l, qty: next } : l))
+    .filter((l) => l.qty >= ORDER_QTY_MIN);
+  saveKitchenCart(slug, cart.kitchenName, lines, store, now);
+  return loadKitchenCart(slug, store, now);
+}
+
 export function clearKitchenCart(slug: string, store = browserStore()) {
   if (store) safeRemove(store, PREFIX + slug);
 }

@@ -20,10 +20,14 @@ const BASE = (__ENV.BASE_URL || "http://127.0.0.1:4000").replace(/\/$/, "");
 const SLUG = __ENV.KITCHEN_SLUG || "csk-homemade-delights";
 const PEAK = Number(__ENV.PEAK_VUS || 50);
 const WRITES = __ENV.ALLOW_WRITES === "true";
+// Live Cloud Run shares one egress IP → global RATE_LIMIT_MAX (e.g. 300/min). Treat 429 as
+// expected protection unless ALLOW_429=false (local / raised-limit capacity runs).
+const ALLOW_429 = __ENV.ALLOW_429 !== "false";
 
 const orderLatency = new Trend("order_create_ms", true);
 const ordersCreated = new Counter("orders_created");
 const soldOut = new Counter("orders_rejected_capacity");
+const rateLimited = new Counter("rate_limited_429");
 
 const QUICK = __ENV.QUICK === "true"; // ~30 s smoke of the script itself
 const ramp = [
@@ -54,18 +58,32 @@ export const options = {
 };
 
 const json = { headers: { "Content-Type": "application/json" } };
-// Business outcomes that are not failures (sold out / closed) must not count as http_req_failed.
-http.setResponseCallback(http.expectedStatuses({ min: 200, max: 399 }, 409));
+// Business outcomes that are not failures (sold out / closed / rate-limit) must not count as http_req_failed.
+http.setResponseCallback(
+  ALLOW_429
+    ? http.expectedStatuses({ min: 200, max: 399 }, 409, 429)
+    : http.expectedStatuses({ min: 200, max: 399 }, 409),
+);
+
+function okOrRateLimited(r) {
+  if (r.status === 429) {
+    rateLimited.add(1);
+    return ALLOW_429;
+  }
+  return r.status === 200;
+}
 
 export function browse() {
   group("browse", () => {
     const tags = { kind: "read" };
     const list = http.get(`${BASE}/kitchens`, { tags });
-    check(list, { "kitchens 200": (r) => r.status === 200 });
+    check(list, { "kitchens 200|429": (r) => okOrRateLimited(r) });
     const menu = http.get(`${BASE}/kitchens/${SLUG}/menu`, { tags });
-    check(menu, { "menu 200": (r) => r.status === 200 });
-    http.get(`${BASE}/kitchens/${SLUG}/week`, { tags });
-    http.get(`${BASE}/meta/features`, { tags });
+    check(menu, { "menu 200|429": (r) => okOrRateLimited(r) });
+    const week = http.get(`${BASE}/kitchens/${SLUG}/week`, { tags });
+    if (week.status === 429) rateLimited.add(1);
+    const feat = http.get(`${BASE}/meta/features`, { tags });
+    if (feat.status === 429) rateLimited.add(1);
   });
   sleep(1 + Math.random() * 3);
 }

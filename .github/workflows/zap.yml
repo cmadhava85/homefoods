@@ -4,16 +4,10 @@ name: ZAP DAST
 # Never point this at production.
 
 on:
+  # Schedule + manual only — long runner; do not burn Actions minutes on every API push.
   workflow_dispatch:
   schedule:
     - cron: "0 3 * * 1" # weekly Monday 03:00 UTC
-  push:
-    branches: [main, staging]
-    paths:
-      - "apps/api/**"
-      - ".zap/**"
-      - "scripts/zap-dast.sh"
-      - ".github/workflows/zap.yml"
 
 jobs:
   zap:

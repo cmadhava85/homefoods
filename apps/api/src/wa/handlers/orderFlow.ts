@@ -36,7 +36,7 @@ import type { WaSession } from "../session.js";
 export async function handleOrderFlow(s: WaSession): Promise<object> {
   const {
     db, from, text, intent, wa, mobile, replies, waSafe, wt,
-    customerServicePin, resolveWaDeliveryAddress, sendKitchenMenuWa, placeOrRequestLunch,
+    customerServicePin, askForArea, resolveWaDeliveryAddress, sendKitchenMenuWa, placeOrRequestLunch,
     ensureCustomerUser, clearWaSession, getWaSession, setWaSession,
   } = s;
   let { waLocale } = { waLocale: s.waLocale };
@@ -74,7 +74,7 @@ export async function handleOrderFlow(s: WaSession): Promise<object> {
       await wa.send({
         to: from,
         body: wt("wa.ordersEmpty"),
-        buttons: ["Menu", "Week csk-homemade-delights"],
+        buttons: ["Menu", "Again", "Help"],
       });
       return { ok: true, intent, empty: true, replies: replies() };
     }
@@ -188,7 +188,9 @@ export async function handleOrderFlow(s: WaSession): Promise<object> {
   if (intent === "FOLLOW" || intent === "UNFOLLOW") {
     const { slug } = parseFollowCommand(text);
     if (!slug) {
-      const kitchens = await listKitchens(db, await customerServicePin());
+      const servicePin = await customerServicePin();
+      if (!servicePin) return askForArea(intent);
+      const kitchens = await listKitchens(db, servicePin);
       const followed = await listFollowedKitchens(db, mobile);
       await wa.send({
         to: from,
@@ -239,7 +241,9 @@ export async function handleOrderFlow(s: WaSession): Promise<object> {
 
   if (intent === "WEEK") {
     const parsed = parseWeekCommand(text);
-    const kitchens = await listKitchens(db, await customerServicePin());
+    const servicePin = await customerServicePin();
+    if (!servicePin) return askForArea("WEEK");
+    const kitchens = await listKitchens(db, servicePin);
     if (!parsed.slug) {
       await wa.send({
         to: from,
@@ -590,7 +594,9 @@ export async function handleOrderFlow(s: WaSession): Promise<object> {
     const { slug, itemIndex, addressLabel, fulfillmentMode, payerMobile } =
       parseOrderCommand(text);
     if (!slug) {
-      const kitchens = await listKitchens(db, await customerServicePin());
+      const servicePin = await customerServicePin();
+      if (!servicePin) return askForArea("ORDER");
+      const kitchens = await listKitchens(db, servicePin);
       if (kitchens.length === 1) {
         return sendKitchenMenuWa(kitchens[0].slugHandle);
       }
@@ -625,7 +631,9 @@ export async function handleOrderFlow(s: WaSession): Promise<object> {
     const { slug, itemIndex, addressLabel, fulfillmentMode, payerMobile } =
       parseLateCommand(text);
     if (!slug) {
-      const kitchens = await listKitchens(db, await customerServicePin());
+      const servicePin = await customerServicePin();
+      if (!servicePin) return askForArea("LATE");
+      const kitchens = await listKitchens(db, servicePin);
       await wa.send({
         to: from,
         body: [

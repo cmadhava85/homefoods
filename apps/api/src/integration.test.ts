@@ -298,7 +298,7 @@ describe("MVP-1 integration", () => {
     const save = await app.inject({
       method: "POST",
       url: "/webhooks/whatsapp",
-      payload: { from: mobile, text: "Save HOME Integration Tower 1, Flat 2", locale: "en" },
+      payload: { from: mobile, text: "Save HOME Integration Tower 1, Flat 2, OMR 600119", locale: "en" },
     });
     assert.equal(save.statusCode, 200, save.body);
     assert.equal(save.json().intent, "SAVE_ADDRESS");
@@ -328,7 +328,7 @@ describe("MVP-1 integration", () => {
     await app.inject({
       method: "POST",
       url: "/webhooks/whatsapp",
-      payload: { from: mobile, text: "Save HOME Guided Tower 1", locale: "en" },
+      payload: { from: mobile, text: "Save HOME Guided Tower 1, OMR 600119", locale: "en" },
     });
 
     const menu = await app.inject({

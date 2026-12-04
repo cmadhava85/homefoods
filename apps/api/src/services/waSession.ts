@@ -9,9 +9,12 @@ export type WaCheckoutStep =
   | "PICK_ADDRESS"
   | "PICK_REVIEW"
   | "AWAIT_ADDRESS"
-  | "AWAIT_MENU_PHOTO";
+  | "AWAIT_MENU_PHOTO"
+  | "AWAIT_AREA";
 
 export type WaCheckoutPayload = {
+  /** AWAIT_AREA: command to continue with once the area is known (MENU, WEEK, …). */
+  resumeIntent?: string;
   kitchens?: Array<{ n: number; slug: string; name: string }>;
   cookSlug?: string;
   kitchenName?: string;
@@ -79,4 +82,22 @@ export async function setWaSession(
 
 export async function clearWaSession(db: Db, mobile: string) {
   await db.delete(waCheckoutSessions).where(eq(waCheckoutSessions.mobileNumber, mobile));
+}
+
+const CART_STEPS: ReadonlySet<string> = new Set([
+  "PICK_KITCHEN",
+  "PICK_ITEM",
+  "PICK_QUANTITY",
+  "PICK_FULFILLMENT",
+  "PICK_ADDRESS",
+  "PICK_REVIEW",
+  "AWAIT_ADDRESS",
+]);
+
+/** True when the customer had a checkout in progress that has timed out (not yet cleared). */
+export async function hasExpiredCheckout(db: Db, mobile: string): Promise<boolean> {
+  const row = await db.query.waCheckoutSessions.findFirst({
+    where: (t, { eq: e }) => e(t.mobileNumber, mobile),
+  });
+  return !!row && row.expiresAt.getTime() < Date.now() && CART_STEPS.has(row.step);
 }

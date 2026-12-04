@@ -10,10 +10,15 @@ import {
   isValidPinCode,
   KITCHEN_NAME_MAX,
   KITCHEN_NAME_MIN,
+  SERVICE_AREAS_INPUT_MAX,
 } from "@localmeals/domain";
 import { useLocale } from "@/components/LocaleProvider";
 import { BRAND_NAME } from "@/lib/brand";
 import { localeHeaders } from "@/lib/locale";
+import { readDevicePosition } from "@/lib/geolocation";
+import { AreaPinInput, pinNear } from "@/components/AreaPinInput";
+import { BankAccountFields, type BankValue } from "@/components/BankAccountFields";
+import { flagOn, useFeatureFlags } from "@/lib/features";
 
 type ApplyResult = {
   ok: true;
@@ -39,11 +44,17 @@ export default function CookOnboardPage() {
   const { t } = useLocale();
   const [mobile, setMobile] = useState("");
   const [kitchenName, setKitchenName] = useState("");
-  const [pinCode, setPinCode] = useState("600119");
+  const [pinCode, setPinCode] = useState("");
   const [fssaiNumber, setFssaiNumber] = useState("");
   const [payoutUpiId, setPayoutUpiId] = useState("");
-  const [payoutAccountNote, setPayoutAccountNote] = useState("");
+  const [bank, setBank] = useState<BankValue>({ note: null, error: null });
   const [pickupLandmark, setPickupLandmark] = useState("");
+  const [areaName, setAreaName] = useState("");
+  const [serviceAreas, setServiceAreas] = useState("");
+  const servedAreasOn = flagOn(useFeatureFlags(), "cook_service_areas_enabled");
+  const [kitchenAt, setKitchenAt] = useState<{ lat: number; lng: number } | null>(null);
+  const [locating, setLocating] = useState(false);
+  const [locErr, setLocErr] = useState<string | null>(null);
   const [acceptedStandards, setAcceptedStandards] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -65,11 +76,30 @@ export default function CookOnboardPage() {
     const fssai = fssaiNumber.replace(/\s+/g, "").trim();
     if (fssai && !isValidFssaiNumber(fssai)) next.fssai = t("onboard.fssaiInvalid");
     const upi = payoutUpiId.trim();
-    const bank = payoutAccountNote.trim();
-    if (!upi && !bank) next.payout = t("onboard.payoutRequired");
+    if (bank.error) next.payout = t("onboard.bankIncomplete");
+    else if (!upi && !bank.note) next.payout = t("onboard.payoutRequired");
     if (upi && !isLikelyUpiVpa(upi)) next.upi = t("onboard.upiInvalid");
     setFieldErr(next);
     return Object.keys(next).length === 0;
+  }
+
+  async function captureKitchenLocation() {
+    setLocErr(null);
+    setLocating(true);
+    try {
+      const at = await readDevicePosition({ enableHighAccuracy: true, maximumAge: 0, timeout: 15_000 });
+      setKitchenAt(at);
+      if (!/^\d{6}$/.test(pinCode.trim())) {
+        const pin = await pinNear(at.lat, at.lng);
+        if (pin) setPinCode(pin);
+      }
+    } catch (e) {
+      setLocErr(
+        (e as Error).message === "denied" ? t("onboard.locationDenied") : t("onboard.locationUnavailable"),
+      );
+    } finally {
+      setLocating(false);
+    }
   }
 
   async function submit(e: React.FormEvent) {
@@ -95,8 +125,11 @@ export default function CookOnboardPage() {
           pinCode: pinCode.trim(),
           fssaiNumber: fssaiNumber.trim() || null,
           payoutUpiId: payoutUpiId.trim() || null,
-          payoutAccountNote: payoutAccountNote.trim() || null,
+          payoutAccountNote: bank.note,
           pickupLandmark: pickupLandmark.trim() || null,
+          areaName: areaName.trim() || null,
+          serviceAreas: (servedAreasOn && serviceAreas.trim()) || null,
+          ...(kitchenAt ? { lat: kitchenAt.lat, lng: kitchenAt.lng } : {}),
           acceptedKitchenStandards: true,
         }),
       });
@@ -122,10 +155,13 @@ export default function CookOnboardPage() {
             {t("onboard.slugLabel")}: /{done.slugHandle}
           </p>
           <p className="muted">{t("onboard.nextSteps")}</p>
+          <ul className="onboard-steps">
+            <li>{t("onboard.checkReceived")}</li>
+            <li>{done.onboardingStatus === "DRAFT" ? t("onboard.checkFssaiPending") : t("onboard.checkFssaiDone")}</li>
+            <li>{t("onboard.checkOpsReview")}</li>
+          </ul>
+          <p className="muted">{t("onboard.statusOnWhatsApp")}</p>
           <div className="onboard-actions">
-            <Link className="btn" href="/login?role=cook">
-              {t("onboard.cookLogin")}
-            </Link>
             <Link className="btn secondary" href="/">
               {t("onboard.home")}
             </Link>
@@ -184,14 +220,12 @@ export default function CookOnboardPage() {
             <div className="onboard-field-row">
               <label className="onboard-field">
                 <span>{t("onboard.pin")}</span>
-                <input
+                <AreaPinInput
                   value={pinCode}
-                  onChange={(e) => setPinCode(e.target.value)}
-                  inputMode="numeric"
-                  maxLength={20}
-                  required
+                  onChange={setPinCode}
                   disabled={busy}
-                  aria-invalid={Boolean(fieldErr.pin)}
+                  invalid={Boolean(fieldErr.pin)}
+                  onPickArea={(name) => setAreaName((cur) => cur || name)}
                 />
                 {fieldErr.pin ? <span className="onboard-field-err">{fieldErr.pin}</span> : null}
               </label>
@@ -208,6 +242,56 @@ export default function CookOnboardPage() {
                 />
                 {fieldErr.fssai ? <span className="onboard-field-err">{fieldErr.fssai}</span> : null}
               </label>
+            </div>
+            <label className="onboard-field">
+              <span>{t("onboard.areaName")}</span>
+              <input
+                value={areaName}
+                onChange={(e) => setAreaName(e.target.value)}
+                placeholder={t("onboard.areaNamePlaceholder")}
+                maxLength={80}
+                disabled={busy}
+                aria-describedby="onboard-area-help"
+              />
+              <span id="onboard-area-help" className="onboard-hint">
+                {t("onboard.areaNameHelp")}
+              </span>
+            </label>
+            {servedAreasOn ? (
+            <label className="onboard-field">
+              <span>{t("onboard.serviceAreas")}</span>
+              <textarea
+                value={serviceAreas}
+                onChange={(e) => setServiceAreas(e.target.value)}
+                placeholder={t("onboard.serviceAreasPlaceholder")}
+                maxLength={SERVICE_AREAS_INPUT_MAX}
+                rows={2}
+                disabled={busy}
+                aria-describedby="onboard-service-help"
+              />
+              <span id="onboard-service-help" className="onboard-hint">
+                {t("onboard.serviceAreasHelp")}
+              </span>
+            </label>
+            ) : null}
+            <div className="onboard-field">
+              <span>{t("onboard.kitchenLocation")}</span>
+              <button
+                type="button"
+                className="btn sm secondary"
+                onClick={() => void captureKitchenLocation()}
+                disabled={busy || locating}
+              >
+                {locating
+                  ? t("onboard.locating")
+                  : kitchenAt
+                    ? t("onboard.locationRetake")
+                    : t("onboard.locationCapture")}
+              </button>
+              <span className="onboard-hint" role="status">
+                {kitchenAt ? t("onboard.locationSaved") : t("onboard.locationHelp")}
+              </span>
+              {locErr ? <span className="onboard-field-err">{locErr}</span> : null}
             </div>
             <details className="onboard-help">
               <summary>{t("onboard.fssaiHelpTitle")}</summary>
@@ -256,17 +340,10 @@ export default function CookOnboardPage() {
             <p className="onboard-or" role="presentation">
               {t("onboard.orBank")}
             </p>
-            <label className="onboard-field">
+            <div className="onboard-field">
               <span>{t("onboard.bankNote")}</span>
-              <input
-                value={payoutAccountNote}
-                onChange={(e) => setPayoutAccountNote(e.target.value)}
-                placeholder={t("onboard.bankPlaceholder")}
-                maxLength={500}
-                disabled={busy}
-                aria-invalid={Boolean(fieldErr.payout)}
-              />
-            </label>
+              <BankAccountFields onChange={setBank} disabled={busy} showErrors={Boolean(fieldErr.payout)} />
+            </div>
             {fieldErr.payout ? <p className="onboard-field-err">{fieldErr.payout}</p> : null}
           </section>
 

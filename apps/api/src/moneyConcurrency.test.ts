@@ -613,6 +613,10 @@ describe("money lifecycle + concurrency regressions", () => {
         await db.delete(cookLedger).where(eq(cookLedger.settlementId, old.id));
         await db.delete(settlements).where(eq(settlements.id, old.id));
       }
+      // Prior refund tests may leave CLAWBACK_PENDING; netting them would zero the catch-up due.
+      await db
+        .delete(cookLedger)
+        .where(and(eq(cookLedger.cookId, cookId), eq(cookLedger.entryType, "CLAWBACK_PENDING")));
       const template = await paidOrder();
       const delivered = { status: "DELIVERED" as const, serviceDate: date, settlementHold: false, settlementId: null, checkoutId: null };
       await cloneLine(template, delivered);
@@ -745,6 +749,72 @@ describe("money lifecycle + concurrency regressions", () => {
     assert.equal(afterRow.feesPaise - before.feesPaise, 2000);
     assert.equal((await reload(platformLine.id)).settlementId, afterRow.id);
     assert.equal((await reload(cookLine.id)).settlementId, null);
+  });
+
+  it("append EOD nets pending clawbacks against the catch-up payout", async () => {
+    const date = `2014-${String((Date.now() % 12) + 1).padStart(2, "0")}-${String((Date.now() % 27) + 1).padStart(2, "0")}`;
+    const leftover = await db
+      .select({ id: settlements.id })
+      .from(settlements)
+      .where(and(eq(settlements.cookId, cookId), eq(settlements.businessDate, date)));
+    if (leftover.length) {
+      await db.update(orders).set({ settlementId: null }).where(inArray(orders.settlementId, leftover.map((r) => r.id)));
+      await db.delete(cookLedger).where(inArray(cookLedger.settlementId, leftover.map((r) => r.id)));
+      await db.delete(settlements).where(inArray(settlements.id, leftover.map((r) => r.id)));
+    }
+    await db.delete(cookLedger).where(and(eq(cookLedger.cookId, cookId), eq(cookLedger.entryType, "CLAWBACK_PENDING")));
+
+    const cook = (await db.query.cookProfiles.findFirst({ where: eq(cookProfiles.id, cookId) }))!;
+    await db
+      .update(cookProfiles)
+      .set({ payoutBeneficiaryRef: null, payoutUpiId: "csk@upi" })
+      .where(eq(cookProfiles.id, cookId));
+    try {
+      const template = await paidOrder();
+      const line = {
+        status: "DELIVERED" as const,
+        serviceDate: date,
+        settlementHold: false,
+        settlementId: null,
+        checkoutId: null,
+        foodPaise: 20000,
+        qty: 1,
+        foodDiscountPaise: 0,
+        deliveryPaise: 0,
+        fulfillmentMode: "DELIVERY",
+        logisticsMode: "SELF",
+        commissionBps: 0,
+      };
+      const first = await cloneLine(template, line);
+      await runEodSettlement(db, date);
+      let [row] = await db.select().from(settlements).where(and(eq(settlements.cookId, cookId), eq(settlements.businessDate, date)));
+      assert.equal(row.netPaise, 20000);
+      assert.equal(row.clawbackPaise, 0);
+
+      // Refund after payout → pending recovery larger than a tiny catch-up would leave residual.
+      await refundOrder(db, { orderId: first.id, mode: "FULL", reason: "append clawback", liability: "COOK" });
+      const pending = await db.query.cookLedger.findFirst({
+        where: and(eq(cookLedger.cookId, cookId), eq(cookLedger.entryType, "CLAWBACK_PENDING")),
+      });
+      assert.ok(pending && pending.amountPaise >= 20000);
+
+      const dinner = await cloneLine(template, { ...line, foodPaise: 10000 });
+      await runEodSettlement(db, date);
+      [row] = await db.select().from(settlements).where(eq(settlements.id, row.id));
+      // Append must apply clawback: +10000 food, −10000 recovery → net unchanged; clawback stamped.
+      assert.equal(row.netPaise, 20000);
+      assert.equal(row.clawbackPaise, 10000);
+      assert.equal((await reload(dinner.id)).settlementId, row.id);
+      const residual = await db.query.cookLedger.findFirst({
+        where: and(eq(cookLedger.cookId, cookId), eq(cookLedger.entryType, "CLAWBACK_PENDING")),
+      });
+      assert.ok(residual && residual.amountPaise === pending!.amountPaise - 10000);
+    } finally {
+      await db
+        .update(cookProfiles)
+        .set({ payoutBeneficiaryRef: cook.payoutBeneficiaryRef, payoutUpiId: cook.payoutUpiId })
+        .where(eq(cookProfiles.id, cookId));
+    }
   });
 
   it("R5: admin actions are audited with the signed-in admin's mobile", async () => {

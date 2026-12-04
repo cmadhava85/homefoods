@@ -18,7 +18,8 @@
     "generate": "drizzle-kit generate",
     "migrate": "node --import tsx src/migrate.ts",
     "seed": "node --import tsx src/seed.ts",
-    "seed:month": "node --import tsx src/seed-month-menus.ts"
+    "seed:month": "node --import tsx src/seed-month-menus.ts",
+    "import:localities": "node --import tsx src/import-localities.ts"
   },
   "dependencies": {
     "@localmeals/domain": "*",

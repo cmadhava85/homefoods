@@ -30,7 +30,7 @@ Per-table schedule for LocalMeals (DPDP purpose limitation, tax/bookkeeping, Raz
 
 ## Success signal
 
-Worker logs `event=retention.completed` after a successful purge (counts in payload). **Alert note:** add a Cloud Monitoring absence policy on that event for **> 26 h** once `alert_email` is live (metric stub in `infra/terraform/monitoring.tf` / log archive README). Until then, grep Logging for `retention.completed` after 03:00 IST.
+Worker logs `event=retention.completed` after a successful purge (counts in payload). Cloud Monitoring absence policy fires if that metric is missing for ~23.5h (when `alert_email` is set).
 
 ## Related
 

@@ -205,6 +205,18 @@ describe("worker outbox notifications", () => {
       expect: [{ body: /Asked kitchen to cancel · LM-HH90/ }],
     },
     {
+      name: "OrderStatusChanged DELAYED tells the customer",
+      event: "OrderStatusChanged",
+      payload: (m) => ({ customerMobile: m, publicId: "LM-HH96", toStatus: "DELAYED" }),
+      expect: [{ body: /Running late · LM-HH96/, buttons: ["Orders", "Help"] }],
+    },
+    {
+      name: "OrderStatusChanged LOGISTICS_EXCEPTION explains the delivery issue",
+      event: "OrderStatusChanged",
+      payload: (m) => ({ customerMobile: m, publicId: "LM-HH97", toStatus: "LOGISTICS_EXCEPTION" }),
+      expect: [{ body: /Delivery issue · LM-HH97[\s\S]*refunded in full/, buttons: ["Orders", "Help"] }],
+    },
+    {
       name: "OrderStatusChanged COOKING is silent unless lean opt-in",
       event: "OrderStatusChanged",
       payload: (m) => ({ customerMobile: m, publicId: "LM-HH91", toStatus: "COOKING" }),

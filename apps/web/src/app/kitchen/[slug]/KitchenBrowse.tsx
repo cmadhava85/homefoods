@@ -25,12 +25,13 @@ import { isExternalPaymentUrl, payPageHref } from "@/lib/payments";
 import { isSoloKitchenMode } from "@/lib/soloKitchen";
 import { formatInrAmount } from "@/lib/money";
 import { friendlyServiceDate } from "@/lib/serviceDate";
-import { REVIEW_PUBLIC_MIN_COUNT } from "@localmeals/domain";
+import { REVIEW_PUBLIC_MIN_COUNT, serviceDateISO } from "@localmeals/domain";
 import { listKitchenCarts, loadKitchenCart, saveKitchenCart } from "@/lib/multiCart";
 import { apiFetch, errorText, isNetworkError, isNetworkFailure, readJson } from "@/lib/http";
 import { RepeatPlanPicker } from "./RepeatPlanPicker";
 import { localizedDishName } from "@localmeals/i18n";
 import { OrderForm, type CartAddPayload } from "./OrderForm";
+import { parseRetryParams } from "@/lib/kitchenHref";
 import {
   ConfirmPayDialog,
   type CheckoutQuote,
@@ -76,6 +77,10 @@ export type KitchenWeekPayload = {
     flatSelfDeliveryFee?: string | number;
     deliveryType?: string | null;
     lat?: string | number | null;
+    leaveFrom?: string | null;
+    leaveTo?: string | null;
+    areaName?: string | null;
+    servedAreas?: Array<{ name: string | null; pinCode: string }>;
     lng?: string | number | null;
     photoUrl?: string | null;
     bio?: string | null;
@@ -144,12 +149,17 @@ export function KitchenBrowse({
   const multiCartOn = flagOn(flags, "multi_kitchen_cart_enabled");
   const favoritesOn = flagOn(flags, "favorites_enabled");
   const weekCartOn = flagOn(flags, "week_cart_enabled");
+  const deliveryNoteOn = flagOn(flags, "delivery_note_enabled");
+  const servedAreasOn = flagOn(flags, "cook_service_areas_enabled");
+  const payAgainOn = flagOn(flags, "pay_again_enabled");
   const planParam = searchParams.get("plan");
   const checkoutParam = searchParams.get("checkout") === "1";
 
   const mealParam = (searchParams.get("meal") ?? "").trim().toUpperCase();
   const afterDate = searchParams.get("after");
   const againMode = searchParams.get("again") === "1" || Boolean(afterDate);
+  const retryLine = parseRetryParams(searchParams.get("date"), searchParams.get("retry"));
+  const retryKey = retryLine ? `${retryLine.serviceDate}|${retryLine.menuItemId}` : "";
 
   const MEALS: { id: MealType; label: string }[] = [
     { id: "BREAKFAST", label: t("meal.breakfast") },
@@ -205,6 +215,8 @@ export function KitchenBrowse({
   const [cart, setCart] = useState<CartLine[]>([]);
   /** Full dock covers the day strip — stay collapsed while browsing more days. */
   const [cartExpanded, setCartExpanded] = useState(false);
+  const retryDone = useRef("");
+  const [retryNote, setRetryNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [checkoutErr, setCheckoutErr] = useState<string | null>(null);
   const [checkingOut, setCheckingOut] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -217,6 +229,7 @@ export function KitchenBrowse({
   const [addresses, setAddresses] = useState<SavedAddress[]>([]);
   /** Empty until customer picks — required each checkout for delivery. */
   const [addressId, setAddressId] = useState("");
+  const [deliveryNote, setDeliveryNote] = useState("");
   const [following, setFollowing] = useState(false);
   const [cateringOpen, setCateringOpen] = useState(false);
   const [followBusy, setFollowBusy] = useState(false);
@@ -562,7 +575,7 @@ export function KitchenBrowse({
   );
   const selectedAddress = addresses.find((a) => String(a.id) === addressId) ?? null;
   const flatDeliveryPaise = selfDeliveryFeeOn
-    ? Math.round(Number(data?.cook.flatSelfDeliveryFee ?? 25) * 100)
+    ? Math.round(Number(data?.cook.flatSelfDeliveryFee ?? 0) * 100)
     : 0;
   const deliveryQuote = resolveSelfDeliveryPaise({
     distanceLimitsEnabled: distanceLimitsOn,
@@ -573,6 +586,11 @@ export function KitchenBrowse({
     addressLat: selectedAddress?.lat,
     addressLng: selectedAddress?.lng,
     addressPinCode: selectedAddress?.pinCode,
+    addressServedByCook: Boolean(
+      servedAreasOn &&
+        selectedAddress?.pinCode &&
+        data?.cook.servedAreas?.some((a) => a.pinCode === selectedAddress.pinCode),
+    ),
   });
   // Until an address is chosen, show flat fee estimate; after quote resolves FREE/PAID use that.
   const deliveryPaise =
@@ -660,6 +678,32 @@ export function KitchenBrowse({
     // Keep dock collapsed so the day strip stays tappable for more days.
     setCartExpanded(false);
   }
+
+  // "Pay again" from My orders: put the failed / expired order's dish back in the cart.
+  useEffect(() => {
+    if (!payAgainOn || !retryLine || !data || retryDone.current === retryKey) return;
+    if ((data.mealType ?? "LUNCH") !== mealType) return;
+    retryDone.current = retryKey;
+    const day = data.plan.find((d) => d.serviceDate === retryLine.serviceDate);
+    const item = day?.menus.find((m) => m.id === retryLine.menuItemId);
+    if (!day || !item || !day.orderingOpen) {
+      setRetryNote({ ok: false, text: t("kitchen.retryUnavailable") });
+      return;
+    }
+    setSelected(day.serviceDate);
+    addToCart({
+      menuItemId: item.id,
+      itemName: item.itemName,
+      itemNameTa: item.itemNameTa ?? null,
+      serviceDate: day.serviceDate,
+      pricePaise: item.pricePaise,
+      qty: retryLine.qty,
+      spice: retryLine.spice,
+    });
+    setCartExpanded(true);
+    setRetryNote({ ok: true, text: t("kitchen.retryReady") });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- run once per retry link when the right meal's week is loaded
+  }, [retryKey, data, mealType, payAgainOn]);
 
   function removeFromCart(serviceDate: string, lineMeal: MealType = mealType) {
     setCart((prev) =>
@@ -787,6 +831,7 @@ export function KitchenBrowse({
       addressId: needsAddress && addressId ? Number(addressId) : null,
       useCredit: choice.useCredit,
       paymentMethod: choice.paymentMethod,
+      ...(deliveryNoteOn && needsAddress && deliveryNote.trim() ? { deliveryNote: deliveryNote.trim() } : {}),
     };
     if (instantLine) {
       return {
@@ -986,7 +1031,7 @@ export function KitchenBrowse({
   if (err) return <p className="err">{err}</p>;
   if (!data || !day) return <p className="muted">{t("kitchen.loadingMenu")}</p>;
 
-  const cutoff = data.cutoff ?? data.lunchCutoff ?? "08:00";
+  const cutoff = data.cutoff ?? data.lunchCutoff ?? "—";
   // Offer the filter only when the day has both kinds; every plate is marked veg or non-veg.
   const mixedDiet = day.menus.some((m) => m.isVeg) && day.menus.some((m) => !m.isVeg);
   const visibleMenus = mixedDiet && vegOnly ? day.menus.filter((m) => m.isVeg) : day.menus;
@@ -1135,7 +1180,7 @@ export function KitchenBrowse({
           </p>
           <p className="kitchen-essential">
             <span className="kitchen-fact-inline-label">{t("kitchen.window")}</span>{" "}
-            {data.deliveryWindow ?? "12:00–13:00"}
+            {data.deliveryWindow ?? "—"}
           </p>
         </div>
         <details className="kitchen-facts-more">
@@ -1246,6 +1291,20 @@ export function KitchenBrowse({
           </p>
         ) : null}
 
+        {servedAreasOn && data?.cook.servedAreas?.length ? (
+          <p className="muted kitchen-served-areas">
+            {t("kitchen.alsoDelivers", {
+              areas: data.cook.servedAreas.map((a) => a.name ?? a.pinCode).join(", "),
+            })}
+          </p>
+        ) : null}
+
+        {data?.cook.leaveFrom && data.cook.leaveTo && data.cook.leaveTo >= serviceDateISO() ? (
+          <p className="muted kitchen-leave-note" role="status">
+            {t("kitchen.onLeave", { from: data.cook.leaveFrom, to: data.cook.leaveTo })}
+          </p>
+        ) : null}
+
         {user?.role === "CUSTOMER" ? (
           <div className="kitchen-order-bar">
             {data?.intakePaused ? (
@@ -1261,6 +1320,7 @@ export function KitchenBrowse({
               <p className="muted kitchen-pickup-hint">{data.pickup.hint}</p>
             ) : null}
             {needsAddress ? (
+              <>
               <CheckoutAddressPicker
                 addresses={addresses}
                 addressId={addressId}
@@ -1269,6 +1329,17 @@ export function KitchenBrowse({
                 required
                 compact
               />
+                {deliveryNoteOn ? (
+                  <input
+                    className="checkout-delivery-note"
+                    value={deliveryNote}
+                    maxLength={200}
+                    placeholder={t("cart.deliveryNotePlaceholder")}
+                    aria-label={t("cart.deliveryNote")}
+                    onChange={(e) => setDeliveryNote(e.target.value)}
+                  />
+                ) : null}
+              </>
             ) : null}
             {childPaysOn && payers.length > 0 ? (
               <label className="kitchen-payer muted">
@@ -1331,6 +1402,11 @@ export function KitchenBrowse({
             </div>
           );
         })()}
+        {retryNote ? (
+          <p className={retryNote.ok ? "ok" : "err"} role="status" style={{ margin: "0.35rem 0 0.5rem" }}>
+            {retryNote.text}
+          </p>
+        ) : null}
         {againMode ? (
           <p className="muted kitchen-reorder-hint" style={{ margin: "0.35rem 0 0.5rem" }}>
             {t("kitchen.reorderHint")}
@@ -1794,6 +1870,16 @@ export function KitchenBrowse({
                     onCreated={(a) => setAddresses((prev) => [...prev, a])}
                     required
                   />
+                    {deliveryNoteOn ? (
+                      <input
+                        className="checkout-delivery-note"
+                        value={deliveryNote}
+                        maxLength={200}
+                        placeholder={t("cart.deliveryNotePlaceholder")}
+                        aria-label={t("cart.deliveryNote")}
+                        onChange={(e) => setDeliveryNote(e.target.value)}
+                      />
+                    ) : null}
                 </div>
               ) : null}
               <ul className="meta-list cart-fee-break" style={{ margin: "0.45rem 0 0.15rem" }}>

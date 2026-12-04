@@ -1,6 +1,6 @@
 import { commissionPaise, lineFoodNetPaise } from "@localmeals/domain";
-import { and, asc, eq } from "drizzle-orm";
-import { cookLedger, type Db } from "@localmeals/db";
+import { and, asc, eq, sql } from "drizzle-orm";
+import { cookLedger, type Db, type DbOrTx } from "@localmeals/db";
 import { getWhatsAppProvider } from "@localmeals/adapters";
 import { enqueueOutbox } from "./outboxEnqueue.js";
 
@@ -152,15 +152,21 @@ export async function enqueueCookClawback(
 }
 
 /**
- * Apply FIFO pending clawbacks up to `availablePaise` (today's food gross).
- * Returns paise actually applied against this settlement.
+ * Apply FIFO pending clawbacks up to `availablePaise` (this run's cook net).
+ * Must run inside the settlement claim transaction with ledger rows locked so a crash
+ * cannot leave CLAWBACK_APPLIED without the matching settlements.netPaise reduction.
  */
 export async function applyPendingClawbacksToSettlement(
-  db: Db,
+  db: DbOrTx,
   input: { cookId: string; settlementId: number; availablePaise: number; businessDate: string },
 ): Promise<number> {
   const available = Math.max(0, input.availablePaise);
   if (available <= 0) return 0;
+
+  // Serialize concurrent EOD dates / appends on the same cook's pending recoveries.
+  await db.execute(
+    sql`select id from cook_ledger where cook_id = ${input.cookId} and entry_type = ${CLAWBACK_PENDING} for update`,
+  );
 
   const pending = await db
     .select()
