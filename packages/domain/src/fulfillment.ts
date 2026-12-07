@@ -1,3 +1,4 @@
+import { DomainError } from "./errors.js";
 /** Customer checkout fulfillment modes (order.fulfillment_mode). */
 export type FulfillmentMode = "DELIVERY" | "PICKUP" | "CUSTOMER_ARRANGE";
 
@@ -70,19 +71,35 @@ export function assertFulfillmentAllowed(
   }
 }
 
-/** Pause applies only to the calendar service date stored on the cook. */
-export function isIntakePausedForDate(
-  intakePausedDate: string | null | undefined,
+/** A one-day pause date, or the cook row (one-day pause + leave range). */
+export type IntakeClosure =
+  | string
+  | null
+  | undefined
+  | { intakePausedDate?: string | null; leaveFrom?: string | null; leaveTo?: string | null };
+
+/** Cook leave: inclusive YYYY-MM-DD range. */
+export function isOnLeave(
+  cook: { leaveFrom?: string | null; leaveTo?: string | null } | null | undefined,
   serviceDate: string,
 ): boolean {
-  return Boolean(intakePausedDate && intakePausedDate === serviceDate);
+  return Boolean(cook?.leaveFrom && cook.leaveTo && cook.leaveFrom <= serviceDate && serviceDate <= cook.leaveTo);
 }
 
-export function assertIntakeOpen(
-  intakePausedDate: string | null | undefined,
-  serviceDate: string,
-): void {
-  if (isIntakePausedForDate(intakePausedDate, serviceDate)) {
-    throw new Error("Kitchen paused intake for today — try another kitchen or tomorrow");
+/** Closed for intake on this service date: one-day pause, or within the cook's leave range. */
+export function isIntakePausedForDate(closure: IntakeClosure, serviceDate: string): boolean {
+  if (closure == null || typeof closure === "string") return Boolean(closure && closure === serviceDate);
+  return closure.intakePausedDate === serviceDate || isOnLeave(closure, serviceDate);
+}
+
+export function assertIntakeOpen(closure: IntakeClosure, serviceDate: string): void {
+  if (closure && typeof closure === "object" && isOnLeave(closure, serviceDate)) {
+    throw DomainError.badRequest(`Kitchen is on leave until ${closure.leaveTo} — pick a later date or another kitchen`);
+  }
+  if (isIntakePausedForDate(closure, serviceDate)) {
+    throw DomainError.badRequest("Kitchen paused intake for today — try another kitchen or tomorrow");
   }
 }
+
+/** Max days ahead a cook can schedule leave. */
+export const LEAVE_MAX_DAYS_AHEAD = 90;

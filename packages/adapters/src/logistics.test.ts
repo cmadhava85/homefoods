@@ -13,6 +13,7 @@ import {
   normalizeLogisticsWebhookPayload,
   verifyLogisticsWebhookAuth,
 } from "./logistics.js";
+import { ShadowfaxLogisticsProvider } from "./shadowfaxLogistics.js";
 
 describe("mock logistics provider", () => {
   beforeEach(() => {
@@ -79,6 +80,15 @@ describe("mapPartnerShipmentStatus", () => {
     assert.equal(mapPartnerShipmentStatus("undelivered"), "FAILED");
     assert.equal(mapPartnerShipmentStatus("nope"), null);
   });
+
+  it("maps Shadowfax hyperlocal statuses", () => {
+    assert.equal(mapPartnerShipmentStatus("ACCEPTED"), "CREATED");
+    assert.equal(mapPartnerShipmentStatus("ALLOTTED"), "ASSIGNED");
+    assert.equal(mapPartnerShipmentStatus("DISPATCHED"), "PICKED_UP");
+    assert.equal(mapPartnerShipmentStatus("ARRIVED_CUSTOMER_DOORSTEP"), "PICKED_UP");
+    assert.equal(mapPartnerShipmentStatus("CANCELLED_BY_CUSTOMER"), "FAILED");
+    assert.equal(mapPartnerShipmentStatus("RETURNED_TO_SELLER"), "FAILED");
+  });
 });
 
 describe("normalizeLogisticsWebhookPayload", () => {
@@ -99,6 +109,23 @@ describe("normalizeLogisticsWebhookPayload", () => {
         event: "picked_up",
       }),
       { partnerShipmentId: "SF-9999", status: "PICKED_UP" },
+    );
+  });
+
+  it("accepts Shadowfax callback shape", () => {
+    assert.deepEqual(
+      normalizeLogisticsWebhookPayload({
+        sfx_order_id: 7788,
+        client_order_id: "LM-ABC123",
+        order_status: "ALLOTTED",
+        track_url: "https://track.shadowfax.in/7788",
+      }),
+      {
+        partnerShipmentId: "7788",
+        status: "ASSIGNED",
+        orderPublicId: "LM-ABC123",
+        trackingUrl: "https://track.shadowfax.in/7788",
+      },
     );
   });
 });
@@ -155,14 +182,25 @@ describe("resolveLogisticsProviderFromEnv", () => {
     assert.equal(p.name, "mock");
   });
 
-  it("uses http when base url set", () => {
+  it("uses native Shadowfax when LOGISTICS_PROVIDER=shadowfax", () => {
     const p = resolveLogisticsProviderFromEnv({
       MOCK_LOGISTICS: "false",
       LOGISTICS_PROVIDER: "shadowfax",
+      SHADOWFAX_CLIENT_CODE: "LMTEST",
+      SHADOWFAX_API_TOKEN: "tok_test",
+    } as NodeJS.ProcessEnv);
+    assert.equal(p.name, "shadowfax");
+    assert.ok(p instanceof ShadowfaxLogisticsProvider);
+  });
+
+  it("uses http gateway when base url set", () => {
+    const p = resolveLogisticsProviderFromEnv({
+      MOCK_LOGISTICS: "false",
+      LOGISTICS_PROVIDER: "porter",
       LOGISTICS_API_BASE_URL: "https://logistics.example.com",
       LOGISTICS_API_KEY: "k",
     } as NodeJS.ProcessEnv);
-    assert.equal(p.name, "shadowfax");
+    assert.equal(p.name, "porter");
     assert.ok(p instanceof HttpLogisticsProvider);
   });
 
@@ -176,6 +214,34 @@ describe("resolveLogisticsProviderFromEnv", () => {
 });
 
 describe("HttpLogisticsProvider", () => {
+  it("requires serviceability and an integer customer price from the gateway quote", async () => {
+    const original = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ serviceable: true, deliveryPaise: 4250 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })) as typeof fetch;
+    try {
+      const p = new HttpLogisticsProvider({
+        name: "http",
+        baseUrl: "https://gateway.example",
+      });
+      assert.deepEqual(
+        await p.getDeliveryQuote({
+          orderPublicId: "LM-QUOTE",
+          pickupAddress: "Kitchen",
+          dropAddress: "Customer",
+          customerMobile: "+9191",
+          cookMobile: "+9192",
+          foodPaise: 10_000,
+        }),
+        { deliveryPaise: 4250 },
+      );
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
   it("POSTs create shipment to gateway contract", async () => {
     const calls: { url: string; method: string; body: string | null }[] = [];
     const original = globalThis.fetch;

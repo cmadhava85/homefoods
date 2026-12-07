@@ -16,11 +16,11 @@ resource "google_artifact_registry_repository" "localmeals" {
   }
 
   cleanup_policies {
-    id     = "delete-older-than-30d"
+    id     = "delete-older-than-ndays"
     action = "DELETE"
     condition {
       tag_state  = "ANY"
-      older_than = "2592000s" # 30 days
+      older_than = "${var.artifact_delete_older_than_days * 86400}s"
     }
   }
 

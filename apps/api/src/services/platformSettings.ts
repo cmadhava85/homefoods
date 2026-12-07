@@ -12,20 +12,41 @@ import { isSoloKitchenMode } from "../soloKitchen.js";
 
 export const PLATFORM_FEE_KEY = "platform_fee_paise";
 export const COOK_COMMISSION_KEY = "cook_commission_bps";
+export const SESSION_TTL_CUSTOMER_KEY = "session_ttl_hours_customer";
+export const SESSION_TTL_COOK_KEY = "session_ttl_hours_cook";
+export const SESSION_TTL_ADMIN_KEY = "session_ttl_hours_admin";
+
+/** Floor / ceiling for Admin → session policy (hours). */
+export const MIN_SESSION_TTL_HOURS = 1;
+export const MAX_SESSION_TTL_HOURS = 168; // 7 days
 
 export type PlatformPricing = {
   platformFeePaise: number;
   cookCommissionBps: number;
 };
 
+export type SessionPolicy = {
+  customerHours: number;
+  cookHours: number;
+  adminHours: number;
+};
+
 let cache: { at: number; pricing: PlatformPricing } | null = null;
+let sessionCache: { at: number; policy: SessionPolicy } | null = null;
 const CACHE_MS = 5_000;
 
-/** First-boot values: solo launch keeps its ₹0 fee until an admin changes it. */
+/** Env default for JWT lifetime when Admin has not set a row yet. */
+export function envDefaultSessionHours(): number {
+  const n = Number(process.env.SESSION_TTL_HOURS || 24);
+  if (!Number.isFinite(n)) return 24;
+  return Math.min(MAX_SESSION_TTL_HOURS, Math.max(MIN_SESSION_TTL_HOURS, Math.trunc(n)));
+}
+
+/** First-boot values: solo launch keeps ₹0 fee + 0% commission until multi-cook / admin changes. */
 function seedValues(): Record<string, number> {
   return {
     [PLATFORM_FEE_KEY]: isSoloKitchenMode() ? 0 : PLATFORM_FEE_PAISE,
-    [COOK_COMMISSION_KEY]: DEFAULT_COOK_COMMISSION_BPS,
+    [COOK_COMMISSION_KEY]: isSoloKitchenMode() ? 0 : DEFAULT_COOK_COMMISSION_BPS,
   };
 }
 
@@ -61,6 +82,8 @@ export async function commissionBpsForCook(
   db: Db,
   cook: { commissionBps?: number | null },
 ): Promise<number> {
+  // Own-kitchen launch: no platform cut until solo env is cleared.
+  if (isSoloKitchenMode()) return 0;
   const { cookCommissionBps } = await getPlatformPricing(db);
   return effectiveCommissionBps(cookCommissionBps, cook.commissionBps);
 }
@@ -154,4 +177,111 @@ export async function setCookCommission(
 
 export function clearPlatformPricingCache() {
   cache = null;
+  sessionCache = null;
+}
+
+async function ensureSessionPolicyRows(db: Db) {
+  const def = envDefaultSessionHours();
+  await db
+    .insert(platformSettings)
+    .values([
+      { key: SESSION_TTL_CUSTOMER_KEY, intValue: def },
+      { key: SESSION_TTL_COOK_KEY, intValue: def },
+      { key: SESSION_TTL_ADMIN_KEY, intValue: def },
+    ])
+    .onConflictDoNothing();
+}
+
+/** Live JWT / lm_session lifetimes by role (hours), cached briefly. */
+export async function getSessionPolicy(db: Db): Promise<SessionPolicy> {
+  if (sessionCache && Date.now() - sessionCache.at < CACHE_MS) return sessionCache.policy;
+  await ensureSessionPolicyRows(db);
+  const rows = await db.query.platformSettings.findMany();
+  const byKey = new Map(rows.map((r) => [r.key, r.intValue]));
+  const def = envDefaultSessionHours();
+  const clamp = (v: number | undefined) => {
+    const n = v ?? def;
+    return Math.min(MAX_SESSION_TTL_HOURS, Math.max(MIN_SESSION_TTL_HOURS, n));
+  };
+  const policy = {
+    customerHours: clamp(byKey.get(SESSION_TTL_CUSTOMER_KEY)),
+    cookHours: clamp(byKey.get(SESSION_TTL_COOK_KEY)),
+    adminHours: clamp(byKey.get(SESSION_TTL_ADMIN_KEY)),
+  };
+  sessionCache = { at: Date.now(), policy };
+  return policy;
+}
+
+export async function sessionTtlHoursForRole(
+  db: Db,
+  role: "CUSTOMER" | "COOK" | "ADMIN",
+): Promise<number> {
+  const policy = await getSessionPolicy(db);
+  if (role === "COOK") return policy.cookHours;
+  if (role === "ADMIN") return policy.adminHours;
+  return policy.customerHours;
+}
+
+export async function getSessionPolicyForAdmin(db: Db) {
+  await ensureSessionPolicyRows(db);
+  const policy = await getSessionPolicy(db);
+  const rows = await db.query.platformSettings.findMany();
+  const relevant = rows.filter((r) =>
+    [SESSION_TTL_CUSTOMER_KEY, SESSION_TTL_COOK_KEY, SESSION_TTL_ADMIN_KEY].includes(r.key),
+  );
+  const latest = [...relevant].sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())[0];
+  return {
+    ...policy,
+    minHours: MIN_SESSION_TTL_HOURS,
+    maxHours: MAX_SESSION_TTL_HOURS,
+    updatedAt: latest?.updatedAt ?? null,
+    updatedBy: latest?.updatedBy ?? null,
+  };
+}
+
+export async function setSessionPolicy(
+  db: Db,
+  input: {
+    customerHours?: number;
+    cookHours?: number;
+    adminHours?: number;
+    actor?: string;
+  },
+) {
+  const changes: Array<[string, number]> = [];
+  const push = (key: string, value: number | undefined, label: string) => {
+    if (value === undefined) return;
+    if (!Number.isInteger(value) || value < MIN_SESSION_TTL_HOURS || value > MAX_SESSION_TTL_HOURS) {
+      throw new DomainError(
+        `${label} must be between ${MIN_SESSION_TTL_HOURS} and ${MAX_SESSION_TTL_HOURS} hours`,
+        400,
+        "session_ttl_out_of_range",
+      );
+    }
+    changes.push([key, value]);
+  };
+  push(SESSION_TTL_CUSTOMER_KEY, input.customerHours, "Customer session (hours)");
+  push(SESSION_TTL_COOK_KEY, input.cookHours, "Cook session (hours)");
+  push(SESSION_TTL_ADMIN_KEY, input.adminHours, "Admin session (hours)");
+  if (!changes.length) throw new DomainError("Nothing to update", 400, "session_policy_empty");
+
+  await ensureSessionPolicyRows(db);
+  const before = await getSessionPolicy(db);
+  const actor = input.actor ?? "admin";
+  for (const [key, intValue] of changes) {
+    await db
+      .update(platformSettings)
+      .set({ intValue, updatedAt: new Date(), updatedBy: actor })
+      .where(eq(platformSettings.key, key));
+  }
+  sessionCache = null;
+  await db.insert(adminActionLog).values({
+    actor,
+    action: "SESSION_POLICY_UPDATED",
+    entityType: "platform_settings",
+    entityId: changes.map(([k]) => k).join(","),
+    reason: "Updated via admin",
+    payload: { before, after: Object.fromEntries(changes) },
+  });
+  return getSessionPolicyForAdmin(db);
 }

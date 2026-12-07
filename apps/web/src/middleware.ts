@@ -47,7 +47,11 @@ function withSecurityHeaders(res: NextResponse, nonce: string) {
   res.headers.set("X-Content-Type-Options", "nosniff");
   res.headers.set("X-Frame-Options", "DENY");
   res.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
-  res.headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  res.headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(self)");
+  // HSTS only on HTTPS production (Cloud Run / custom domain). Skip localhost.
+  if (process.env.NODE_ENV === "production") {
+    res.headers.set("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");
+  }
   return res;
 }
 
@@ -89,6 +93,15 @@ export function middleware(req: NextRequest) {
     }
     if (pathname === "/cook/onboard" || pathname.startsWith("/cook/onboard/")) {
       return withSecurityHeaders(NextResponse.redirect(new URL(kitchenPath, req.url)), nonce);
+    }
+    // Own-kitchen site: any other /kitchen/:slug → the solo kitchen (keep /party etc.).
+    const kitchenMatch = pathname.match(/^\/kitchen\/([^/]+)(\/.*)?$/);
+    if (kitchenMatch && kitchenMatch[1] !== soloSlug) {
+      const rest = kitchenMatch[2] ?? "";
+      return withSecurityHeaders(
+        NextResponse.redirect(new URL(`${kitchenPath}${rest}${req.nextUrl.search}`, req.url)),
+        nonce,
+      );
     }
   } else {
     const hideOnboard = ["1", "true", "yes"].includes(

@@ -73,7 +73,7 @@ This document is **scope guidance**, not a PCI attestation.
 | F4 — `npm audit` advisory only | Blocking gate `npm run security:audit` (`scripts/audit-gate.mjs`); reviewed, **expiring** exceptions in `security/audit-allowlist.json` (each with reachability reason) |
 | F5 — containers ran as root | `USER node` in api/worker/web images; only uploads / `.next` writable |
 | F6 — Cloud SQL accepted unencrypted connections | `ssl_mode = "ENCRYPTED_ONLY"`. Private IP (`ipv4_enabled = false`) is the next planned infra step |
-| F7 — rate limits keyed on the proxy IP | Signed-in callers keyed by a session-token hash; `TRUST_PROXY` env (off by default) once the Cloud Run hop chain is verified |
+| F7 — rate limits keyed on the proxy IP | Signed-in callers keyed by a session-token hash; Cloud Run deploy defaults `TRUST_PROXY=1` (one trusted hop) |
 | F8 — OTP request revealed admin / cook numbers | Same 200 response for ineligible numbers (throttled, no code stored or sent) |
 | F9 — session token in the login JSON body | Production returns the HttpOnly cookie only (body token kept in dev/tests for Bearer tooling) |
 
@@ -87,10 +87,10 @@ This document is **scope guidance**, not a PCI attestation.
 | API2 | Broken Authentication | **Hardened** | OTP hash, revoke, LIVE cook revalidated on every request; `assertAuthed` fail-closed; HTTP order create **always** requires CUSTOMER session (`bindCustomerMobile` ignores body mobile). |
 | API3 | Broken Object Property Level Authorization | **Partial** | Zod writes; public DTO strips mobiles; concern photo allowlist. |
 | API4 | Unrestricted Resource Consumption | **Partial** | Global + route limits; Postgres store; prod fail-closed on store errors. |
-| API5 | Broken Function Level Authorization | **Partial** | Kitchen staff always enforced; admin via `assertAuthed`; internal token or staff. |
+| API5 | Broken Function Level Authorization | **Hardened** | Kitchen staff always enforced; admin via `assertAuthed`; internal token **or** Google OIDC (Scheduler) or staff. |
 | API6 | Unrestricted Access to Sensitive Business Flows | **Partial** | Live pay path HMAC + amount; mock-confirm gated; order spam still easier when auth soft locally. |
 | API7 | SSRF | **Strong** | No user-controlled URL fetch; photo URLs allowlisted. |
-| API8 | Security Misconfiguration | **Partial** | CORS allow-list, prod config, CSP nonce. Mocks must stay off in prod (enforced at boot). |
+| API8 | Security Misconfiguration | **Hardened** | CORS allow-list, prod config, CSP nonce + HSTS, `TRUST_PROXY=1` on Cloud Run, Scheduler OIDC. Mocks off in prod (boot). |
 | API9 | Improper Inventory Management | **Partial** | Plugin inventory in ARCHITECTURE.md; mock webhook GET hint hidden in production. |
 | API10 | Unsafe Consumption of APIs | **Partial** | Confirm-return binds payment link to order; live amount required. |
 
@@ -113,11 +113,14 @@ This document is **scope guidance**, not a PCI attestation.
 - [x] `AUTH_ENFORCE=true` (or unset in `NODE_ENV=production`), strong `AUTH_SECRET`, `MOCK_*=false` *(enforced by `assertProductionConfig` when `NODE_ENV=production`)*
 - [x] `WEB_ORIGIN` + `INTERNAL_JOB_TOKEN` set; API refuses to boot without them in production
 - [x] Secrets only in Secret Manager *(process; sync script)*
-- [ ] Public webhook URLs with matching secrets *(deploy-time)*
-- [ ] Cloud Scheduler: cut-off, EOD, and optional retention (`/internal/ops/retention`) *(deploy-time)*
-- [ ] Complete SAQ A (or successor) when taking live card volume *(business)*
-- [ ] Paid pen-test before wide launch *(business; free ZAP DAST is not a substitute)*
-- [ ] Confirm `PII_RETENTION_DAYS` ≥ 180 (or redaction-only) matches legal / Razorpay dispute needs *(business/legal)* — [DATA_RETENTION.md](./DATA_RETENTION.md)
+- [x] Public webhook endpoints live (`/webhooks/payments` HMAC→401 without sig; WhatsApp verify gated) — *confirm Razorpay + Meta dashboards still point at the current API URL after any domain change*
+- [x] Cloud Scheduler: lunch cut-off, EOD, expire-unpaid (+ worker drain); retention via worker daily 03:00 IST on `/drain`
+- [x] `PII_RETENTION_DAYS` default **180** in code + deploy *(legal must still sign off that 180d is enough)*
+- [ ] Rotate secrets / purge `tfplan` history if not done since leak *(P0-1 — you)*  
+- [ ] Fill GitHub `NEXT_PUBLIC_LEGAL_*` / support / grievance vars and redeploy web *(DPDP notice must show real officer contacts, not setup placeholders)*
+- [ ] Retain Razorpay PCI AoC + complete SAQ A when taking live card volume *(business)*
+- [ ] Paid pen-test before wide launch *(business)*
+- [ ] Counsel confirms retention windows vs tax / Razorpay disputes ([DATA_RETENTION.md](./DATA_RETENTION.md))
 
 See also `docs/TECHNICAL_DESIGN.md` §14, `docs/ARCHITECTURE.md`, and `docs/MVP1_LAUNCH.md`.
 

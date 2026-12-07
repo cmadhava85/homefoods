@@ -6,6 +6,7 @@ import {
   assertIntakeOpen,
   cookFulfillmentOffersFromRow,
   isIntakePausedForDate,
+  isOnLeave,
   isZeroDeliveryFulfillment,
   normalizeFulfillmentMode,
 } from "./fulfillment.js";
@@ -68,3 +69,20 @@ describe("fulfillment helpers", () => {
     );
   });
 });
+
+describe("cook leave range", () => {
+  const cook = { intakePausedDate: null, leaveFrom: "2026-12-10", leaveTo: "2026-12-12" };
+  it("closes intake for every day in the range, inclusive", () => {
+    assert.equal(isIntakePausedForDate(cook, "2026-12-09"), false);
+    assert.equal(isIntakePausedForDate(cook, "2026-12-10"), true);
+    assert.equal(isIntakePausedForDate(cook, "2026-12-12"), true);
+    assert.equal(isIntakePausedForDate(cook, "2026-12-13"), false);
+    assert.throws(() => assertIntakeOpen(cook, "2026-12-11"), /on leave until 2026-12-12/);
+  });
+  it("keeps the one-day pause working for both call styles", () => {
+    assert.equal(isIntakePausedForDate("2026-12-03", "2026-12-03"), true);
+    assert.equal(isIntakePausedForDate({ intakePausedDate: "2026-12-03" }, "2026-12-03"), true);
+    assert.equal(isOnLeave({ leaveFrom: "2026-12-10", leaveTo: null }, "2026-12-10"), false);
+  });
+});
+

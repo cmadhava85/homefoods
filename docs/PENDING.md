@@ -1,65 +1,72 @@
-# Pending items (LocalMeals)
+# Pending items (LocalMeals / HomeSamayal)
 
-Last updated after ads scaffold + deploy CI harden (migrations through `0029` in repo).
+Last updated: 2026-12-02 (feature-toggle gap-fill + ops triage). Migrations through **`0041_webhook_recovery`**.
 
-## Block launch / staging ops
+Product code for the lunch pilot + MVP-2 polish is **built**. Remaining work is mostly **ops / vendor / human**, not new features.
 
-| Item | Status |
+---
+
+## Human must do (blocks taking real money)
+
+| # | Item | How |
+|---|------|-----|
+| 0 | **Apply cost lean profile** | `cd infra/terraform && terraform apply` after setting `api_url` / `worker_url` (CI Run URLs). Redeploy so `--cpu=0.5` + push worker ship. Pause any leftover B/D Scheduler jobs in Console if they pre-exist. [COST.md](./COST.md) |
+| 1 | **Rotate secrets** (if not done since `tfplan-solo-cost` leak) | `./scripts/rotate-secrets.sh` → update Razorpay + Meta dashboards → redeploy → disable old SM versions. [RUNBOOK §11](./RUNBOOK.md) · [OPS P0-1](./OPS_READINESS.md) |
+| 2 | **Alerts live** | `alert_email` set — after apply, confirm the Monitoring channel email + test-fire once ([OBSERVABILITY.md](./OBSERVABILITY.md)). |
+| 3 | **Status page** | Bucket enabled in tfvars — after apply, confirm `terraform output status_page_url` loads (HTML uploaded on apply). |
+| 4 | **Legal / support GitHub vars** | Repo → Settings → Variables: `NEXT_PUBLIC_LEGAL_ENTITY_NAME`, `NEXT_PUBLIC_LEGAL_ADDRESS`, `NEXT_PUBLIC_LEGAL_EFFECTIVE_DATE`, `NEXT_PUBLIC_SUPPORT_EMAIL`, `NEXT_PUBLIC_SUPPORT_PHONE`, `NEXT_PUBLIC_GRIEVANCE_OFFICER_NAME`, `NEXT_PUBLIC_GRIEVANCE_OFFICER_EMAIL` (+ optional GSTIN). Deploy enables `LEGAL_STRICT` only when all required vars are set. |
+| 5 | **WhatsApp phone test** | `npm run ops:whatsapp` then Meta → test recipient → OTP / Menu / pay on a real phone. [OPS_TESTING.md](./OPS_TESTING.md) |
+| 6 | **WA utility templates** | Register pay / status / refund / menu templates and cook `ORDER_PAID`, `LATE_REQUEST`, `CANCEL_REQUEST` templates; set matching `WHATSAPP_TMPL_*` on the worker. Cook alerts fail visibly rather than sending invalid free-form messages outside the 24h window. |
+| 7 | **Post-deploy smoke + drills** | `API_URL=… ALLOW_REMOTE_PROBE=1 npm run ops:test` then live UPI → cook desk → Mark paid. Load: `npm run ops:load`. Restore: `npm run ops:restore`. [OPS_TESTING.md](./OPS_TESTING.md) |
+| 8 | **On-call roster** | Fill names/phones in [INCIDENTS.md](./INCIDENTS.md#on-call-roster). |
+| 9 | **Push + green CI** | Local tree has uncommitted CI/feature work — open a PR (main requires PR + CI) so Deploy Cloud Run can run. |
+
+---
+
+## In repo — done (do not rebuild)
+
+| Area | Notes |
 |------|--------|
-| Migrate Cloud SQL through latest drizzle journal | **Pipeline migrate job only** (see RUNBOOK §4). API/worker refuse to boot in production when `applied < expected` unless `ALLOW_SCHEMA_BEHIND=true`. |
-| Uploads bucket + `GCS_UPLOADS_BUCKET` on API | **Done** — `gs://home-food-513806-localmeals-uploads`; Run SA `objectAdmin`; API env set. Deploy workflow now keeps the env var. TF state import blocked on ADC reauth (`gcloud auth application-default login` then `terraform import` in `infra/terraform`) |
-| Sync local `.env` WA + Razorpay from SM | **Done** — `npm run secrets:sync` (script fixed for macOS bash 3.2) |
-| Refresh WA secrets on Run | **Done** — api `00020`, worker `00006` rebound to SM `:latest` |
-| Staging smoke | **Done** — `7/7` on `https://localmeals-api-1031170612008.asia-south1.run.app` |
-| Redeploy api + web + worker images | **In progress** — push ads + desk + docs; watch Deploy Cloud Run; then smoke |
-| GitHub Actions CI / ZAP | **Root cause fixed locally** — `*.tsbuildinfo` gitignored; CI cleans buildinfo before build. Re-runs on your push. |
-| WhatsApp phone test | **Needs you** — Meta → add your number as test recipient → message business/test number → confirm OTP / menu / pay ping |
-| Post-deploy smoke | Order CSK lunch → Razorpay (or mock) → cook desk stop → deliver → Admin Features kill-switch spot-check |
-| WA utility templates | Optional until outside-24h outbound needed |
-| Self delivery fee / distance flags | Default **OFF** (free delivery). Turn on in Admin → Features only after address GPS/PIN centroids look right |
+| Lunch loop | OTP, browse, order/pay, cook pack→deliver, EOD + Mark paid, WA + worker outbox |
+| MVP-2 polish | Intake pause, fulfillment toggles, menu templates, FSSAI onboard help, lean WA (flag) |
+| Admin Features | Essentials ON; growth/MVP-3/ads/reviews/discounts OFF by default; gap-fill kill switches added |
+| CI / web image | `next build` in CI + Docker web job; typecheck all workspaces |
+| Support path | Contact page, requestId in errors, TicketCreated WA, SLA breach log + Admin highlight, cook tickets, status HTML stub |
+| Incidents | [INCIDENTS.md](./INCIDENTS.md), issue template, labels `incident` / `sev1–3` / `recurring` |
+| Schema gate | API/worker refuse boot when migrations lag (`ALLOW_SCHEMA_BEHIND` escape hatch) |
+| Uploads GCS | Bucket + `GCS_UPLOADS_BUCKET` on API |
+| Staging smoke (historical) | Prior 7/7 on staging API URL — re-run after next deploy |
 
-## In repo, not vendor-ready
+---
 
-| Item | Notes |
-|------|--------|
-| Shadowfax / partner delivery | Mock + generic HTTP provider + webhook HMAC done; vendor gateway still needed for live. Setup later: [Shadowfax A–E](./LOGISTICS.md#shadowfax-hyperlocal-marketplace--step-by-step) · backup [Porter A–E](./LOGISTICS.md#porter-backup-partner--step-by-step) (optional Borzo) |
-| IVR (Exotel/Twilio) | Stub `getIvrProvider()` — wire after vendor |
-
-## Roadmap backlog
-
-See [ROADMAP.md](./ROADMAP.md).
+## Intentionally deferred (not “pending build”)
 
 | Item | Horizon |
 |------|---------|
-| MVP-2 cook desk polish (pause, fulfillment, templates, FSSAI help, lean WA) | **Live** — Cloud SQL `0027`; api/worker/web `polish-202611181526` |
-| Temporary solo-kitchen overlay | **In repo** — launch kitchen **CSK Homemade Delights** (`csk-homemade-delights`). Set **both** `SOLO_KITCHEN_SLUG` (API/worker) + `NEXT_PUBLIC_SOLO_KITCHEN_SLUG` (web build). Terraform `solo_kitchen_slug` wires both on Cloud Run. Redirects `/` + `/discover` → kitchen, hides enroll, filters kitchens, blocks apply. Launch pricing: **SELF** delivery, **₹0 delivery**, **₹0 platform fee** seeded on first boot while solo env is set (then Admin → Features → Pricing owns it). Cost lean defaults: [COST.md](./COST.md). Unset solo env to restore multi-cook. |
-| Party & bulk catering (MOQ, 48–72h, 50% advance) | MVP-3 — [MVP3.md](./MVP3.md) |
-| Radius / PostGIS discovery | MVP-3+ |
+| Shadowfax / live partner delivery | Vendor contract — mock/HTTP scaffold ready ([LOGISTICS.md](./LOGISTICS.md)) |
+| IVR (Exotel/Twilio) | Stub only |
+| RazorpayX auto cook payouts | Blocked on RM / Route RBI — Mark paid is production ([PAYOUTS.md](./PAYOUTS.md)) |
+| Party catering go-live | Built, `catering_enabled` OFF until lunch pin stable ([MVP3.md](./MVP3.md)) |
+| Ads / reviews / week discounts / P2 growth | Built, flags OFF |
+| PostGIS radius, pantry, tiffin, auto-subscriptions | Later ([ROADMAP.md](./ROADMAP.md)) |
+| Self-delivery fee / distance limits | Keep OFF until GPS/PIN centroids reliable |
+| Dec 2026 gap-fix leftovers (SMS, tips, one payment across kitchens, ads phases, IVR, rider re-booking, second payment provider) | Details + where to start: [FUTURE_WORK.md](./FUTURE_WORK.md) |
 
-## Already built (toggle via Admin → Features)
+---
 
-- Customer ordering (master)
-- Late orders
-- Child Pays / Family
-- Week cart discounts
-- Reviews
-- WhatsApp outbound
-- Kitchen follow alerts
-- EOD settlement job
-- **Kitchen pickup** (default **OFF**) — landmark after pay, restricted window, ₹0 delivery; cook desk Menu & settings → enable + landmark (`PATCH /cooks/:slug/pickup`)
-- **Ads & kitchen boosts** (default **OFF**) — `ads_enabled`; Admin Ads + Discover sponsored + cook boost request; keep off until pin volume is healthy
-
-## Ops ritual
+## Ops ritual (every day in pilot)
 
 1. Admin → **Features** — flip off if incident  
 2. Admin → **Payouts** — Mark paid + UTR after EOD  
-3. Admin → **Cooks** — keep UPI filled for LIVE kitchens  
-4. Admin → **Analytics** — week/month/year turnover CSV for Route / RBI reviews  
+3. Admin → **Cooks** — FSSAI + UPI for LIVE kitchens  
+4. Admin → **Analytics** — turnover CSV when Route / RBI asks  
 
-## Payouts / RazorpayX (not built)
+Solo launch: keep `SOLO_KITCHEN_SLUG` / `NEXT_PUBLIC_SOLO_KITCHEN_SLUG` = `csk-homemade-delights` until multi-cook; unset both to open enrollment.
 
-Route is RBI-blocked for this MID. Manual Mark paid is production. Preferred future automation: **RazorpayX UPI payouts** to cook VPAs from business balance (not personal GPay). Prerequisites + engineering sketch: **[PAYOUTS.md](./PAYOUTS.md)**. Blocked on Razorpay RM confirmation (X + UPI payout eligibility).
+---
 
-## Built for Route filings
+## Pipeline notes
 
-- `GET /admin/analytics/turnover` aggregates paid-order food GMV, platform/delivery fees, refunds, and settlement nets per cook for week / month / year (or custom `from`–`to`).  
+- **Migrate:** Deploy workflow Cloud Run Job only (RUNBOOK §4). Do not hand-deploy API ahead of migrate.  
+- **Branch protection:** **On** — `main` requires PR + CI (`test`, `Docker web build`) + conversation resolution; no force-push.  
+- **Mocks on GitHub vars:** `MOCK_*=false`, `AUTH_ENFORCE=true` (aligned with live staging intent). Local laptop stays on mocks until you test live webhooks.  

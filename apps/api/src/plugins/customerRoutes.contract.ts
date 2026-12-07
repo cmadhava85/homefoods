@@ -1,9 +1,13 @@
 import {
   ADDRESS_LINE_MAX,
   ADDRESS_LINE_MIN,
+  AREA_NAME_MAX,
   COOK_REPLY_MAX,
   FULL_NAME_MAX,
   FULL_NAME_MIN,
+  NEARBY_KITCHEN_RADIUS_KM,
+  NEARBY_KITCHEN_RADIUS_MAX_KM,
+  SERVICE_AREAS_INPUT_MAX,
   REVIEW_COMMENT_MAX,
   REVIEW_RATING_MAX,
   REVIEW_RATING_MIN,
@@ -63,10 +67,30 @@ export const PublicIdParams = z.object({ publicId: OrderPublicId });
 export const CheckoutIdParams = z.object({ checkoutId: CheckoutId });
 export const IdParams = z.object({ id: IdParam });
 
+const OptionalNum = (schema: z.ZodNumber) =>
+  z.preprocess((v) => (v === "" || v == null ? undefined : Number(v)), schema.optional());
+const QueryLat = OptionalNum(z.number().min(-90).max(90)).describe("Search centre latitude (device or area)");
+const QueryLng = OptionalNum(z.number().min(-180).max(180)).describe("Search centre longitude");
+
 export const KitchensQuery = z.object({
   pin: z
     .preprocess((v) => (v === "" || v == null ? undefined : v), PinCode.optional())
-    .describe("Filter by area code (blank = all)"),
+    .describe("Filter by area code (blank = all). With lat/lng: fallback for kitchens without a location"),
+  lat: QueryLat,
+  lng: QueryLng,
+  radiusKm: OptionalNum(z.number().min(0.5).max(NEARBY_KITCHEN_RADIUS_MAX_KM)).describe(
+    `Distance search radius in km (default ${NEARBY_KITCHEN_RADIUS_KM})`,
+  ),
+  meal: z
+    .preprocess((v) => (v === "" || v == null ? undefined : String(v).toUpperCase()), MealType.optional())
+    .describe("BREAKFAST | LUNCH | DINNER (default LUNCH); breakfast/dinner list only kitchens offering it"),
+});
+export const AreasQuery = z.object({
+  q: z.string().min(1).max(AREA_NAME_MAX).describe("Area name (e.g. Nanmangalam) or 6-digit PIN"),
+});
+export const NearestAreaQuery = z.object({
+  lat: z.coerce.number().min(-90).max(90),
+  lng: z.coerce.number().min(-180).max(180),
 });
 export const AdsQuery = z.object({ pin: PinCode });
 export const KitchenMenuQuery = z.object({
@@ -130,6 +154,11 @@ const OrderLineInput = {
 };
 
 const CheckoutPayInput = {
+  deliveryNote: z
+    .string()
+    .max(200)
+    .optional()
+    .describe("Handoff instructions for the cook / rider (gate code, call on arrival, landmark)"),
   useCredit: z.boolean().optional().describe("Spend LocalMeals credit first (default true)"),
   expectedCreditPaise: Paise.optional().describe(
     "Credit shown at confirmation; never spend more, and return 409 if that amount is unavailable",
@@ -239,8 +268,23 @@ export const CookApplyBody = z
     payoutUpiId: z.string().max(80).nullable().optional(),
     payoutAccountNote: z.string().max(500).nullable().optional(),
     pickupLandmark: z.string().max(300).nullable().optional(),
+    areaName: z
+      .string()
+      .max(AREA_NAME_MAX)
+      .nullable()
+      .optional()
+      .describe("Neighbourhood name customers search for (e.g. Nanmangalam)"),
+    lat: z.number().min(-90).max(90).nullable().optional().describe("Kitchen GPS latitude"),
+    lng: z.number().min(-180).max(180).nullable().optional().describe("Kitchen GPS longitude"),
+    serviceAreas: z
+      .string()
+      .max(SERVICE_AREAS_INPUT_MAX)
+      .nullable()
+      .optional()
+      .describe("Other areas served, comma-separated names and/or PINs (e.g. “Medavakkam, Nanmangalam 600129”)"),
     acceptedKitchenStandards: z.literal(true),
   })
+  .refine((b) => (b.lat == null) === (b.lng == null), { message: "lat and lng go together" })
   .describe("Public cook enrollment");
 
 const NoBody = z.object({}).describe("No body fields");
@@ -303,6 +347,13 @@ const PublicCook = z
     pickupEnabled: z.boolean(),
     intakePaused: z.boolean(),
     intakePausedDate: Text(10).nullable(),
+    leaveFrom: Text(10).nullable().describe("Planned leave start (no orders until leaveTo)"),
+    leaveTo: Text(10).nullable(),
+    areaName: Text(80).nullable().describe("Kitchen's neighbourhood"),
+    servedAreas: z
+      .array(z.object({ name: Text(80).nullable(), pinCode: Text(6) }))
+      .max(15)
+      .describe("Other areas the kitchen delivers to (flat fee)"),
     lateOrdersEnabled: z.boolean(),
     fulfillmentOffers: FulfillmentOffers,
     photoUrl: Url.nullable(),
@@ -539,7 +590,7 @@ const BatchResult = z
     creditAppliedPaise: Paise.optional(),
     foodDiscountTotalPaise: Paise,
     weekDiscountPercent: Percent.nullable(),
-    status: z.enum(["AWAITING_PAYMENT", "PAID"]).describe("PAID when credit covered the whole cart"),
+    status: OrderStatus.describe("Current status of the replayed checkout"),
     orders: z.array(OrderRow).max(42),
   })
   .describe("Week-cart payment");
@@ -605,12 +656,27 @@ const KitchenCard = PublicCook.extend({
   orderingOpen: z.boolean(),
   nextServiceDate: IsoDate.nullable(),
   openStatusLabel: Label,
-  mealType: z.literal("LUNCH"),
+  mealType: MealType.describe("Meal the card's cut-off, window, price and open status refer to"),
   coverImageUrl: Url.nullable(),
   fromPricePaise: Paise.nullable().describe("Lowest available lunch plate on the next open day"),
   platesThisWeek: Count,
   reviews: ReviewSummary,
   sponsored: z.boolean(),
+  distanceKm: z
+    .number()
+    .min(0)
+    .max(20_000)
+    .nullable()
+    .describe("Approximate distance (0.5 km steps) for location searches; null otherwise"),
+  allVeg: z.boolean().nullable().describe("Every plate on the next open day is vegetarian (null = no menu yet)"),
+});
+
+const Area = z.object({
+  name: Text(80),
+  pinCode: PinCode,
+  district: Text(80).nullable(),
+  lat: z.number().min(-90).max(90).nullable(),
+  lng: z.number().min(-180).max(180).nullable(),
 });
 
 const MenuDay = z.object({
@@ -772,6 +838,30 @@ export const customerOperations = defineOperations([
   },
   {
     method: "get",
+    path: "/areas",
+    operationId: "searchAreas",
+    summary: "Search areas by name or PIN (for customers who don't know their PIN)",
+    tags: ["Kitchens"],
+    access: "public",
+    query: AreasQuery,
+    response: z.object({ areas: z.array(Area).max(20) }),
+  },
+  {
+    method: "get",
+    path: "/areas/nearest",
+    operationId: "nearestArea",
+    summary: "Nearest known area to a device location",
+    tags: ["Kitchens"],
+    access: "public",
+    query: NearestAreaQuery,
+    response: z.object({
+      area: Area.omit({ lat: true, lng: true })
+        .extend({ distanceKm: z.number().min(0).max(1000) })
+        .nullable(),
+    }),
+  },
+  {
+    method: "get",
     path: "/ads",
     operationId: "listPinAds",
     summary: "Active pin ads / kitchen boosts (empty when ads are off)",
@@ -911,6 +1001,20 @@ export const customerOperations = defineOperations([
     access: "customer",
     body: AddressCreateBody,
     response: Address,
+  },
+  {
+    method: "delete",
+    path: "/me/addresses/:id",
+    operationId: "deleteMyAddress",
+    summary: "Remove a saved address (blocked while an upcoming order uses it)",
+    tags: ["Account"],
+    access: "customer",
+    params: IdParams,
+    response: z.object({
+      ok: z.literal(true),
+      archived: z.boolean().describe("Kept hidden because past orders reference it"),
+    }),
+    errors: { 409: "Used by an upcoming order" },
   },
   {
     method: "patch",
@@ -1223,7 +1327,7 @@ export const customerOperations = defineOperations([
     method: "post",
     path: "/orders/:publicId/concern",
     operationId: "raiseOrderConcern",
-    summary: "Raise a concern on a paid order (creates a support ticket)",
+    summary: "Raise a concern (payment anytime in pay-flow/pre-delivery; food/cook only after delivery)",
     tags: ["Orders"],
     access: "customer",
     params: PublicIdParams,

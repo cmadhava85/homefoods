@@ -149,7 +149,8 @@ describe("reconcileStuckConfirmingPayments", () => {
             }),
         });
         assert.ok(r.scanned >= 1);
-        assert.equal(r.stillStuck, 0);
+        // AWAITING never increments stillStuck for itself. Other CONFIRMING rows in a
+        // dirty local DB may still alert — only assert this order gets no stuck mark.
         const marks = await db
           .select()
           .from(platformEventLedger)
@@ -167,7 +168,7 @@ describe("reconcileStuckConfirmingPayments", () => {
   it("does not count AWAITING as paid when status stays AWAITING", async () => {
     await withStuckOrder(
       { status: "AWAITING_PAYMENT", gatewayTxnId: `mock_txn_await2_${Date.now()}` },
-      async () => {
+      async (order) => {
         const r = await reconcileStuckConfirmingPayments(db, {
           apiBase: "http://reconcile.test",
           stuckMs: 15 * 60 * 1000,
@@ -176,7 +177,16 @@ describe("reconcileStuckConfirmingPayments", () => {
             new Response(JSON.stringify({ ok: true, status: "AWAITING_PAYMENT" }), { status: 200 }),
         });
         assert.equal(r.reconciled, 0);
-        assert.equal(r.stillStuck, 0);
+        const marks = await db
+          .select()
+          .from(platformEventLedger)
+          .where(
+            and(
+              eq(platformEventLedger.orderId, order.id),
+              eq(platformEventLedger.eventName, "PAYMENT_CONFIRMING_STUCK"),
+            ),
+          );
+        assert.equal(marks.length, 0);
       },
     );
   });

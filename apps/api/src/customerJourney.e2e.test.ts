@@ -18,7 +18,13 @@ import { closeDb, createDb, outbox } from "@localmeals/db";
 import { CORR_PAYLOAD_KEY, fastifyLoggerOptions } from "@localmeals/observability";
 import { isMockPayments as paymentsAreMock } from "@localmeals/adapters";
 import { buildApp } from "./app.js";
-import { customerWithAddress, loginCook, testMobile, OPEN_LUNCH_MEAL_SETTINGS } from "./testHelpers.js";
+import {
+  customerWithAddress,
+  loginCook,
+  openLunchMenu,
+  testMobile,
+  OPEN_LUNCH_MEAL_SETTINGS,
+} from "./testHelpers.js";
 
 process.env.LUNCH_CUTOFF_HOUR = "23";
 process.env.LUNCH_CUTOFF_MINUTE = "59";
@@ -56,6 +62,7 @@ describe("customer ordering journey + logs", () => {
   const app = buildApp(db, { loggerInstance: logger });
   let cookHeaders: { authorization: string };
   let menuItemId = 1;
+  let orderServiceDate = "";
 
   before(async () => {
     await app.ready();
@@ -71,9 +78,9 @@ describe("customer ordering journey + logs", () => {
       headers: cookHeaders,
       payload: OPEN_LUNCH_MEAL_SETTINGS,
     });
-    const menu = await app.inject({ method: "GET", url: "/kitchens/csk-homemade-delights/menu" });
-    assert.ok(menu.json().menus?.[0], "No menu for csk-homemade-delights — run npm run db:seed");
-    menuItemId = menu.json().menus[0].id;
+    const open = await openLunchMenu(app, "csk-homemade-delights");
+    menuItemId = open.menuItemId;
+    orderServiceDate = open.serviceDate;
   });
 
   after(async () => {
@@ -101,6 +108,7 @@ describe("customer ordering journey + logs", () => {
           qty: 1,
           spice: "NORMAL",
           addressId,
+          serviceDate: orderServiceDate,
         },
       });
       assert.equal(created.statusCode, 200, created.body);
@@ -212,15 +220,21 @@ describe("customer ordering journey + logs", () => {
       const paidTrace = paid.headers["x-trace-id"] ?? paidBody.traceId ?? paidBody.order?.traceId;
       assert.equal(String(paidTrace), row!.traceId, "webhook reuses same traceId");
 
-      await app.inject({
+      // Kitchen batch ops default to today; OPEN_LUNCH orders often land on tomorrow+.
+      const serviceDate = row!.serviceDate;
+      const cooking = await app.inject({
         method: "POST",
-        url: "/internal/cutoffs/LUNCH",
-        payload: { force: true },
+        url: "/cooks/csk-homemade-delights/cooking",
+        headers: cookHeaders,
+        payload: { serviceDate },
       });
+      assert.equal(cooking.statusCode, 200, cooking.body);
+
       const packed = await app.inject({
         method: "POST",
         url: "/cooks/csk-homemade-delights/pack",
         headers: cookHeaders,
+        payload: { serviceDate },
       });
       assert.equal(packed.statusCode, 200, packed.body);
 
@@ -228,6 +242,7 @@ describe("customer ordering journey + logs", () => {
         method: "POST",
         url: "/cooks/csk-homemade-delights/dispatch",
         headers: cookHeaders,
+        payload: { serviceDate },
       });
       assert.equal(dispatched.statusCode, 200, dispatched.body);
 

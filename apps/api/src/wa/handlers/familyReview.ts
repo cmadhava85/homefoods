@@ -2,7 +2,7 @@ import {
   parseFamilyInviteCommand,
   parseReviewCommand,
 } from "@localmeals/adapters";
-import { publicErrorMessage } from "../../httpErrors.js";
+import { httpStatusForError, publicErrorMessage } from "../../httpErrors.js";
 import type { WaSession } from "../session.js";
 
 /** Family-pay invite/accept + post-delivery review via WhatsApp. */
@@ -33,6 +33,7 @@ export async function handleFamilyReview(s: WaSession): Promise<object> {
       });
       return { ok: true, intent, linkId: link.id, replies: replies() };
     } catch (e) {
+      if (httpStatusForError(e) >= 500) throw e;
       await wa.send({
         to: from,
         body: publicErrorMessage(e, waLocale),
@@ -65,6 +66,7 @@ export async function handleFamilyReview(s: WaSession): Promise<object> {
       });
       return { ok: true, intent, linkId: pending.id, replies: replies() };
     } catch (e) {
+      if (httpStatusForError(e) >= 500) throw e;
       await wa.send({
         to: from,
         body: publicErrorMessage(e, waLocale),
@@ -102,6 +104,7 @@ export async function handleFamilyReview(s: WaSession): Promise<object> {
       });
       return { ok: true, intent, reviewId: review.id, replies: replies() };
     } catch (e) {
+      if (httpStatusForError(e) >= 500) throw e;
       await wa.send({
         to: from,
         body: publicErrorMessage(e, waLocale),

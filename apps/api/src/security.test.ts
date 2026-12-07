@@ -1,11 +1,13 @@
 import "dotenv/config";
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { buildApp } from "./app.js";
-import { closeDb, createDb } from "@localmeals/db";
+import { MockPaymentProvider } from "@localmeals/adapters";
+import { closeDb, createDb, orders, webhookInbox } from "@localmeals/db";
 import { assertProductionConfig } from "./prodConfig.js";
 import { customerWithAddress, loginCustomer, loginCook, testMobile } from "./testHelpers.js";
+import { httpIdempotencyKey } from "./services/orders.js";
 
 process.env.MOCK_PAYMENTS = "true";
 process.env.MOCK_WHATSAPP = "true";
@@ -374,6 +376,277 @@ describe("security regressions", () => {
     assert.equal(second.statusCode, 200, second.body);
     assert.equal(second.json().publicId, first.json().publicId);
     assert.equal(second.json().gatewayTxnId, first.json().gatewayTxnId);
+    const changedPayload = await app.inject({
+      method: "POST",
+      url: "/orders",
+      headers: { ...headers, "idempotency-key": key },
+      payload: { ...payload, qty: 2 },
+    });
+    assert.equal(changedPayload.statusCode, 409, changedPayload.body);
+
+    const paid = await app.inject({
+      method: "POST",
+      url: "/payments/mock-confirm",
+      payload: { gatewayTxnId: first.json().gatewayTxnId },
+    });
+    assert.equal(paid.statusCode, 200, paid.body);
+    const afterPayment = await app.inject({
+      method: "POST",
+      url: "/orders",
+      headers: { ...headers, "idempotency-key": key },
+      payload,
+    });
+    assert.equal(afterPayment.statusCode, 200, afterPayment.body);
+    assert.equal(afterPayment.json().publicId, first.json().publicId);
+    assert.equal(afterPayment.json().gatewayTxnId, first.json().gatewayTxnId);
+  });
+
+  it("does not return an incomplete replay while payment-link creation is in flight", async () => {
+    const week = await app.inject({
+      method: "GET",
+      url: "/kitchens/csk-homemade-delights/week?days=7&meal=LUNCH",
+    });
+    assert.equal(week.statusCode, 200, week.body);
+    const day = (
+      week.json().plan as Array<{
+        serviceDate: string;
+        menus: Array<{ id: number }>;
+        orderingOpen: boolean;
+      }>
+    ).find((d) => d.orderingOpen && d.menus.length > 0);
+    assert.ok(day);
+    const { mobile, addressId, headers } = await customerWithAddress(app, testMobile("77"));
+    const key = `e2e-idem-pending-${mobile}-${Date.now()}`;
+    const payload = {
+      customerMobile: mobile,
+      cookSlug: "csk-homemade-delights",
+      menuItemId: day.menus[0]!.id,
+      qty: 1,
+      addressId,
+      serviceDate: day.serviceDate,
+    };
+    const originalCreatePayment = MockPaymentProvider.prototype.createPayment;
+    let paymentStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      paymentStarted = resolve;
+    });
+    let finishPayment!: () => void;
+    const paymentGate = new Promise<void>((resolve) => {
+      finishPayment = resolve;
+    });
+    MockPaymentProvider.prototype.createPayment = async function (input) {
+      paymentStarted();
+      await paymentGate;
+      return originalCreatePayment.call(this, input);
+    };
+
+    try {
+      const firstPromise = app.inject({
+        method: "POST",
+        url: "/orders",
+        headers: { ...headers, "idempotency-key": key },
+        payload,
+      });
+      await started;
+      const retry = await app.inject({
+        method: "POST",
+        url: "/orders",
+        headers: { ...headers, "idempotency-key": key },
+        payload,
+      });
+      assert.equal(retry.statusCode, 503, retry.body);
+      finishPayment();
+      const first = await firstPromise;
+      assert.equal(first.statusCode, 200, first.body);
+      assert.ok(first.json().gatewayTxnId);
+    } finally {
+      finishPayment();
+      MockPaymentProvider.prototype.createPayment = originalCreatePayment;
+    }
+  });
+
+  it("does not reuse an explicit key after an ambiguous payment-link failure", async () => {
+    const week = await app.inject({
+      method: "GET",
+      url: "/kitchens/csk-homemade-delights/week?days=7&meal=LUNCH",
+    });
+    assert.equal(week.statusCode, 200, week.body);
+    const day = (
+      week.json().plan as Array<{
+        serviceDate: string;
+        menus: Array<{ id: number }>;
+        orderingOpen: boolean;
+      }>
+    ).find((d) => d.orderingOpen && d.menus.length > 0);
+    assert.ok(day);
+    const { mobile, addressId, headers } = await customerWithAddress(app, testMobile("78"));
+    const key = `e2e-idem-ambiguous-${mobile}-${Date.now()}`;
+    const payload = {
+      customerMobile: mobile,
+      cookSlug: "csk-homemade-delights",
+      menuItemId: day.menus[0]!.id,
+      qty: 1,
+      addressId,
+      serviceDate: day.serviceDate,
+    };
+    const originalCreatePayment = MockPaymentProvider.prototype.createPayment;
+    let attempts = 0;
+    MockPaymentProvider.prototype.createPayment = async function () {
+      attempts++;
+      throw Object.assign(new Error("provider response lost"), { code: "ECONNRESET" });
+    };
+
+    try {
+      const first = await app.inject({
+        method: "POST",
+        url: "/orders",
+        headers: { ...headers, "idempotency-key": key },
+        payload,
+      });
+      assert.equal(first.statusCode, 502, first.body);
+      const replay = await app.inject({
+        method: "POST",
+        url: "/orders",
+        headers: { ...headers, "idempotency-key": key },
+        payload,
+      });
+      assert.equal(replay.statusCode, 200, replay.body);
+      const saved = await db.query.orders.findFirst({
+        where: (t, { eq: e }) => e(t.idempotencyKey, httpIdempotencyKey(mobile, key)),
+      });
+      assert.equal(replay.json().publicId, saved?.publicId);
+      assert.equal(replay.json().status, "CANCELLED");
+      assert.equal(attempts, 1, "an ambiguous failure cannot trigger a second provider call");
+      const changed = await app.inject({
+        method: "POST",
+        url: "/orders",
+        headers: { ...headers, "idempotency-key": key },
+        payload: { ...payload, qty: 2 },
+      });
+      assert.equal(changed.statusCode, 409, changed.body);
+    } finally {
+      MockPaymentProvider.prototype.createPayment = originalCreatePayment;
+    }
+  });
+
+  it("batch Idempotency-Key rejects changed carts and replays after payment", async () => {
+    const week = await app.inject({
+      method: "GET",
+      url: "/kitchens/csk-homemade-delights/week?days=7&meal=LUNCH",
+    });
+    assert.equal(week.statusCode, 200, week.body);
+    const day = (
+      week.json().plan as Array<{
+        serviceDate: string;
+        menus: Array<{ id: number }>;
+        orderingOpen: boolean;
+      }>
+    ).find((d) => d.orderingOpen && d.menus.length > 0);
+    assert.ok(day);
+    const { mobile, addressId, headers } = await customerWithAddress(app, testMobile("76"));
+    const key = `e2e-batch-idem-${mobile}-${Date.now()}`;
+    const payload = {
+      customerMobile: mobile,
+      cookSlug: "csk-homemade-delights",
+      addressId,
+      lines: [{ menuItemId: day.menus[0]!.id, serviceDate: day.serviceDate, qty: 1, spice: "NORMAL" as const }],
+    };
+    const first = await app.inject({
+      method: "POST",
+      url: "/orders/batch",
+      headers: { ...headers, "idempotency-key": key },
+      payload,
+    });
+    assert.equal(first.statusCode, 200, first.body);
+    const changedPayload = await app.inject({
+      method: "POST",
+      url: "/orders/batch",
+      headers: { ...headers, "idempotency-key": key },
+      payload: {
+        ...payload,
+        lines: [{ ...payload.lines[0]!, qty: 2 }],
+      },
+    });
+    assert.equal(changedPayload.statusCode, 409, changedPayload.body);
+
+    const paid = await app.inject({
+      method: "POST",
+      url: "/payments/mock-confirm",
+      payload: { gatewayTxnId: first.json().gatewayTxnId },
+    });
+    assert.equal(paid.statusCode, 200, paid.body);
+    const afterPayment = await app.inject({
+      method: "POST",
+      url: "/orders/batch",
+      headers: { ...headers, "idempotency-key": key },
+      payload,
+    });
+    assert.equal(afterPayment.statusCode, 200, afterPayment.body);
+    assert.equal(afterPayment.json().checkoutId, first.json().checkoutId);
+    assert.equal(afterPayment.json().gatewayTxnId, first.json().gatewayTxnId);
+  });
+
+  it("keeps a failed batch checkout bound to its explicit idempotency key", async () => {
+    const week = await app.inject({
+      method: "GET",
+      url: "/kitchens/csk-homemade-delights/week?days=7&meal=LUNCH",
+    });
+    assert.equal(week.statusCode, 200, week.body);
+    const day = (
+      week.json().plan as Array<{
+        serviceDate: string;
+        menus: Array<{ id: number }>;
+        orderingOpen: boolean;
+      }>
+    ).find((d) => d.orderingOpen && d.menus.length > 0);
+    assert.ok(day);
+    const { mobile, addressId, headers } = await customerWithAddress(app, testMobile("79"));
+    const key = `e2e-batch-idem-ambiguous-${mobile}-${Date.now()}`;
+    const payload = {
+      customerMobile: mobile,
+      cookSlug: "csk-homemade-delights",
+      addressId,
+      lines: [{ menuItemId: day.menus[0]!.id, serviceDate: day.serviceDate, qty: 1, spice: "NORMAL" as const }],
+    };
+    const originalCreatePayment = MockPaymentProvider.prototype.createPayment;
+    let attempts = 0;
+    MockPaymentProvider.prototype.createPayment = async function () {
+      attempts++;
+      throw Object.assign(new Error("provider response lost"), { code: "ECONNRESET" });
+    };
+
+    try {
+      const first = await app.inject({
+        method: "POST",
+        url: "/orders/batch",
+        headers: { ...headers, "idempotency-key": key },
+        payload,
+      });
+      assert.equal(first.statusCode, 502, first.body);
+      const saved = await db.query.orders.findFirst({
+        where: (t, { eq: e }) => e(t.idempotencyKey, `${httpIdempotencyKey(mobile, key)}|line|0`),
+      });
+      assert.ok(saved);
+      const replay = await app.inject({
+        method: "POST",
+        url: "/orders/batch",
+        headers: { ...headers, "idempotency-key": key },
+        payload,
+      });
+      assert.equal(replay.statusCode, 200, replay.body);
+      assert.equal(replay.json().checkoutId, saved.checkoutId);
+      assert.equal(replay.json().status, "CANCELLED");
+      assert.equal(attempts, 1, "an ambiguous batch failure cannot trigger a second provider call");
+      const changed = await app.inject({
+        method: "POST",
+        url: "/orders/batch",
+        headers: { ...headers, "idempotency-key": key },
+        payload: { ...payload, lines: [{ ...payload.lines[0]!, qty: 2 }] },
+      });
+      assert.equal(changed.statusCode, 409, changed.body);
+    } finally {
+      MockPaymentProvider.prototype.createPayment = originalCreatePayment;
+    }
   });
 
 
@@ -386,15 +659,19 @@ describe("security regressions", () => {
     assert.equal(res.statusCode, 400, res.body);
   });
 
-  it("payment webhook acks unknown txn with 200 (no Razorpay retry storm)", async () => {
+  it("payment webhook retains an unknown financial reference for recovery instead of acknowledging a dropped payment", async () => {
+    const payload = { gatewayTxnId: `plink_missing_${Date.now()}`, status: "captured" };
     const res = await app.inject({
       method: "POST",
       url: "/webhooks/payments",
-      payload: { gatewayTxnId: "plink_does_not_exist_xyz", status: "captured" },
+      payload,
     });
-    assert.equal(res.statusCode, 200, res.body);
-    assert.equal(res.json().ignored, true);
-    assert.equal(res.json().reason, "order_not_found");
+    assert.equal(res.statusCode, 503, res.body);
+    const saved = await db.query.webhookInbox.findFirst({
+      where: eq(webhookInbox.rawBody, JSON.stringify(payload)),
+    });
+    assert.equal(saved?.status, "RETRY");
+    assert.equal(saved?.attempts, 1);
   });
 
   it("payment webhook rejects forged signature when live payments mode", async () => {

@@ -12,7 +12,7 @@ locals {
 
 check "db_connection_budget" {
   assert {
-    condition = local.db_connection_budget_used <= local.db_connection_budget_cap
+    condition     = local.db_connection_budget_used <= local.db_connection_budget_cap
     error_message = <<-EOT
       DB connection budget exceeded: need ${local.db_connection_budget_used} backends
       (api ${var.api_max_instances}×${var.db_pool_max_api} + worker ${var.worker_max_instances}×${var.db_pool_max_worker} + 3)

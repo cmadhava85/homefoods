@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { ADDRESS_LINE_MAX } from "@localmeals/domain";
 import { authFetch } from "@/lib/auth";
+import { AreaPinInput, pinNear } from "@/components/AreaPinInput";
 import { useLocale } from "@/components/LocaleProvider";
 import { validateAddressLine, validatePin } from "@localmeals/i18n";
 
@@ -60,12 +61,23 @@ export function CheckoutAddressPicker({
   compact?: boolean;
 }) {
   const { t } = useLocale();
+  // Unique per mount — kitchen page can render two pickers; shared name unchecks the other.
+  const radioName = `checkout-delivery-address-${useId()}`;
   // Always open the form when the customer has no saved address yet.
   const [showAdd, setShowAdd] = useState(addresses.length === 0);
   const [label, setLabel] = useState<Label>("HOME");
   const [line1, setLine1] = useState("");
   const [line2, setLine2] = useState("");
-  const [pinCode, setPinCode] = useState("600119");
+  const [pinCode, setPinCode] = useState("");
+  // Prefill from the area the customer searched on Discover (never assume one).
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("lm_pin");
+      if (saved && /^\d{6}$/.test(saved)) setPinCode((cur) => cur || saved);
+    } catch {
+      /* ignore */
+    }
+  }, []);
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [locating, setLocating] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -83,6 +95,10 @@ export function CheckoutAddressPicker({
       const next = await readDeviceLocation();
       setCoords(next);
       if (!next) setErr(t("address.locationHint"));
+      else if (!/^\d{6}$/.test(pinCode.trim())) {
+        const pin = await pinNear(next.lat, next.lng);
+        if (pin) setPinCode(pin);
+      }
     } finally {
       setLocating(false);
     }
@@ -138,18 +154,22 @@ export function CheckoutAddressPicker({
           </legend>
           <div className="checkout-address-options" role="radiogroup" aria-required={required || undefined}>
             {addresses.map((a) => {
-              const selected = addressId === String(a.id);
+              const id = String(a.id);
+              const selected = addressId === id;
               return (
                 <label
                   key={a.id}
                   className={`checkout-address-option${selected ? " is-selected" : ""}`}
+                  onClick={() => {
+                    if (!selected) onChange(id);
+                  }}
                 >
                   <input
                     type="radio"
-                    name="checkout-delivery-address"
-                    value={a.id}
+                    name={radioName}
+                    value={id}
                     checked={selected}
-                    onChange={() => onChange(String(a.id))}
+                    onChange={() => onChange(id)}
                     required={required}
                   />
                   <span className="checkout-address-option-body">
@@ -180,7 +200,7 @@ export function CheckoutAddressPicker({
             <p className="muted checkout-address-pick-hint">{t("address.choose")}</p>
           ) : null}
         </fieldset>
-      ) : !showAdd ? (
+      ) : (
         <div className="checkout-address-empty">
           <div className="checkout-address-empty-copy">
             <strong>
@@ -189,11 +209,13 @@ export function CheckoutAddressPicker({
             </strong>
             <p className="muted">{t("address.needOne")}</p>
           </div>
-          <button className="btn sm" type="button" onClick={() => setShowAdd(true)}>
-            {t("address.add")}
-          </button>
+          {!showAdd ? (
+            <button className="btn sm" type="button" onClick={() => setShowAdd(true)}>
+              {t("address.add")}
+            </button>
+          ) : null}
         </div>
-      ) : null}
+      )}
       {!showAdd && addresses.length > 0 ? (
         <button
           className="btn sm secondary checkout-address-add-btn"
@@ -217,15 +239,12 @@ export function CheckoutAddressPicker({
             </select>
             <label className="checkout-address-field">
               <span className="checkout-address-label">{t("address.pin")}</span>
-              <input
+              <AreaPinInput
                 id="checkout-pin"
-                type="text"
                 value={pinCode}
-                onChange={(e) => setPinCode(e.target.value)}
-                maxLength={20}
-                inputMode="numeric"
-                aria-invalid={Boolean(fieldErr.pin)}
-                aria-describedby={fieldErr.pin ? "checkout-pin-err" : undefined}
+                onChange={setPinCode}
+                invalid={Boolean(fieldErr.pin)}
+                describedBy={fieldErr.pin ? "checkout-pin-err" : undefined}
               />
             </label>
           </div>

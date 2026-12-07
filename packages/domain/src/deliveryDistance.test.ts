@@ -163,4 +163,41 @@ describe("delivery distance", () => {
       null,
     );
   });
+
+  it("uses a directory PIN centre for PINs outside the built-in table", () => {
+    const centre = { lat: 12.925, lng: 80.199 };
+    assert.equal(resolveAddressLatLng({ pinCode: "600129" }), null);
+    assert.deepEqual(resolveAddressLatLng({ pinCode: "600129", pinCentre: centre }), centre);
+    const near = { lat: 12.93, lng: 80.2 };
+    assert.deepEqual(resolveAddressLatLng({ pinCode: "600129", pinCentre: centre, ...near }), near);
+    const quote = resolveSelfDeliveryPaise({
+      distanceLimitsEnabled: true,
+      fulfillmentMode: "DELIVERY",
+      flatSelfDeliveryFeePaise: 2500,
+      cookLat: "12.93",
+      cookLng: "80.19",
+      addressPinCode: "600129",
+      addressPinCentre: centre,
+    });
+    assert.equal(quote.band, "FREE");
+  });
+
+  it("served areas beyond the limit pay the flat fee instead of being blocked", () => {
+    const base = {
+      distanceLimitsEnabled: true,
+      fulfillmentMode: "DELIVERY",
+      flatSelfDeliveryFeePaise: 3000,
+      cookLat: "12.90",
+      cookLng: "80.23",
+      addressLat: "12.99",
+      addressLng: "80.17",
+      addressPinCode: "600119",
+      addressPinCentre: { lat: 12.99, lng: 80.17 },
+    };
+    assert.equal(resolveSelfDeliveryPaise(base).band, "TOO_FAR");
+    const served = resolveSelfDeliveryPaise({ ...base, addressServedByCook: true });
+    assert.equal(served.band, "PAID");
+    assert.equal(served.deliveryPaise, 3000);
+  });
 });
+

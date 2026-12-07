@@ -216,6 +216,6 @@ No production alerting (uptime / 5xx / log metrics). Faults were classified as *
 | Action | Links to | Owner | Done |
 |--------|----------|-------|------|
 | Configure alert channels + uptime/5xx policies; test-fire | [OPS P0-2](./OPS_READINESS.md#p0-2--no-alerting-exists-in-production) | Ops | [ ] |
-| Unclassified errors → 500 + log stack; generic client message + `requestId` | [OPS P0-3](./OPS_READINESS.md#p0-3--server-faults-become-400s-are-not-logged-and-leak-internals) | Eng | [ ] |
-| Restrict deploy to pipeline SA; fail readiness when migrations lag code; remove manual-migration instructions | [OPS P1-4](./OPS_READINESS.md#p1-4--manual-deploy-bypassed-migrations-root-cause-of-23-nov-outage) | Eng / Ops | [ ] |
+| Unclassified errors → 500 + log stack; generic client message + `requestId` | [OPS P0-3](./OPS_READINESS.md#p0-3--server-faults-become-400s-are-not-logged-and-leak-internals) | Eng | [x] |
+| Restrict deploy to pipeline SA; fail readiness when migrations lag code; remove manual-migration instructions | [OPS P1-4](./OPS_READINESS.md#p1-4--manual-deploy-bypassed-migrations-root-cause-of-23-nov-outage) | Eng / Ops | [x] |
 | Named on-call + this incident process | [OPS P1-10](./OPS_READINESS.md#p1-10--ownership-on-call-escalation-incident-process) | Ops | [x] |

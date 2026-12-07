@@ -45,7 +45,7 @@ export async function ensureCustomerUser(
       mobileNumber: userMobile,
       fullName: "Guest",
       primaryAddress: "Address on file",
-      pinCode: opts?.pinCode ?? "600119",
+      pinCode: opts?.pinCode ?? null,
       preferredLanguage: opts?.preferredLanguage ?? "en",
       segment: "BACHELOR",
     })

@@ -6,14 +6,16 @@ Defaults tuned for **one-kitchen / one-pin** launch on GCP. Product fee rules st
 
 | Control | Default |
 |---------|---------|
-| Cloud SQL | `db-f1-micro`, ZONAL, disk autoresize **cap 20 GB** |
-| API / web | **min 0**, max 3, `cpu_idle=true` (CPU billed only on request) |
-| Worker | **min 1** (outbox), max 2, poll every **5 s**, `DB_POOL_MAX=2` |
-| Pub/Sub | **Off** (`create_pubsub=false`) — unused while worker polls DB outbox |
+| Cloud SQL | `db-f1-micro`, ZONAL, disk autoresize **cap 20 GB**, backups **7**, PITR **3 d**, Query Insights **off** |
+| API / web / worker | **min 0** (worker via push), max 3 / 3 / 2, **`run_cpu=0.5`** + **concurrency 1** (required when cpu &lt; 1), `cpu_idle=true`. Same profile for production — no separate prod stack. |
+| Worker | **Push mode** (`worker_push_mode=true`): Pub/Sub wake + **`*/5`** drain fallback; poll only if push disabled |
+| Scheduler | **LUNCH** cut-off only (`scheduler_extra_meals_enabled=false`); expire-unpaid **`*/15`** |
+| Uptime (when alerts on) | **300 s**, 3 regions (GCP minimum: Asia/Europe/USA) — longer period limits scale-to-zero wakes |
+| Pub/Sub legacy | **Off** (`create_pubsub=false`); outbox-wake topic still created for push |
 | OTel | **Off** |
-| Logs | `LOG_LEVEL=info` |
+| Logs | `LOG_LEVEL=info` + request log exclusions |
 | GCS uploads | Nearline after **30 d**, delete after **180 d** |
-| Artifact Registry | Keep **5** versions; delete older than **30 d** |
+| Artifact Registry | Keep **3** versions; delete older than **14 d** |
 | Solo overlay | `solo_kitchen_slug=csk-homemade-delights` → single kitchen; platform fee seeded at ₹0 on first boot (then Admin → Features → Pricing) |
 
 Example / tfvars:
@@ -22,9 +24,12 @@ Example / tfvars:
 solo_kitchen_slug    = "csk-homemade-delights"
 create_pubsub        = false
 otel_enabled         = false
-worker_min_instances = 1   # staging sleep: 0
+worker_push_mode     = true
+worker_min_instances = 0
+run_cpu              = "0.5"
 api_min_instances    = 0
 web_min_instances    = 0
+scheduler_extra_meals_enabled = false
 ```
 
 Apply after editing `infra/terraform/terraform.tfvars`:
@@ -39,7 +44,11 @@ If `plan` wants to **destroy** existing Pub/Sub and you are not ready, set `crea
 
 | Area | What changed | Turn on |
 |------|--------------|---------|
-| Worker | **Scale to zero.** `WORKER_MODE=push`: API publishes a debounced wake to Pub/Sub `localmeals.outbox-wake` after a response that queued outbox rows → push subscription → `POST <worker>/drain`. 1-minute Cloud Scheduler `/drain` fallback. CPU billed only during drains. Was: min 1 instance, always-on CPU (~$40–50/mo). | `terraform apply` (default `worker_push_mode = true`), **then** repo var `WORKER_PUSH_MODE=true`. Rollback: set the var to `false` (min 1 poller). |
+| Worker | **Scale to zero.** `WORKER_MODE=push`: API publishes a debounced wake to Pub/Sub `localmeals.outbox-wake` after a response that queued outbox rows → push subscription → `POST <worker>/drain`. **`*/5`** Cloud Scheduler `/drain` fallback. CPU billed only during drains. Was: min 1 instance, always-on CPU (~$40–50/mo). | `terraform apply` (default `worker_push_mode = true`). Deploy defaults push ON (`WORKER_PUSH_MODE` unset or true). Rollback: repo var `WORKER_PUSH_MODE=false`. |
+| Uptime | Longer / single-region probes so scale-to-zero stays cold | Defaults `uptime_period=300s`, `uptime_regions=["ASIA_PACIFIC"]` |
+| Extra meals | Skip BREAKFAST/DINNER Scheduler until LIVE | `scheduler_extra_meals_enabled=false`; set true when those meals sell |
+| Cloud Run CPU | **0.5** vCPU on api/web/worker | `run_cpu` + deploy `--cpu=0.5` |
+| CI minutes | Path-filter docs-only PRs; Docker web only on web changes; Trivy images on main/schedule; ZAP schedule-only; shorter artifacts (14d); deploy skips duplicate next build | Workflows under `.github/workflows/` |
 | Rate limiting | Global per-IP limit counted **in memory** per instance; route limits (OTP, login, orders, uploads, deletion) stay in Postgres. Removes one DB upsert from every request. | Default. `RATE_LIMIT_GLOBAL_STORE=postgres` restores the old behaviour. |
 | Images | API/worker: production deps only, compiled output, OTel SDK only with `--build-arg WITH_OTEL=true`. Web: Next `standalone`. ~317 / 258 / 351 MB (was the whole workspace + dev tools). Also fixes the API image missing `@localmeals/i18n`. | Default. |
 | Logs | `run.googleapis.com/requests` entries with status < 400 excluded (the app logs its own `request.completed`). | `log_exclusions_enabled = true` (default). |
@@ -95,7 +104,8 @@ When you are not demoing:
 chmod +x scripts/cost-sleep-staging.sh scripts/cost-wake-staging.sh
 ./scripts/cost-sleep-staging.sh   # worker min 0 + SQL NEVER
 # … days later …
-./scripts/cost-wake-staging.sh    # SQL ALWAYS + worker min 1
+./scripts/cost-wake-staging.sh    # SQL ALWAYS + worker min 0 (push) or 1 (poll)
+# Poll-mode wake: WORKER_PUSH_MODE=false ./scripts/cost-wake-staging.sh
 ```
 
 API/web already scale to zero; sleeping **SQL + worker** is the main staging win.
@@ -123,5 +133,20 @@ Unset `SOLO_KITCHEN_SLUG` / `NEXT_PUBLIC_SOLO_KITCHEN_SLUG` (and TF `solo_kitche
 ## Do not cut for “savings”
 
 - Prod worker **min 1** if you run it in poll mode (push mode needs the wake topic + scheduler fallback instead)  
-- Cloud SQL backups  
+- Cloud SQL backups / PITR (trim days only — keep both **on**)  
 - Webhook HMAC verification  
+
+## After changing tfvars
+
+```bash
+cd infra/terraform && terraform plan && terraform apply
+# Then redeploy so Cloud Run picks up cpu / max-instances / WORKER_MODE
+```
+
+Set GitHub repo vars (optional overrides; deploy defaults are already lean):
+
+| Var | Lean default |
+|-----|----------------|
+| `WORKER_PUSH_MODE` | unset / true |
+| `MENU_IMAGES_PUBLIC` | unset / true |
+| `WORKER_PUSH_MODE=false` | only if wake topic missing |

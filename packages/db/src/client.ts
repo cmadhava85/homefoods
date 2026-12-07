@@ -1,8 +1,11 @@
 import { drizzle } from "drizzle-orm/postgres-js";
+import type { PostgresJsQueryResultHKT } from "drizzle-orm/postgres-js";
+import type { PgDatabase } from "drizzle-orm/pg-core";
 import postgres from "postgres";
 import * as schema from "./schema.js";
 
-export type Db = ReturnType<typeof createDb>;
+/** Shared query interface, implemented by both a pool and an open transaction. */
+export type Db = PgDatabase<PostgresJsQueryResultHKT, typeof schema>;
 
 /** A pooled client or an open `db.transaction` handle — for helpers that run in either. */
 export type DbOrTx = Db | Parameters<Parameters<Db["transaction"]>[0]>[0];

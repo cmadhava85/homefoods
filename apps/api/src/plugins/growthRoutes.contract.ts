@@ -22,6 +22,15 @@ export const RepeatPlanPauseBody = z
   .describe("Pause or resume a plan");
 export const PlanIdParams = z.object({ id: IdParam });
 export const WaitlistBody = z.object({ pinCode: PinCode }).describe("Area code to be told about");
+const OptionalCoord = (min: number, max: number) =>
+  z.preprocess((v) => (v === "" || v == null ? undefined : Number(v)), z.number().min(min).max(max).optional());
+export const RecommendationsQuery = z.object({
+  pin: z
+    .preprocess((v) => (v === "" || v == null ? undefined : v), PinCode.optional())
+    .describe("Area being browsed (default: my profile PIN)"),
+  lat: OptionalCoord(-90, 90).describe("Search centre latitude (with lng: kitchens nearby)"),
+  lng: OptionalCoord(-180, 180).describe("Search centre longitude"),
+});
 export const ReferralApplyBody = z
   .object({ code: z.string().min(4).max(24).describe("Invite code") })
   .describe("Invite code from a friend");
@@ -168,6 +177,7 @@ export const growthOperations = defineOperations([
     summary: "Nearby kitchens I may like (not already saved or ordered from)",
     tags: TAGS,
     access: "customer",
+    query: RecommendationsQuery,
     response: Recommendations,
     errors: OFF,
   },
@@ -206,11 +216,20 @@ export const growthOperations = defineOperations([
     method: "get",
     path: "/admin/area-waitlist",
     operationId: "adminAreaWaitlist",
-    summary: "Waitlist demand by area",
+    summary: "Waitlist demand by area vs live kitchens serving it (guides cook recruiting)",
     tags: TAGS,
     access: "admin",
     response: z.object({
-      pins: z.array(z.object({ pinCode: PinCode, customers: Count })).max(200),
+      pins: z
+        .array(
+          z.object({
+            pinCode: PinCode,
+            customers: Count,
+            kitchens: Count.describe("Live kitchens in or serving this PIN"),
+            area: z.string().max(80).nullable(),
+          }),
+        )
+        .max(200),
     }),
   },
 ]);

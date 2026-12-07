@@ -8,6 +8,7 @@ import { useLocale } from "@/components/LocaleProvider";
 import { authFetch, loginPath } from "@/lib/auth";
 import { needsCheckoutAddress, type FulfillmentMode } from "@/lib/fulfillment";
 import { isExternalPaymentUrl, payPageHref } from "@/lib/payments";
+import { isSoloKitchenMode, kitchensBrowseHref } from "@/lib/soloKitchen";
 import { ORDER_QTY_MAX, ORDER_QTY_MIN } from "@localmeals/domain";
 import { localizedDishName } from "@localmeals/i18n";
 
@@ -188,8 +189,8 @@ export function OrderForm({
             {t("kitchen.orderNextCta", { date: nextOpenLabel })}
           </button>
         ) : (
-          <Link className="btn secondary" href="/discover">
-            {t("kitchen.browseOther")}
+          <Link className="btn secondary" href={kitchensBrowseHref()}>
+            {isSoloKitchenMode() ? t("kitchen.backToMenu") : t("kitchen.browseOther")}
           </Link>
         )}
       </div>

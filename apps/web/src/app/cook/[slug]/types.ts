@@ -58,6 +58,7 @@ export type Manifest = {
     status: string;
     customerMobile: string;
     deliveryTargetAddress: string;
+    deliveryNote?: string | null;
     fulfillmentMode?: string | null;
     logisticsMode?: string | null;
     partnerShipmentId?: string | null;

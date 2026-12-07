@@ -9,7 +9,7 @@
  *   node --import tsx --test src/opsFlows.e2e.test.ts
  */
 import "dotenv/config";
-import { after, before, describe, it } from "node:test";
+import { after, before, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { isNull } from "drizzle-orm";
 import {
@@ -17,6 +17,7 @@ import {
   isMockWhatsApp,
   resetWhatsAppProvider,
 } from "@localmeals/adapters";
+import { appZoneDateTime, serviceDateISO } from "@localmeals/domain";
 import { closeDb, createDb, outbox } from "@localmeals/db";
 import { buildApp } from "./app.js";
 import {
@@ -24,7 +25,10 @@ import {
   loginAdmin,
   loginCook,
   loginCustomer,
-  testMobile, OPEN_LUNCH_MEAL_SETTINGS } from "./testHelpers.js";
+  openLunchMenu,
+  testMobile,
+  OPEN_LUNCH_MEAL_SETTINGS,
+} from "./testHelpers.js";
 
 process.env.LUNCH_CUTOFF_HOUR = "23";
 process.env.LUNCH_CUTOFF_MINUTE = "59";
@@ -41,6 +45,7 @@ describe("ops flows e2e (gaps)", () => {
   let cookHeaders: { authorization: string };
   let adminHeaders: { authorization: string };
   let menuItemId = 1;
+  let orderServiceDate = "";
 
   async function parkPriorOutbox() {
     await db
@@ -136,9 +141,9 @@ describe("ops flows e2e (gaps)", () => {
       headers: cookHeaders,
       payload: OPEN_LUNCH_MEAL_SETTINGS,
     });
-    const menu = await app.inject({ method: "GET", url: `/kitchens/${SLUG}/menu` });
-    assert.ok(menu.json().menus?.[0], "No menu — run npm run db:seed");
-    menuItemId = menu.json().menus[0].id;
+    const open = await openLunchMenu(app, SLUG);
+    menuItemId = open.menuItemId;
+    orderServiceDate = open.serviceDate;
   });
 
   after(async () => {
@@ -163,6 +168,7 @@ describe("ops flows e2e (gaps)", () => {
         qty: 1,
         spice: "NORMAL",
         addressId,
+        serviceDate: orderServiceDate,
       },
     });
     assert.equal(created.statusCode, 200, created.body);
@@ -287,84 +293,106 @@ describe("ops flows e2e (gaps)", () => {
   });
 
   it("paid cancel after cut-off → CANCEL_REQUESTED → cook Accept → REFUNDED", async () => {
-    await app.inject({
-      method: "PATCH",
-      url: `/cooks/${SLUG}/meal-settings/LUNCH`,
-      headers: cookHeaders,
-      payload: OPEN_LUNCH_MEAL_SETTINGS,
-    });
+    // Place for *today* while morning cut-off is still open, then jump past cut-off.
+    // OPEN_LUNCH alone would land on tomorrow+, which stays cancellable after cutoffHour:0.
+    const today = serviceDateISO();
+    mock.timers.enable({ apis: ["Date"], now: appZoneDateTime(today, 7, 0) });
+    try {
+      await app.inject({
+        method: "PATCH",
+        url: `/cooks/${SLUG}/meal-settings/LUNCH`,
+        headers: cookHeaders,
+        payload: {
+          cutoffHour: 8,
+          cutoffMinute: 0,
+          deliveryWindow: OPEN_LUNCH_MEAL_SETTINGS.deliveryWindow,
+        },
+      });
 
-    const { mobile, addressId, headers } = await customerWithAddress(app, testMobile("73"));
-    const created = await app.inject({
-      method: "POST",
-      url: "/orders",
-      headers,
-      payload: {
-        customerMobile: mobile,
-        cookSlug: SLUG,
-        menuItemId,
-        qty: 1,
-        spice: "NORMAL",
-        addressId,
-      },
-    });
-    assert.equal(created.statusCode, 200, created.body);
-    const publicId = created.json().publicId as string;
-    const gatewayTxnId = created.json().gatewayTxnId as string;
+      const todayMenu = await app.inject({
+        method: "GET",
+        url: `/kitchens/${SLUG}/menu?date=${today}`,
+      });
+      assert.equal(todayMenu.statusCode, 200, todayMenu.body);
+      let todayItemId = todayMenu.json().menus?.[0]?.id as number | undefined;
+      if (!todayItemId) {
+        const added = await app.inject({
+          method: "POST",
+          url: `/cooks/${SLUG}/menu`,
+          headers: cookHeaders,
+          payload: {
+            itemName: `Cancel-after plate ${Date.now()}`,
+            priceRupees: 75,
+            isVeg: true,
+            serviceDate: today,
+          },
+        });
+        assert.equal(added.statusCode, 201, added.body);
+        todayItemId = added.json().id as number;
+      }
 
-    const paid = await app.inject({
-      method: "POST",
-      url: "/payments/mock-confirm",
-      payload: { gatewayTxnId },
-    });
-    assert.equal(paid.statusCode, 200, paid.body);
-    assert.ok(["PAID", "COOKING"].includes(paid.json().order.status));
+      const { mobile, addressId, headers } = await customerWithAddress(app, testMobile("73"));
+      const created = await app.inject({
+        method: "POST",
+        url: "/orders",
+        headers,
+        payload: {
+          customerMobile: mobile,
+          cookSlug: SLUG,
+          menuItemId: todayItemId,
+          qty: 1,
+          spice: "NORMAL",
+          addressId,
+          serviceDate: today,
+        },
+      });
+      assert.equal(created.statusCode, 200, created.body);
+      const publicId = created.json().publicId as string;
+      const gatewayTxnId = created.json().gatewayTxnId as string;
 
-    // Close cut-off so instant cancel becomes requestable.
-    await app.inject({
-      method: "PATCH",
-      url: `/cooks/${SLUG}/meal-settings/LUNCH`,
-      headers: cookHeaders,
-      payload: { cutoffHour: 0, cutoffMinute: 0 },
-    });
+      const paid = await app.inject({
+        method: "POST",
+        url: "/payments/mock-confirm",
+        payload: { gatewayTxnId },
+      });
+      assert.equal(paid.statusCode, 200, paid.body);
+      assert.ok(["PAID", "COOKING"].includes(paid.json().order.status));
 
-    // If pay landed as COOKING (lock already), cancel may hard-fail — skip only then.
-    const statusNow = paid.json().order.status as string;
-    if (statusNow !== "PAID") {
-      // Restore cut-off for other tests
+      // Past 08:00 cut-off on the same service day → requestable, not instant.
+      mock.timers.reset();
+      mock.timers.enable({ apis: ["Date"], now: appZoneDateTime(today, 10, 0) });
+
+      const statusNow = paid.json().order.status as string;
+      if (statusNow !== "PAID") {
+        assert.ok(true, `skip cancel-request path when status=${statusNow}`);
+        return;
+      }
+
+      const reqCancel = await app.inject({
+        method: "POST",
+        url: `/orders/${publicId}/cancel`,
+        headers,
+      });
+      assert.equal(reqCancel.statusCode, 200, reqCancel.body);
+      assert.equal(reqCancel.json().mode, "cancel_requested");
+      assert.equal(reqCancel.json().status, "CANCEL_REQUESTED");
+
+      const accept = await app.inject({
+        method: "POST",
+        url: `/orders/${publicId}/cancel-accept`,
+        headers: cookHeaders,
+      });
+      assert.equal(accept.statusCode, 200, accept.body);
+      assert.equal(accept.json().status, "REFUNDED");
+    } finally {
+      mock.timers.reset();
       await app.inject({
         method: "PATCH",
         url: `/cooks/${SLUG}/meal-settings/LUNCH`,
         headers: cookHeaders,
         payload: OPEN_LUNCH_MEAL_SETTINGS,
       });
-      assert.ok(true, `skip cancel-request path when status=${statusNow}`);
-      return;
     }
-
-    const reqCancel = await app.inject({
-      method: "POST",
-      url: `/orders/${publicId}/cancel`,
-      headers,
-    });
-    assert.equal(reqCancel.statusCode, 200, reqCancel.body);
-    assert.equal(reqCancel.json().mode, "cancel_requested");
-    assert.equal(reqCancel.json().status, "CANCEL_REQUESTED");
-
-    const accept = await app.inject({
-      method: "POST",
-      url: `/orders/${publicId}/cancel-accept`,
-      headers: cookHeaders,
-    });
-    assert.equal(accept.statusCode, 200, accept.body);
-    assert.equal(accept.json().status, "REFUNDED");
-
-    await app.inject({
-      method: "PATCH",
-      url: `/cooks/${SLUG}/meal-settings/LUNCH`,
-      headers: cookHeaders,
-      payload: OPEN_LUNCH_MEAL_SETTINGS,
-    });
   });
 
   it("Child Pays: family link → senior orders → payer mock-pay → PAID", async () => {
@@ -425,6 +453,7 @@ describe("ops flows e2e (gaps)", () => {
         spice: "NORMAL",
         addressId: senior.addressId,
         payerMobile,
+        serviceDate: orderServiceDate,
       },
     });
     assert.equal(created.statusCode, 200, created.body);
@@ -477,6 +506,7 @@ describe("ops flows e2e (gaps)", () => {
         qty: 1,
         spice: "NORMAL",
         addressId,
+        serviceDate: orderServiceDate,
       },
     });
     assert.equal(created.statusCode, 200, created.body);

@@ -227,11 +227,13 @@ export function cookNextAction(
   t: Translate,
   status: string,
   fulfillmentMode?: string | null,
+  logisticsMode?: string | null,
 ): {
   label: string;
   pathSuffix: "cooking" | "pack" | "dispatch" | "rider-assigned" | "delivered";
 } | null {
   const pickup = fulfillmentMode === "PICKUP";
+  const partnerDelivery = logisticsMode === "PARTNER";
   switch (status) {
     case "PAID":
       return { label: t("status.cook.startCooking"), pathSuffix: "cooking" };
@@ -242,10 +244,14 @@ export function cookNextAction(
         ? { label: t("status.cook.markPickedUp"), pathSuffix: "delivered" }
         : { label: t("status.cook.dispatch"), pathSuffix: "dispatch" };
     case "ASSIGNING_RIDER":
-      return { label: t("status.cook.riderAssigned"), pathSuffix: "rider-assigned" };
+      return partnerDelivery
+        ? null
+        : { label: t("status.cook.riderAssigned"), pathSuffix: "rider-assigned" };
     case "DISPATCHED":
     case "DELAYED":
-      return { label: t("status.cook.markDelivered"), pathSuffix: "delivered" };
+      return partnerDelivery
+        ? null
+        : { label: t("status.cook.markDelivered"), pathSuffix: "delivered" };
     default:
       return null;
   }

@@ -18,10 +18,17 @@ import {
   isLikelyUpiVpa,
   refundAmountPaise,
   refundLiabilityChoosable,
+  ticketOwnerFor,
   type OrderState,
   type RefundLiability,
+  type TicketOwner,
 } from "@localmeals/domain";
-import { getPaymentProvider, getWhatsAppProvider, isMockPayments } from "@localmeals/adapters";
+import {
+  getPaymentProvider,
+  getWhatsAppProvider,
+  isMockPaymentRef,
+  isMockPayments,
+} from "@localmeals/adapters";
 import { pauseCook } from "./cookOps.js";
 import { currentRequestActor } from "../http/requestActor.js";
 import { getFeatureFlags } from "./featureFlags.js";
@@ -294,18 +301,34 @@ export async function refundOrder(
 
   let gatewayRefund: Awaited<ReturnType<typeof pay.refundPayment>> | null = null;
   let alreadyRefundedAtGateway = false;
+  const mockCharge = isMockPaymentRef(paymentRef, charge?.rawPayload) ||
+    isMockPaymentRef(charge?.gatewayTxnId) ||
+    isMockPaymentRef(order.gatewayTxnId);
   try {
-    if (gatewayPaise > 0) gatewayRefund = await pay.refundPayment({
-      paymentId: paymentRef,
-      amountPaise: gatewayPaise,
-      receipt,
-      notes: {
-        orderPublicId: order.publicId,
-        mode: input.mode,
-        reason: input.reason.slice(0, 100),
-        ...(order.traceId ? { traceId: order.traceId.slice(0, 40) } : {}),
-      },
-    });
+    if (gatewayPaise > 0) {
+      if (mockCharge && !isMockPayments()) {
+        // Paid while MOCK_PAYMENTS was on — bookkeeping-only refund (no live Razorpay call).
+        gatewayRefund = {
+          refundId: `mock_rfnd_${String(paymentRef).replace(/[^A-Za-z0-9_]/g, "").slice(0, 24)}`,
+          paymentId: String(paymentRef),
+          amountPaise: gatewayPaise,
+          status: "processed",
+          provider: "mock",
+        };
+      } else {
+        gatewayRefund = await pay.refundPayment({
+          paymentId: paymentRef,
+          amountPaise: gatewayPaise,
+          receipt,
+          notes: {
+            orderPublicId: order.publicId,
+            mode: input.mode,
+            reason: input.reason.slice(0, 100),
+            ...(order.traceId ? { traceId: order.traceId.slice(0, 40) } : {}),
+          },
+        });
+      }
+    }
   } catch (e) {
     const message = (e as Error).message;
     // A re-claimed (stale) refund whose first gateway call actually succeeded — finalize, don't fail.
@@ -324,7 +347,11 @@ export async function refundOrder(
           },
         })
         .where(and(eq(payments.orderId, order.id), eq(payments.idempotencyKey, receipt)));
-      throw new Error(`Razorpay refund failed: ${message}`);
+      throw new DomainError(
+        "Refund failed at the payment gateway — try again in a minute, or ask admin if it keeps failing",
+        502,
+        "refund_gateway_failed",
+      );
     }
   }
 
@@ -408,6 +435,14 @@ export async function refundOrder(
     return row ?? order;
   });
 
+  if (
+    order.logisticsMode === "PARTNER" &&
+    ["ASSIGNING_RIDER", "DISPATCHED", "DELAYED", "LOGISTICS_EXCEPTION"].includes(order.status)
+  ) {
+    const { cancelPartnerShipment } = await import("./partnerLogistics.js");
+    await cancelPartnerShipment(db, order, "order_refunded");
+  }
+
   await logAdmin(db, `REFUND_${input.mode}`, "order", String(order.id), input.reason, {
     ticketId: input.ticketId,
     liability,
@@ -452,9 +487,18 @@ export async function adminPauseCook(db: Db, cookId: string, reason: string) {
   return updated;
 }
 
-export async function listCooks(db: Db) {
+/** Ops cook list; optional filters by status, PIN (own or served) and name / slug / mobile text. */
+export async function listCooks(db: Db, filters: { status?: string; pin?: string; q?: string } = {}) {
   const { listCooksForAdmin } = await import("./cookApply.js");
-  return listCooksForAdmin(db);
+  const rows = await listCooksForAdmin(db);
+  const q = filters.q?.trim().toLowerCase();
+  return rows.filter(
+    (c) =>
+      (!filters.status ||
+        (filters.status === "SUSPENDED" ? c.onboardingStatus === "LIVE" && !c.isActive : c.onboardingStatus === filters.status)) &&
+      (!filters.pin || c.pinCode === filters.pin || (c.serviceAreas ?? []).some((a) => a.pinCode === filters.pin)) &&
+      (!q || c.kitchenName.toLowerCase().includes(q) || c.slugHandle.includes(q) || c.mobileNumber.includes(q)),
+  );
 }
 
 export async function adminApproveCook(
@@ -557,15 +601,12 @@ export async function listSettlementsForAdmin(
 ) {
   const filter = opts.filter ?? "open";
   const limit = opts.limit ?? 80;
-  const rows = await db.query.settlements.findMany({
+  // Filter "open" in SQL so an old unpaid day can't fall behind newer paid ones.
+  const filtered = await db.query.settlements.findMany({
+    ...(filter === "open" ? { where: (t) => sql`${t.netPaise} > ${t.paidPaise}` } : {}),
     orderBy: (t, { desc: d }) => [d(t.businessDate), d(t.id)],
-    limit: filter === "open" ? 200 : limit,
+    limit,
   });
-
-  const filtered =
-    filter === "open"
-      ? rows.filter((s) => s.netPaise > s.paidPaise).slice(0, limit)
-      : rows.slice(0, limit);
 
   const cookIds = [...new Set(filtered.map((s) => s.cookId))];
   const cooks = cookIds.length
@@ -753,11 +794,15 @@ export async function createTicketFromHelp(
     photoUrl?: string | null;
     /** When reporting without an order (e.g. cook desk). */
     cookId?: string | null;
+    /** Override auto owner (admin reassign). */
+    owner?: TicketOwner;
   },
 ) {
   let orderId: number | undefined;
   let cookId: string | undefined = input.cookId ?? undefined;
   let orderPublicId = input.orderPublicId;
+  let logisticsMode: string | null = null;
+  let cookMobile: string | null = null;
   if (input.orderPublicId) {
     const order = await db.query.orders.findFirst({
       where: (t, { eq: e }) => e(t.publicId, input.orderPublicId!),
@@ -765,7 +810,20 @@ export async function createTicketFromHelp(
     orderId = order?.id;
     cookId = cookId ?? order?.cookId;
     orderPublicId = order?.publicId ?? orderPublicId;
+    logisticsMode = order?.logisticsMode ?? null;
   }
+  if (cookId) {
+    const cook = await db.query.cookProfiles.findFirst({
+      where: (t, { eq: e }) => e(t.id, cookId!),
+      columns: { mobileNumber: true },
+    });
+    cookMobile = cook?.mobileNumber ?? null;
+  }
+  const category = input.category ?? "OTHER";
+  const source = input.source ?? "WHATSAPP";
+  const owner =
+    input.owner ??
+    ticketOwnerFor({ category, logisticsMode, source });
   const photoUrl =
     input.photoUrl && /^\/uploads\/concern-[a-zA-Z0-9._-]+$/.test(input.photoUrl)
       ? input.photoUrl
@@ -776,9 +834,10 @@ export async function createTicketFromHelp(
       orderId,
       cookId,
       customerMobile: input.customerMobile ?? null,
-      category: input.category ?? "OTHER",
+      category,
+      owner,
       summary: input.summary,
-      source: input.source ?? "WHATSAPP",
+      source,
       photoUrl,
       slaDueAt: new Date(Date.now() + 2 * 60 * 60 * 1000),
     })
@@ -787,9 +846,11 @@ export async function createTicketFromHelp(
   await enqueueOutbox(db, "TicketCreated", {
     ticketId: ticket.id,
     category: ticket.category,
+    owner: ticket.owner,
     orderPublicId: orderPublicId ?? null,
     orderId: orderId ?? null,
     cookId: cookId ?? null,
+    cookMobile,
     customerMobile: ticket.customerMobile,
     source: ticket.source,
     summary: ticket.summary.slice(0, 240),
@@ -812,6 +873,12 @@ export async function createCookTicket(
     orderPublicId?: string | null;
   },
 ) {
+  const { assertFeatureEnabled } = await import("./featureFlags.js");
+  await assertFeatureEnabled(
+    db,
+    "cook_tickets_enabled",
+    "Cook support tickets are temporarily paused — WhatsApp Admin if urgent",
+  );
   const summary = input.summary.trim();
   if (summary.length < 10) {
     throw DomainError.badRequest("Please describe the issue (at least a short sentence)");
@@ -842,24 +909,35 @@ export async function createCookTicket(
   return ticket;
 }
 
-const CONCERN_OK_STATUSES = new Set([
-  "PAID",
-  "COOKING",
-  "PACKED",
-  "DISPATCHED",
+/**
+ * Food / cook / quality / missing delivery — only after the meal was delivered
+ * (or a post-fulfillment exception). Before that, payment problems only.
+ */
+const FULL_CONCERN_STATUSES = new Set([
   "DELIVERED",
-  "DELAYED",
   "RETURNED_TO_KITCHEN",
   "LOGISTICS_EXCEPTION",
   "REFUNDED",
 ]);
 
-/** Unpaid or uncertain payments: the customer may only report a payment problem. */
-const PAYMENT_CONCERN_STATUSES = new Set([
+/** Unpaid / pay-flow: payment problem only. */
+const UNPAID_PAYMENT_CONCERN_STATUSES = new Set([
   "AWAITING_PAYMENT",
   "CONFIRMING_PAYMENT",
   "FAILED",
   "CANCELLED",
+]);
+
+/** Paid but not yet delivered — still payment-only (no food/cook tickets yet). */
+const PRE_DELIVERY_PAYMENT_CONCERN_STATUSES = new Set([
+  "PAID",
+  "COOKING",
+  "PACKED",
+  "ASSIGNING_RIDER",
+  "DISPATCHED",
+  "DELAYED",
+  "PENDING_APPROVAL",
+  "CANCEL_REQUESTED",
 ]);
 
 /**
@@ -875,6 +953,12 @@ export async function createOrderConcern(
     photoUrl?: string | null;
   },
 ) {
+  const { assertFeatureEnabled } = await import("./featureFlags.js");
+  await assertFeatureEnabled(
+    db,
+    "order_concerns_enabled",
+    "Order concerns are temporarily paused — contact support if you need help",
+  );
   const summary = input.summary.trim();
   if (summary.length < 10) {
     throw DomainError.badRequest("Please describe the issue (at least a short sentence)");
@@ -893,15 +977,19 @@ export async function createOrderConcern(
   if (order.customerMobile !== input.customerMobile) {
     throw new Error("Not your order");
   }
-  const paymentOnly = PAYMENT_CONCERN_STATUSES.has(order.status);
+  const unpaidPaymentOnly = UNPAID_PAYMENT_CONCERN_STATUSES.has(order.status);
+  const preDeliveryPaymentOnly = PRE_DELIVERY_PAYMENT_CONCERN_STATUSES.has(order.status);
+  const paymentOnly = unpaidPaymentOnly || preDeliveryPaymentOnly;
   if (paymentOnly && input.category !== "PAYMENT") {
     throw new DomainError(
-      "For an unpaid order you can only report a payment problem",
+      unpaidPaymentOnly
+        ? "For an unpaid order you can only report a payment problem"
+        : "Food or cook concerns can be raised after the order is delivered — until then you can only report a payment problem",
       400,
       "payment_concern_only",
     );
   }
-  if (!paymentOnly && !CONCERN_OK_STATUSES.has(order.status)) {
+  if (!paymentOnly && !FULL_CONCERN_STATUSES.has(order.status)) {
     throw DomainError.badRequest("You can raise a concern after the order is paid");
   }
 
@@ -925,48 +1013,69 @@ export async function createOrderConcern(
   await logAdmin(db, "CUSTOMER_CONCERN", "ticket", String(ticket.id), summary, {
     orderPublicId: order.publicId,
     category: input.category,
+    owner: ticket.owner,
     customerMobile: input.customerMobile,
     photoUrl: ticket.photoUrl,
   });
 
-  // Cook heads-up (ops still owns refund / hold). Payment problems on unpaid orders are ops-only.
-  if (order.cookId && !paymentOnly) {
-    const cook = await db.query.cookProfiles.findFirst({
-      where: (t, { eq: e }) => e(t.id, order.cookId),
-    });
-    if (cook?.mobileNumber) {
-      try {
-        await getWhatsAppProvider().send({
-          to: cook.mobileNumber,
-          body: [
-            `Customer concern · ${order.publicId}`,
-            `Type: ${input.category}`,
-            ticket.photoUrl ? "Photo attached for ops." : null,
-            "LocalMeals ops will review — may refund and/or hold this order’s payout.",
-          ]
-            .filter(Boolean)
-            .join("\n"),
-        });
-      } catch (err) {
-        console.warn("[concern] cook WA notify failed", err);
-      }
-    }
-  }
+  // WhatsApp routing is via TicketCreated outbox (cook vs platform by owner).
 
   return {
     ok: true as const,
     ticketId: ticket.id,
     category: ticket.category,
+    owner: ticket.owner,
     status: ticket.status,
     photoUrl: ticket.photoUrl,
-    message: `Ticket #${ticket.id} created. Our ops team will review.`,
+    message:
+      ticket.owner === "COOK"
+        ? `Ticket #${ticket.id} created — the kitchen will review first.`
+        : `Ticket #${ticket.id} created. Our ops team will review.`,
   };
+}
+
+/** Open + recent cook-owned tickets for the kitchen desk. */
+export async function listCookTickets(db: Db, cookId: string) {
+  const rows = await db.query.supportTickets.findMany({
+    where: (t, { eq: e, and: a }) => a(e(t.cookId, cookId), e(t.owner, "COOK")),
+    orderBy: (t, { desc }) => [desc(t.createdAt)],
+    limit: 50,
+  });
+  const orderIds = [...new Set(rows.map((r) => r.orderId).filter((id): id is number => id != null))];
+  const orderRows = orderIds.length
+    ? await db
+        .select({
+          id: orders.id,
+          publicId: orders.publicId,
+          status: orders.status,
+          itemName: orders.itemName,
+        })
+        .from(orders)
+        .where(inArray(orders.id, orderIds))
+    : [];
+  const byId = new Map(orderRows.map((o) => [o.id, o]));
+  return rows.map((r) => ({
+    id: r.id,
+    category: r.category,
+    owner: r.owner,
+    status: r.status,
+    summary: r.summary,
+    source: r.source,
+    photoUrl: r.photoUrl,
+    createdAt: r.createdAt,
+    slaDueAt: r.slaDueAt,
+    order: r.orderId != null ? (byId.get(r.orderId) ?? null) : null,
+  }));
 }
 
 export async function adminUpdateTicket(
   db: Db,
   ticketId: number,
-  input: { category?: TicketCategory; status?: "OPEN" | "RESOLVED" | "CLOSED" },
+  input: {
+    category?: TicketCategory;
+    status?: "OPEN" | "RESOLVED" | "CLOSED";
+    owner?: TicketOwner;
+  },
 ) {
   const ticket = await db.query.supportTickets.findFirst({
     where: (t, { eq: e }) => e(t.id, ticketId),
@@ -975,6 +1084,7 @@ export async function adminUpdateTicket(
 
   const patch: {
     category?: TicketCategory;
+    owner?: TicketOwner;
     status?: "OPEN" | "RESOLVED" | "CLOSED";
     resolvedAt?: Date | null;
   } = {};
@@ -983,6 +1093,27 @@ export async function adminUpdateTicket(
       throw DomainError.badRequest("Invalid category");
     }
     patch.category = input.category;
+    if (!input.owner) {
+      let logisticsMode: string | null = null;
+      if (ticket.orderId) {
+        const order = await db.query.orders.findFirst({
+          where: (t, { eq: e }) => e(t.id, ticket.orderId!),
+          columns: { logisticsMode: true },
+        });
+        logisticsMode = order?.logisticsMode ?? null;
+      }
+      patch.owner = ticketOwnerFor({
+        category: input.category,
+        logisticsMode,
+        source: ticket.source,
+      });
+    }
+  }
+  if (input.owner) {
+    if (input.owner !== "COOK" && input.owner !== "PLATFORM") {
+      throw DomainError.badRequest("Invalid owner");
+    }
+    patch.owner = input.owner;
   }
   if (input.status) {
     patch.status = input.status;
@@ -999,7 +1130,7 @@ export async function adminUpdateTicket(
 
   await logAdmin(db, "UPDATE_TICKET", "ticket", String(ticketId), undefined, {
     ...patch,
-    previous: { category: ticket.category, status: ticket.status },
+    previous: { category: ticket.category, owner: ticket.owner, status: ticket.status },
   });
   return updated;
 }

@@ -66,7 +66,7 @@ export async function handlePay(s: WaSession): Promise<object> {
           body: payId
             ? wt("wa.noUnpaidOrderId", { id: payId })
             : wt("wa.noUnpaidOrder"),
-          buttons: ["Menu", "Orders"],
+          buttons: ["Again", "Menu", "Orders"],
         });
         return { ok: true, intent, empty: true, replies: replies() };
       }

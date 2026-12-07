@@ -40,7 +40,7 @@ const TRANSITIONS: Record<OrderState, OrderState[]> = {
   /** Admin-only post-delivery refund (quality complaint); settled cook payout is clawed back. */
   DELIVERED: ["REFUNDED"],
   RETURNED_TO_KITCHEN: ["REFUNDED", "DISPATCHED"],
-  LOGISTICS_EXCEPTION: ["REFUNDED", "DELIVERED"],
+  LOGISTICS_EXCEPTION: ["DISPATCHED", "REFUNDED", "DELIVERED"],
   CANCELLED: [],
   REFUNDED: [],
   /** Expired unpaid / failed pay after service date → drop from Open list */

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import type { FastifyInstance } from "fastify";
 import { sql } from "drizzle-orm";
-import { addDaysISO, isBeforeCutoff, serviceDateISO } from "@localmeals/domain";
-import { createDb } from "@localmeals/db";
+import { addDaysISO, isBeforeCutoff, serviceDateISO, type FeatureFlagKey } from "@localmeals/domain";
+import { createDb, type Db } from "@localmeals/db";
 
 /** Clear Postgres rate-limit buckets so OTP login tests are not flaky across suites. */
 export async function clearRateLimitBuckets() {
@@ -27,6 +27,19 @@ export async function ensureTestKitchenCapacity() {
     sql`UPDATE cook_profiles SET max_daily_capacity = ${TEST_KITCHEN_CAPACITY}
         WHERE max_daily_capacity < ${TEST_KITCHEN_CAPACITY}`,
   );
+}
+
+/**
+ * Switch release toggles on for one test file. Call the returned function in `after()`
+ * (before closing `db`) so later files see the original values.
+ */
+export async function enableFeatureFlags(db: Db, keys: readonly FeatureFlagKey[]): Promise<() => Promise<void>> {
+  const { getFeatureFlags, setFeatureFlag } = await import("./services/featureFlags.js");
+  const before = { ...(await getFeatureFlags(db)) };
+  for (const key of keys) await setFeatureFlag(db, { key, enabled: true, actor: "test" });
+  return async () => {
+    for (const key of keys) await setFeatureFlag(db, { key, enabled: before[key], actor: "test" });
+  };
 }
 
 export function testMobile(prefix = "99") {

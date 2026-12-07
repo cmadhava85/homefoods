@@ -162,6 +162,200 @@ export const FEATURE_FLAG_DEFS = [
       "HomeSamayal credit after every N delivered meals. Needs wallet credit on. Admin enables when retention warrants.",
     defaultEnabled: false,
   },
+  {
+    key: "favorites_enabled",
+    label: "Kitchen & dish favorites",
+    description: "Customers can save kitchens and dishes on Account / kitchen page.",
+    defaultEnabled: true,
+  },
+  {
+    key: "cancel_after_cutoff_enabled",
+    label: "Cancel after cut-off",
+    description: "Customer cancel-request after cut-off; cook accept / decline on desk and WhatsApp.",
+    defaultEnabled: true,
+  },
+  {
+    key: "order_concerns_enabled",
+    label: "Order concerns",
+    description: "Customer raises a concern (with optional photo) → support ticket for Admin.",
+    defaultEnabled: true,
+  },
+  {
+    key: "order_address_change_enabled",
+    label: "Change delivery address",
+    description: "Customer may change drop address before cut-off while the order is still open.",
+    defaultEnabled: true,
+  },
+  {
+    key: "customer_arrange_enabled",
+    label: "Customer-arrange fulfillment",
+    description:
+      "Checkout and cook offer for CUSTOMER_ARRANGE (customer’s own courier). Off by default for lunch-pin MVP.",
+    defaultEnabled: false,
+  },
+  {
+    key: "week_cart_enabled",
+    label: "Week / multi-day cart",
+    description:
+      "Batch checkout across multiple service dates (still needs ordering_enabled). Off → one day at a time.",
+    defaultEnabled: true,
+  },
+  {
+    key: "account_deletion_enabled",
+    label: "Account self-delete",
+    description: "Customer DPDP erasure via Account → Delete. Ops can still delete manually if off.",
+    defaultEnabled: true,
+  },
+  {
+    key: "cook_apply_enabled",
+    label: "Public cook enrollment",
+    description:
+      "POST /cooks/apply and /cook/onboard. Solo kitchen env still forces closed regardless of this flag.",
+    defaultEnabled: true,
+  },
+  {
+    key: "cook_intake_pause_enabled",
+    label: "Cook intake pause / sold-out",
+    description: "Cook desk sold-out toggle for today’s service date.",
+    defaultEnabled: true,
+  },
+  {
+    key: "menu_templates_enabled",
+    label: "Menu templates & saved plates",
+    description: "Cook desk saved plates and reusable menu templates.",
+    defaultEnabled: true,
+  },
+  {
+    key: "cook_identity_enabled",
+    label: "Cook identity / bio / portrait",
+    description: "Cook desk edits for bio, cuisine tags, and portrait photo.",
+    defaultEnabled: true,
+  },
+  {
+    key: "cook_wa_menu_enabled",
+    label: "WhatsApp Add plate / My menu",
+    description: "Cook WhatsApp commands to add/list plates and attach photos.",
+    defaultEnabled: true,
+  },
+  {
+    key: "cook_tickets_enabled",
+    label: "Cook support tickets",
+    description: "Cook desk “Report an issue” → support ticket (source COOK).",
+    defaultEnabled: true,
+  },
+  // Dec 2026 upgrades — OFF until tested and launched one at a time (docs/RELEASE_TOGGLES.md).
+  {
+    key: "area_name_search_enabled",
+    label: "Search by area name",
+    description:
+      "Customers type an area name (English or Tamil, e.g. Nanmangalam) instead of a PIN, with suggestions — home, Discover, address forms and WhatsApp “Area …”. Off = 6-digit PIN only. Load the area directory first (RUNBOOK).",
+    defaultEnabled: false,
+  },
+  {
+    key: "location_search_enabled",
+    label: "Near-me search (current location)",
+    description:
+      "“Use my location” on home / Discover / address forms and WhatsApp shared location: kitchens within 5 km, distance on cards, nearest sort. Off = PIN / area search only.",
+    defaultEnabled: false,
+  },
+  {
+    key: "cook_service_areas_enabled",
+    label: "Cook served areas",
+    description:
+      "Cooks list other areas they deliver to (comma-separated); customers there see the kitchen, served areas beyond 5 km pay the flat fee, kitchen page shows “also delivers to”.",
+    defaultEnabled: false,
+  },
+  {
+    key: "discover_meal_switch_enabled",
+    label: "Breakfast / dinner on Discover",
+    description:
+      "Discover Breakfast / Lunch / Dinner switch lists kitchens per meal. Off = Discover lists lunch only.",
+    defaultEnabled: false,
+  },
+  {
+    key: "discover_filters_enabled",
+    label: "Discover filters & sort",
+    description:
+      "Veg only, open now, pickup filters and sort by nearest / price / rating on Discover.",
+    defaultEnabled: false,
+  },
+  {
+    key: "delivery_note_enabled",
+    label: "Delivery note at checkout",
+    description:
+      "Customer adds a landmark / gate / floor note; the cook sees it on the desk and print sheet.",
+    defaultEnabled: false,
+  },
+  {
+    key: "address_edit_enabled",
+    label: "Edit / remove saved addresses",
+    description:
+      "Customers edit or delete saved addresses on Account (blocked while an active order uses one).",
+    defaultEnabled: false,
+  },
+  {
+    key: "pay_again_enabled",
+    label: "Pay again after failed payment",
+    description:
+      "On a failed payment, “Retry” puts the same dish back in the cart for a fresh checkout. Off = Retry reopens the old payment page.",
+    defaultEnabled: false,
+  },
+  {
+    key: "cook_leave_enabled",
+    label: "Cook leave / holidays",
+    description:
+      "Cook desk sets a date range with no new orders; customers see “on leave until …”.",
+    defaultEnabled: false,
+  },
+  {
+    key: "cook_capacity_plan_enabled",
+    label: "Per-day plate limits",
+    description:
+      "Cook desk sets plate limits for the next 7 days, per day or per meal.",
+    defaultEnabled: false,
+  },
+  {
+    key: "cook_earnings_enabled",
+    label: "Cook earnings statement",
+    description:
+      "Cook desk daily earnings (food, fees, clawbacks, paid, due) with CSV download.",
+    defaultEnabled: false,
+  },
+  {
+    key: "cook_payout_self_service_enabled",
+    label: "Cook updates payout details",
+    description:
+      "Cook desk edits own UPI / bank account (audited, WhatsApp alert). Off = ops change payout details.",
+    defaultEnabled: false,
+  },
+  {
+    key: "cook_new_order_alerts_enabled",
+    label: "Desk new-order alert",
+    description:
+      "Cook desk banner + soft chime + tab count when new orders arrive (checks every minute).",
+    defaultEnabled: false,
+  },
+  {
+    key: "cook_print_sheet_enabled",
+    label: "Printable kitchen sheet",
+    description:
+      "Cook desk “Print list”: dish totals and one packing label per order.",
+    defaultEnabled: false,
+  },
+  {
+    key: "tamil_dish_suggest_enabled",
+    label: "Tamil dish-name suggestions",
+    description:
+      "Suggest (and auto-fill for common dishes) the Tamil name when a cook posts a plate in English.",
+    defaultEnabled: false,
+  },
+  {
+    key: "wa_tamil_commands_enabled",
+    label: "WhatsApp Tamil / Tanglish commands",
+    description:
+      "WhatsApp understands Tamil / Tanglish command words (ரத்து, நிலை, pack aachu …) as well as English.",
+    defaultEnabled: false,
+  },
 ] as const;
 
 export type FeatureFlagKey = (typeof FEATURE_FLAG_DEFS)[number]["key"];
@@ -184,5 +378,6 @@ export function isFeatureEnabled(
     return flags[key] as boolean;
   }
   const def = FEATURE_FLAG_DEFS.find((d) => d.key === key);
-  return def?.defaultEnabled ?? true;
+  // Unknown keys stay OFF — a typo must not silently enable a capability.
+  return def?.defaultEnabled ?? false;
 }

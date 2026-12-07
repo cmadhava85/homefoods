@@ -17,7 +17,10 @@ import {
 import { drainOutboxOnce } from "./drainOutbox.js";
 import { drainUntilEmpty } from "./drainUntilEmpty.js";
 import { recordTicketSlaBreachedOnce } from "./opsLedger.js";
+import { claimDailyRun, dailyJobDue, dayInt, lastRunDay, releaseDailyRun } from "./dailyJobs.js";
 import { reconcileStuckConfirmingPayments } from "./reconcileConfirming.js";
+import { retryWebhookInbox } from "./retryWebhooks.js";
+import { reconcilePartnerShipments } from "./reconcileLogistics.js";
 
 const flushTelemetry = await startTelemetry("localmeals-worker");
 
@@ -62,6 +65,10 @@ async function processOutbox() {
   if (outboxInFlight) return;
   outboxInFlight = true;
   try {
+    await retryWebhookInbox(apiBase, { logger: log });
+    await reconcilePartnerShipments(apiBase, { logger: log }).catch((err) => {
+      log.error({ err }, "partner shipment reconciliation failed");
+    });
     await drainOutboxOnce(db, { apiBase, logger: log });
     await logOutboxBacklog();
   } finally {
@@ -155,7 +162,7 @@ export function istClock(now = new Date()): { hour: number; minute: number; dayK
   };
 }
 
-async function postInternalJob(job: string, path: string, body: string) {
+async function postInternalJob(job: string, path: string, body: string): Promise<boolean> {
   try {
     const res = await fetch(`${apiBase}${path}`, {
       method: "POST",
@@ -167,7 +174,7 @@ async function postInternalJob(job: string, path: string, body: string) {
         { event: "job.failed", job, status: res.status, path },
         "internal job returned non-OK",
       );
-      return;
+      return false;
     }
     if (job === "retention") {
       const counts = await res.json().catch(() => undefined);
@@ -181,9 +188,20 @@ async function postInternalJob(job: string, path: string, body: string) {
         "retention job completed",
       );
     }
+    return true;
   } catch (err) {
     log.error({ event: "job.failed", job, err, path }, "internal job request failed");
+    return false;
   }
+}
+
+/** Run a daily job once per IST day, catching up if the worker missed the exact minute. */
+async function runDailyJob(job: string, runHour: number, hour: number, dayKey: string, path: string, body: string) {
+  const today = dayInt(dayKey);
+  const last = await lastRunDay(db, job);
+  if (!dailyJobDue(hour, runHour, last, today)) return;
+  if (!(await claimDailyRun(db, job, today))) return;
+  if (!(await postInternalJob(job, path, body))) await releaseDailyRun(db, job, last);
 }
 
 async function maybeRunScheduled() {
@@ -206,22 +224,12 @@ async function maybeRunScheduled() {
       await postInternalJob(`cutoff-${meal}`, `/internal/cutoffs/${meal}`, "{}");
     }
   }
-  if (
-    process.env.ENABLE_AUTO_EOD === "true" &&
-    hour === 21 &&
-    minute === 0 &&
-    firstInSlot("eod", minuteSlot)
-  ) {
-    await postInternalJob("eod", "/internal/settlements/eod", "{}");
+  if (process.env.ENABLE_AUTO_EOD === "true") {
+    await runDailyJob("eod", 21, hour, dayKey, "/internal/settlements/eod", "{}");
   }
   // Daily PII / ephemeral state purge (03:00 IST). Override with ENABLE_AUTO_RETENTION=false.
-  if (
-    process.env.ENABLE_AUTO_RETENTION !== "false" &&
-    hour === 3 &&
-    minute === 0 &&
-    firstInSlot("retention", minuteSlot)
-  ) {
-    await postInternalJob("retention", "/internal/ops/retention", JSON.stringify({ mode: "purge" }));
+  if (process.env.ENABLE_AUTO_RETENTION !== "false") {
+    await runDailyJob("retention", 3, hour, dayKey, "/internal/ops/retention", JSON.stringify({ mode: "purge" }));
   }
 }
 
@@ -255,6 +263,10 @@ function runDrainCycle() {
   const cycle = drainChain.then(async () => {
     outboxInFlight = true;
     try {
+      await retryWebhookInbox(apiBase, { logger: log });
+      await reconcilePartnerShipments(apiBase, { logger: log }).catch((err) => {
+        log.error({ err }, "partner shipment reconciliation failed");
+      });
       const result = await drainUntilEmpty(db, { apiBase, logger: log });
       await maybeRunScheduled().catch((err) => log.error({ err }, "scheduled jobs failed"));
       await maybeScanStuck();

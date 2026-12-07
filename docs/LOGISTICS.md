@@ -4,23 +4,183 @@ How LocalMeals talks to a delivery partner (Shadowfax, Porter, or your own gatew
 
 **Product rules:** platform flag `partner_delivery_enabled` + cook **Delivery mode = PARTNER**. Customers do not choose the partner — they only choose delivery vs pickup.
 
+## Shadowfax setup — step by step
+
+Do these in order. Keep Admin → Features → **Partner delivery** OFF until Step 7.
+
+### Step 0 — Prerequisites
+
+- `gcloud` logged into project `home-food-513806`
+- Repo checked out; you can run `./scripts/rotate-secrets.sh`
+- Staging API URL known, e.g.  
+  `gcloud run services describe localmeals-api --region=asia-south1 --format='value(status.url)'`
+- Pilot cook has **lat/lng**; test customer address has **lat/lng** (Shadowfax rejects missing coords)
+
+### Step 1 — Generate webhook secret (you → Shadowfax)
+
+This is the only token **you** create. Shadowfax will send it back so we can validate callbacks.
+
+```bash
+./scripts/rotate-secrets.sh LOGISTICS_WEBHOOK_SECRET
+
+# Copy once (paste into the email to Shadowfax; do not commit)
+gcloud secrets versions access latest \
+  --secret=LOGISTICS_WEBHOOK_SECRET \
+  --project=home-food-513806
+```
+
+Cloud Run already mounts this secret as `LOGISTICS_WEBHOOK_SECRET`.
+
+### Step 2 — Request Hyperlocal Marketplace access
+
+Email Shadowfax sales / SFX 360 / your account manager. Ask for **Hyperlocal Marketplace API** staging.
+
+Include:
+
+- Business: LocalMeals / HomeSamayal — home-cooked lunch marketplace (Chennai)
+- Staging callback URL: `https://<api-url>/webhooks/logistics`
+- Custom header for callbacks: `X-Logistics-Secret: <value from Step 1>`
+- Preferred method: `POST`
+- Ask them to send: `client_code`, API token **or** `client_id` + `client_secret`, Postman collection
+
+Official docs: [Onboarding](https://developer.shadowfax.in/docs/hyperlocal/marketplace/onboarding) · [Quickstart](https://developer.shadowfax.in/docs/hyperlocal/marketplace/quickstart)
+
+There is **no** self-serve “create API key” page — wait for their automated email.
+
+### Step 3 — Store Shadowfax credentials in Secret Manager
+
+From their email (do **not** invent these):
+
+```bash
+# Required
+printf '%s' 'CLIENT_CODE_FROM_EMAIL' | ./scripts/rotate-secrets.sh SHADOWFAX_CLIENT_CODE --stdin
+
+# Option A — Token auth (usual for staging)
+printf '%s' 'API_TOKEN_FROM_EMAIL' | ./scripts/rotate-secrets.sh SHADOWFAX_API_TOKEN --stdin
+
+# Option B — OAuth instead of token (skip Option A)
+# printf '%s' 'CLIENT_ID'     | ./scripts/rotate-secrets.sh SHADOWFAX_CLIENT_ID --stdin
+# printf '%s' 'CLIENT_SECRET' | ./scripts/rotate-secrets.sh SHADOWFAX_CLIENT_SECRET --stdin
+```
+
+Outbound calls use `Authorization: Token <api_token>` (or Bearer after OAuth). LocalMeals builds that header from SM — you do not pass the token in app code.
+
+### Step 4 — Optional: prove credentials with curl (before flipping LocalMeals)
+
+```bash
+TOKEN='…from email…'
+curl -sS -X PUT 'https://hlbackend.staging.shadowfax.in/api/v1/order-serviceability/' \
+  -H "Authorization: Token ${TOKEN}" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "pickup_latitude": "12.90",
+    "pickup_longitude": "80.23",
+    "drop_latitude": "12.91",
+    "drop_longitude": "80.23",
+    "paid": "true",
+    "order_value": 120
+  }'
+```
+
+If this fails, fix credentials with Shadowfax before Step 5.
+
+### Step 5 — Point LocalMeals at Shadowfax (GitHub + deploy)
+
+Repo → **Settings → Variables** (or your deploy env):
+
+| Variable | Value |
+|----------|--------|
+| `MOCK_LOGISTICS` | `false` |
+| `LOGISTICS_PROVIDER` | `shadowfax` |
+| `SHADOWFAX_BASE_URL` | `https://hlbackend.staging.shadowfax.in` (omit in prod — defaults to `https://api.shadowfax.in`) |
+| `SHADOWFAX_DEFAULT_CITY` | `Chennai` |
+
+Redeploy **api** (merge PR / run Deploy Cloud Run) so it picks Secret Manager `:latest` + the new vars.
+
+Confirm env on the service:
+
+```bash
+gcloud run services describe localmeals-api --region=asia-south1 \
+  --format='yaml(spec.template.spec.containers[0].env)'
+```
+
+You should see `LOGISTICS_PROVIDER=shadowfax`, `MOCK_LOGISTICS=false`, and secret refs for `SHADOWFAX_*` / `LOGISTICS_WEBHOOK_SECRET`.
+
+### Step 6 — Smoke the webhook auth (without a real rider)
+
+```bash
+API_URL="$(gcloud run services describe localmeals-api --region=asia-south1 --format='value(status.url)')"
+SECRET="$(gcloud secrets versions access latest --secret=LOGISTICS_WEBHOOK_SECRET --project=home-food-513806)"
+
+curl -sS -X POST "${API_URL}/webhooks/logistics" \
+  -H "Content-Type: application/json" \
+  -H "X-Logistics-Secret: ${SECRET}" \
+  -d '{"sfx_order_id":"sfx_smoke_test","order_status":"ALLOTTED"}'
+```
+
+Expect a handled response (order may be “not found” — that still proves auth + parse). Wrong secret → `401`.
+
+### Step 7 — Enable one pilot kitchen
+
+1. Admin → Cooks → set pilot kitchen **lat/lng** + **Delivery mode = Partner rider**.
+2. Admin → Features → **Partner delivery** ON (staging only until happy).
+3. Place a paid **delivery** order → Pack → Dispatch.
+4. Expect status **Finding rider** and a real `partnerShipmentId` (= Shadowfax `sfx_order_id`).
+5. Advance with a real SFX callback, or:
+
+```bash
+curl -sS -X POST "${API_URL}/webhooks/logistics" \
+  -H "Content-Type: application/json" \
+  -H "X-Logistics-Secret: ${SECRET}" \
+  -d "{\"sfx_order_id\":\"<id-from-dispatch>\",\"order_status\":\"ALLOTTED\"}"
+```
+
+Confirm: `ALLOTTED` → **DISPATCHED**; `DELIVERED` → **DELIVERED**; fail/cancel → **LOGISTICS_EXCEPTION**.
+
+### Step 8 — Production
+
+1. Finish staging checklist with Shadowfax.
+2. Ask for **production** credentials + share Cloud Run egress IPs if they require whitelist.
+3. Store prod values into the same SM secret ids (new versions).
+4. Set `SHADOWFAX_BASE_URL` empty or `https://api.shadowfax.in`; redeploy.
+5. One live smoke order on a single PARTNER cook, then expand.
+
+### If something fails
+
+| Symptom | Check |
+|---------|--------|
+| Dispatch: “not configured” / REPLACE_ME | SM still placeholder — re-run Step 3 |
+| Dispatch: missing lat/lng | Cook profile + customer address coords |
+| Dispatch: Shadowfax 401 | Wrong `SHADOWFAX_API_TOKEN` / OAuth pair |
+| Webhook 401 | `X-Logistics-Secret` ≠ `LOGISTICS_WEBHOOK_SECRET` |
+| Webhook 503 in prod | Secret empty / not mounted |
+| No rider in staging | Normal — staging often simulates; use Sandbox Testing APIs or curl in Step 7 |
+
 ## Architecture
 
 ```
 Cook desk Dispatch
     → API dispatchViaPartner()
+    → claim paid PACKED order as ASSIGNING_RIDER
     → LogisticsProvider.createShipment()
-    → order status ASSIGNING_RIDER (+ partnerShipmentId, partnerTrackingUrl)
+    → persist partnerShipmentId + partnerTrackingUrl
 
-Partner webhook / cook “Rider assigned”
-    → ASSIGNED / PICKED_UP → DISPATCHED
-    → DELIVERED → DELIVERED
+Checkout
+    → carrier serviceability + delivery quote before payment
+    → fail closed when unavailable / unpriced
+
+Partner webhook
+    → durable webhook inbox → HTTP 200 after receipt is stored
+    → worker applies updates idempotently
+    → carrier pickup / DISPATCHED → DISPATCHED
+    → carrier DELIVERED → DELIVERED
     → FAILED → LOGISTICS_EXCEPTION
 ```
 
 | Piece | Path |
 |-------|------|
 | Provider interface + HTTP/mock | `packages/adapters/src/logistics.ts` |
+| Native Shadowfax client | `packages/adapters/src/shadowfaxLogistics.ts` |
 | Dispatch + status apply | `apps/api/src/services/partnerLogistics.ts` |
 | Webhook | `POST /webhooks/logistics` (`apps/api/src/plugins/logisticsWebhook.ts`) |
 | Admin flag + cook mode | Admin → Features / Cooks |
@@ -31,10 +191,11 @@ Partner webhook / cook “Rider assigned”
 | `LOGISTICS_PROVIDER` / env | Behaviour |
 |----------------------------|-----------|
 | `MOCK_LOGISTICS=true` (default outside prod) | In-memory mock shipment ids |
-| `LOGISTICS_API_BASE_URL` set | **HTTP gateway** (`HttpLogisticsProvider`) |
-| Production + no base URL | `unconfigured` (dispatch throws until configured) |
+| `LOGISTICS_PROVIDER=shadowfax` | **Native** Shadowfax Hyperlocal Marketplace (`ShadowfaxLogisticsProvider`) |
+| `LOGISTICS_API_BASE_URL` set (and provider ≠ shadowfax) | **HTTP gateway** (`HttpLogisticsProvider`) — Porter / Borzo / custom |
+| Production + none of the above | `unconfigured` (dispatch throws until configured) |
 
-Named values like `shadowfax` / `porter` only set the provider **name**; they still use the same HTTP contract against `LOGISTICS_API_BASE_URL` (usually your thin adapter service that talks to the vendor).
+Shadowfax talks to SFX APIs directly (pre-payment serviceability/quote → place order → status / cancel). Partner checkout is blocked if the configured provider cannot quote a valid delivery price. A custom HTTP gateway must implement the LocalMeals quote contract in addition to create/get/cancel before it can serve partner checkouts.
 
 ## Environment
 
@@ -42,17 +203,26 @@ Named values like `shadowfax` / `porter` only set the provider **name**; they st
 # Local / staging demos
 MOCK_LOGISTICS=true
 
-# Real (or staging) partner gateway
+# Native Shadowfax (staging or prod)
 MOCK_LOGISTICS=false
-LOGISTICS_PROVIDER=shadowfax          # or http | porter
-LOGISTICS_API_BASE_URL=https://your-gateway.example.com
-LOGISTICS_API_KEY=…                   # Bearer + X-Api-Key
-# Optional path overrides (defaults below)
+LOGISTICS_PROVIDER=shadowfax
+SHADOWFAX_CLIENT_CODE=…
+SHADOWFAX_API_TOKEN=…                 # or SHADOWFAX_CLIENT_ID + SHADOWFAX_CLIENT_SECRET
+# SHADOWFAX_BASE_URL=https://hlbackend.staging.shadowfax.in   # default non-prod
+# SHADOWFAX_DEFAULT_CITY=Chennai
+# SHADOWFAX_TIMEOUT_MS=15000
+
+# HTTP gateway (Porter / Borzo / custom)
+# MOCK_LOGISTICS=false
+# LOGISTICS_PROVIDER=porter
+# LOGISTICS_API_BASE_URL=https://your-gateway.example.com
+# LOGISTICS_API_KEY=…
+# LOGISTICS_QUOTE_PATH=/v1/quotes
 # LOGISTICS_CREATE_PATH=/v1/shipments
 # LOGISTICS_GET_PATH=/v1/shipments/{id}
 # LOGISTICS_CANCEL_PATH=/v1/shipments/{id}/cancel
 # LOGISTICS_API_TIMEOUT_MS=15000
-# LOGISTICS_API_EXTRA_HEADERS={"X-Vendor":"shadowfax"}
+# LOGISTICS_API_EXTRA_HEADERS={"X-Vendor":"porter"}
 
 # Webhook auth (required in production)
 LOGISTICS_WEBHOOK_SECRET=…            # also accepted as X-Logistics-Secret
@@ -60,7 +230,44 @@ LOGISTICS_WEBHOOK_SECRET=…            # also accepted as X-Logistics-Secret
 # LOGISTICS_WEBHOOK_HMAC_SECRET=…
 ```
 
-Cloud Run: put secrets in Secret Manager; set repo/env vars in the deploy workflow like other channels. Redeploy **api** (and migrate `0026_partner_tracking_url`) after enabling.
+**Shadowfax requires kitchen + drop lat/lng** on create (cook profile + customer address). Pins starting with `600` map city → Chennai; override via `SHADOWFAX_DEFAULT_CITY` when needed.
+
+### Secrets: what you generate vs what Shadowfax emails
+
+| Secret | Who creates it | Purpose |
+|--------|----------------|---------|
+| `LOGISTICS_WEBHOOK_SECRET` | **You** (Terraform / `rotate-secrets.sh`) | Shared secret you give Shadowfax; they send it back as `X-Logistics-Secret` on callbacks so we can validate inbound webhooks |
+| `SHADOWFAX_API_TOKEN` | **Shadowfax** (email) | Outbound auth to call their API (`Authorization: Token …`) — you cannot invent this |
+| `SHADOWFAX_CLIENT_ID` + `SHADOWFAX_CLIENT_SECRET` | **Shadowfax** (email) | Alternate outbound OAuth — use instead of API token |
+| `SHADOWFAX_CLIENT_CODE` | **Shadowfax** (email) | Merchant code on every place-order |
+
+Generate + store the webhook secret (already a Secret Manager id wired to Cloud Run):
+
+```bash
+# Generate a new value and write Secret Manager (never printed by the script)
+./scripts/rotate-secrets.sh LOGISTICS_WEBHOOK_SECRET
+
+# Read once so you can email Shadowfax the custom header value
+gcloud secrets versions access latest --secret=LOGISTICS_WEBHOOK_SECRET --project=home-food-513806
+```
+
+Tell Shadowfax (callback config):
+
+- Callback URL: `https://<api>/webhooks/logistics`
+- Custom header: `X-Logistics-Secret: <value from SM>`
+- Method: `POST` (preferred)
+
+When their credential email arrives, paste into SM (do not generate):
+
+```bash
+printf '%s' 'client_code_from_email' | ./scripts/rotate-secrets.sh SHADOWFAX_CLIENT_CODE --stdin
+printf '%s' 'api_token_from_email'   | ./scripts/rotate-secrets.sh SHADOWFAX_API_TOKEN --stdin
+# OR OAuth instead of token:
+# printf '%s' '…' | ./scripts/rotate-secrets.sh SHADOWFAX_CLIENT_ID --stdin
+# printf '%s' '…' | ./scripts/rotate-secrets.sh SHADOWFAX_CLIENT_SECRET --stdin
+```
+
+Then set `LOGISTICS_PROVIDER=shadowfax`, `MOCK_LOGISTICS=false`, redeploy **api**. Keep `partner_delivery_enabled` off until staging is verified.
 
 ## HTTP gateway contract (what we call)
 
@@ -112,6 +319,10 @@ Same response shape.
 { "reason": "cancelled_by_platform" }
 ```
 
+### `POST /v1/quotes`
+
+Required before payment when a cook uses partner delivery. Accepts the same order, pickup, and drop fields as shipment creation and must return `{ "serviceable": true, "deliveryPaise": 4250 }`. Return `serviceable: false` for an unavailable route; missing/invalid prices are rejected.
+
 ## Webhook: `POST /webhooks/logistics`
 
 Public HTTPS URL on the API, e.g. `https://<api>/webhooks/logistics`.
@@ -135,7 +346,15 @@ Vendor-ish aliases:
 { "shipment_id": "SF-…", "event": "picked_up" }
 ```
 
-Statuses we understand: `CREATED`, `ASSIGNED`, `PICKED_UP`, `DELIVERED`, `FAILED` (+ aliases in `mapPartnerShipmentStatus`).
+Shadowfax callback (point SFX at this URL, or forward via a proxy that adds the configured secret header):
+
+```json
+{ "sfx_order_id": 7788, "client_order_id": "LM-…", "order_status": "ALLOTTED", "track_url": "https://…" }
+```
+
+The endpoint validates and durably stores authenticated callbacks, then responds HTTP 200; it does not wait for state changes. The worker retries stored receipts and polls active shipments every five minutes if callbacks are missed. Numeric `sfx_order_id` and `track_url` are supported.
+
+`ACCEPTED` and `ALLOTTED` do not mean the meal has been picked up. Only carrier `DISPATCHED` (or a mapped pickup status) advances the order to `DISPATCHED`; only carrier `DELIVERED` advances it to `DELIVERED`. A cook cannot manually mark a partner delivery dispatched or delivered.
 
 ### Curl smoke
 
@@ -148,17 +367,17 @@ curl -sS -X POST "$API_URL/webhooks/logistics" \
 
 ## Enable in product (checklist)
 
-1. Migrate: `0026_partner_tracking_url` (+ `0024` if needed).  
+1. Apply pending database migrations, including `0041_webhook_recovery` and `0042_partner_logistics_reconciliation`.
 2. Admin → Features → **Partner delivery** ON.  
 3. Admin → Cooks → kitchen **Delivery mode = Partner rider**.  
-4. Set env: mock **or** `LOGISTICS_API_BASE_URL` + webhook secret.  
+4. Set env: mock **or** native Shadowfax / HTTP gateway + webhook secret.
 5. Redeploy API.  
 6. Paid **delivery** order → Pack → Dispatch → **Finding rider**.  
-7. Vendor webhook (or cook **Rider assigned**) → on the way → Delivered.
+7. Carrier pickup callback/poll → on the way; carrier delivery callback/poll → Delivered.
 
 ## Wiring a real vendor (Shadowfax / Porter)
 
-LocalMeals does **not** call vendor JSON shapes directly. Prefer a **thin gateway** that translates vendor APIs ↔ the `/v1/shipments` contract above (keeps `HttpLogisticsProvider` stable when the vendor changes). Webhooks should be normalized into `POST /webhooks/logistics` (+ secret/HMAC).
+**Shadowfax** is implemented natively in `@localmeals/adapters` (`ShadowfaxLogisticsProvider`). **Porter / Borzo** still use a thin HTTP gateway ↔ `/v1/shipments` until a native client exists. All partners should land status updates on `POST /webhooks/logistics` (+ secret/HMAC).
 
 Public Shadowfax docs do **not** list a setup/API-access fee. Staging credentials come by email; staging orders do not trigger real pickups. You pay on **live** deliveries under commercial rates (not published on the developer site).
 
@@ -178,70 +397,57 @@ Official: [Onboarding](https://developer.shadowfax.in/docs/hyperlocal/marketplac
 
 Onboarding does **not** say “contact sales.” Credentials are shared by Shadowfax via automated email / their team. How you enter that pipeline is outside the public docs.
 
-#### Phase B — Prove staging (Postman only)
+#### Phase B — Prove staging (Postman optional)
 
-No LocalMeals changes yet — use their collection / Quickstart:
+Prefer Postman first if you want to validate credentials before touching Cloud Run:
 
-1. **Auth** — either:
-   - `Authorization: Token <api_token>`, or
-   - OAuth: `POST /oauth/token/` with `client_id`, `client_secret`, `grant_type=client_credentials` → `Authorization: Bearer <access_token>` (24h).
-2. **Serviceability** — `PUT /api/v1/order-serviceability/` with pickup/drop lat-lng for your pin.
-3. **Place order** — `POST /api/v2/orders/` within a couple of minutes of a successful serviceability check. Save `sfx_order_id`.
-4. **Status** — `GET /api/v2/orders/{sfx_order_id}/status/`.
-5. **Callbacks (optional in staging)** — share a staging callback URL with Shadowfax; use Sandbox Testing APIs to simulate status transitions and verify your handler.
+1. **Auth** — `Authorization: Token <api_token>`, or OAuth `POST /oauth/token/` → Bearer.
+2. **Serviceability** — `PUT /api/v1/order-serviceability/` with pickup/drop lat-lng.
+3. **Place order** — `POST /api/v2/orders/` soon after a successful serviceability check. Save `sfx_order_id`.
+4. **Status / cancel** — status GET + cancel PUT as in the Quickstart.
 
-#### Phase C — Build the thin gateway
+LocalMeals already performs the same calls via `ShadowfaxLogisticsProvider` (serviceability → place → status / cancel).
 
-| LocalMeals calls | Gateway does |
-|------------------|--------------|
-| `POST /v1/shipments` | Map pickup/drop → Shadowfax place-order; return `{ shipmentId, status, trackingUrl }` |
-| `GET /v1/shipments/{id}` | Shadowfax get status → our status enum |
-| `POST /v1/shipments/{id}/cancel` | Shadowfax cancel |
-| Receives Shadowfax callbacks | Forward to LocalMeals `POST /webhooks/logistics` with normalized status + secret/HMAC |
+#### Phase C — Wire LocalMeals (staging)
 
-Suggested status map: allotted/assigned → `ASSIGNED`; arrived/picked → `PICKED_UP`; delivered → `DELIVERED`; failed/cancelled → `FAILED`.
-
-#### Phase D — Wire LocalMeals (staging)
-
-1. Migrate DB if needed (`0026_partner_tracking_url`).
-2. Set API env (staging Cloud Run / local):
+1. Apply pending database migrations, including `0041_webhook_recovery` and `0042_partner_logistics_reconciliation`.
+2. Ensure pilot cook has **lat/lng** and customer addresses have **lat/lng** (Shadowfax rejects missing coords).
+3. Set API env:
 
 ```bash
 MOCK_LOGISTICS=false
 LOGISTICS_PROVIDER=shadowfax
-LOGISTICS_API_BASE_URL=https://your-gateway.example.com
-LOGISTICS_API_KEY=<gateway-key-if-any>
+SHADOWFAX_CLIENT_CODE=<from email>
+SHADOWFAX_API_TOKEN=<from email>
+# SHADOWFAX_BASE_URL=https://hlbackend.staging.shadowfax.in
+# SHADOWFAX_DEFAULT_CITY=Chennai
 LOGISTICS_WEBHOOK_SECRET=<long-random>
 ```
 
-3. Redeploy **api**.
-4. Admin → Features → **Partner delivery** ON.
-5. Admin → Cooks → one pilot kitchen → **Delivery mode = Partner rider**.
-6. Place a paid **delivery** order → Pack → Dispatch → expect **Finding rider** + `partnerShipmentId`.
-7. Fire a test webhook (or real callback via gateway):
+4. Redeploy **api**.
+5. Admin → Features → **Partner delivery** ON (keep OFF in prod until pilot).
+6. Admin → Cooks → one pilot kitchen → **Delivery mode = Partner rider**.
+7. Place a paid **delivery** order → Pack → Dispatch → expect **Finding rider** + `partnerShipmentId` (= `sfx_order_id`).
+8. Share callback URL `https://<api>/webhooks/logistics` with Shadowfax (ask them to send `sfx_order_id` + `order_status`; add `X-Logistics-Secret` via their custom headers if supported, or put a tiny proxy in front). Smoke:
 
 ```bash
 curl -sS -X POST "$API_URL/webhooks/logistics" \
   -H "Content-Type: application/json" \
   -H "X-Logistics-Secret: $LOGISTICS_WEBHOOK_SECRET" \
-  -d '{"partnerShipmentId":"<id-from-dispatch>","status":"ASSIGNED"}'
+  -d '{"sfx_order_id":"<id-from-dispatch>","order_status":"ALLOTTED"}'
 ```
 
-Confirm: createShipment → `ASSIGNING_RIDER`; webhook `ASSIGNED` → `DISPATCHED`; `DELIVERED` → `DELIVERED`; `FAILED` → `LOGISTICS_EXCEPTION`.
+Confirm a paid `PACKED` order is claimed before any carrier call; ambiguous creation is held for manual reconciliation and never blindly recreated. `ALLOTTED` only stores assignment/tracking; provider `DISPATCHED` confirms pickup; `DELIVERED` is provider-confirmed. Failed callbacks are retained for worker retry; missed callbacks are reconciled via status polling.
 
-Until the gateway exists, keep `MOCK_LOGISTICS=true`; cook **Rider assigned** covers ops without a vendor.
+Until credentials and an audited pickup/delivery test exist, keep partner delivery disabled. Mock mode is for local testing only.
 
-#### Phase E — Production
+#### Phase D — Production
 
 1. Finish staging checklist with Shadowfax.
-2. Ask them for **production credentials**.
-3. Share with Shadowfax:
-   - Callback URL(s) for order status (+ rider location if separate)
-   - Custom headers / HTTP method preference (`POST` or `PUT`)
-   - **IP whitelist** for production API access
-4. Point gateway at production base `https://api.shadowfax.in` with prod keys.
-5. Update LocalMeals prod secrets (`LOGISTICS_*`, webhook secret) and redeploy **api**.
-6. Smoke one live order on a single PARTNER cook in one pin, then expand.
+2. Ask them for **production credentials** + IP whitelist for Cloud Run egress if required.
+3. Share prod callback URL(s) and preferred auth headers for webhooks.
+4. Set `NODE_ENV=production` (uses `https://api.shadowfax.in` unless `SHADOWFAX_BASE_URL` overrides) + prod secrets; redeploy **api**.
+5. Smoke one live order on a single PARTNER cook in one pin, then expand.
 
 ### Porter (backup partner) — step by step
 
@@ -309,7 +515,7 @@ One PARTNER cook → Pack → Dispatch → webhook smoke → confirm state machi
 3. Update LocalMeals prod `LOGISTICS_*`; redeploy **api**.
 4. One live smoke order in one pin, then expand.
 
-**Fallback while API is pending:** book riders manually in the Porter app / Enterprise dashboard; cook desk **Rider assigned** keeps LocalMeals moving.
+**Fallback while API is pending:** book riders manually in the Porter app / Enterprise dashboard. Do not mark the LocalMeals partner order delivered manually; use an audited provider status or operator recovery.
 
 ### Borzo (optional third option — public test API)
 
@@ -330,7 +536,8 @@ Gateway can route by pin/cook later; LocalMeals stays on one `LOGISTICS_API_BASE
 ## Ops notes
 
 - Pickup orders never create partner shipments.  
-- Cook **Rider assigned** is for mock/ops when the vendor webhook is late.  
+- `ASSIGNING_RIDER` without a shipment ID or a `LOGISTICS_EXCEPTION` requires operator reconciliation using the carrier dashboard and `client_order_id`; do not dispatch a second shipment blindly.
+- Refunds attempt carrier cancellation; cancellation failures or a missing carrier ID raise an operations alert.
 - Failed partner runs → `LOGISTICS_EXCEPTION` (refund / admin ticket as today).  
 - Tracking URL is stored on `orders.partner_tracking_url` when the vendor returns one.
 

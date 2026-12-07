@@ -4,10 +4,15 @@ import { useEffect, useState } from "react";
 import { useLocale } from "@/components/LocaleProvider";
 import { authFetch } from "@/lib/auth";
 
-/** Service-area waitlist demand by area (customers who asked to be told when delivery starts). */
+/** Waitlist demand by area next to live kitchen supply — areas with 0 kitchens are where to recruit cooks. */
 export function AdminWaitlistCard() {
   const { t } = useLocale();
-  const [pins, setPins] = useState<Array<{ pinCode: string; customers: number }> | null>(null);
+  const [pins, setPins] = useState<Array<{
+    pinCode: string;
+    customers: number;
+    kitchens: number;
+    area: string | null;
+  }> | null>(null);
 
   useEffect(() => {
     authFetch("/admin/area-waitlist")
@@ -25,9 +30,15 @@ export function AdminWaitlistCard() {
           {pins.map((p) => (
             <li key={p.pinCode}>
               <span>
-                {t("address.pin")} {p.pinCode}
+                {p.area ? `${p.area} · ` : ""}
+                {p.pinCode}
               </span>
-              <span>{t("growth.adminWaitlistCount", { n: p.customers })}</span>
+              <span>
+                {t("growth.adminWaitlistCount", { n: p.customers })} ·{" "}
+                <span className={p.kitchens === 0 ? "err" : "muted"}>
+                  {t("growth.adminWaitlistKitchens", { n: p.kitchens })}
+                </span>
+              </span>
             </li>
           ))}
         </ul>

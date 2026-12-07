@@ -57,6 +57,137 @@ a { color: var(--brand); }
   outline-offset: 2px;
 }
 
+.area-pin-input {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  width: 100%;
+}
+
+.area-pin-picked {
+  font-size: 0.8rem;
+}
+
+.area-pin-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.area-pin-chip {
+  padding: 0.3rem 0.65rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.area-pin-chip:hover,
+.area-pin-chip:focus-visible {
+  background: var(--brand-soft);
+}
+
+.growth-cart-line-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.cook-new-orders {
+  position: sticky;
+  top: 0.5rem;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+  padding: 0.65rem 0.9rem;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+}
+
+.cook-print {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 1rem;
+}
+
+.cook-print-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-bottom: 1rem;
+}
+
+.cook-print-table td {
+  padding: 0.35rem 0.5rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.cook-print-labels {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 0.5rem;
+}
+
+.cook-print-label {
+  padding: 0.6rem;
+  border: 1px dashed var(--ink-soft);
+  break-inside: avoid;
+  font-size: 0.9rem;
+}
+
+@media print {
+  .site-header,
+  .site-footer,
+  .cook-print-actions {
+    display: none !important;
+  }
+
+  .cook-print {
+    padding: 0;
+  }
+}
+
+.cook-ta-suggest {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.3rem;
+  font-size: 0.85rem;
+}
+
+.bank-fields {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.cook-capacity-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.cook-capacity-table th,
+.cook-capacity-table td {
+  padding: 0.3rem 0.4rem;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.cook-capacity-input {
+  width: 3.5rem;
+}
+
+.checkout-delivery-note {
+  width: 100%;
+  margin-top: 0.5rem;
+}
+
 .checkout-address-field {
   display: flex;
   flex-direction: column;
@@ -824,15 +955,30 @@ h2 {
 
 .plate-name-row {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
+  align-items: center;
+  justify-content: flex-start;
   gap: 0.4rem;
+  min-width: 0;
+}
+
+.plate-name-row .plate-name {
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .plate-favorite {
   flex-shrink: 0;
-  min-width: 2rem;
-  padding-inline: 0.45rem !important;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  min-width: 1.75rem;
+  min-height: 1.75rem;
+  padding: 0 !important;
+  line-height: 1;
+  font-size: 1rem;
 }
 
 .plate-favorite.on {
@@ -1372,6 +1518,7 @@ h2 {
   font-size: clamp(1.15rem, 3.8vw, 1.3rem);
   font-weight: 650;
   display: block;
+  line-height: 1.25;
   overflow-wrap: anywhere;
 }
 
@@ -2694,6 +2841,14 @@ h2 {
 
 .cook-desk-run {
   padding-bottom: calc(7.5rem + env(safe-area-inset-bottom));
+}
+
+.cook-run-banner {
+  margin: 0 0 0.75rem;
+  padding: 0.65rem 0.85rem;
+  border-radius: 12px;
+  font-size: 0.92rem;
+  line-height: 1.35;
 }
 
 .cook-today-strip {
@@ -4819,7 +4974,7 @@ select {
 }
 
 .discover-pin input {
-  width: 6.5rem;
+  width: min(16rem, 100%);
   padding: 0.55rem 0.7rem;
   border-radius: 11px;
   border: 1px solid rgba(255, 255, 255, 0.28);
@@ -4844,6 +4999,37 @@ select {
 .discover-pin .muted {
   color: rgba(255, 255, 255, 0.72);
   font-size: 0.78rem;
+}
+
+.discover-pin .btn.secondary {
+  background: transparent;
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+}
+
+.discover-area-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0.6rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.discover-area-chip {
+  padding: 0.35rem 0.7rem;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.discover-area-chip:hover,
+.discover-area-chip:focus-visible {
+  background: rgba(255, 255, 255, 0.24);
 }
 
 .discover-yours {
@@ -7278,4 +7464,82 @@ select {
     align-items: flex-start;
     flex-direction: column;
   }
+}
+
+.discover-meal {
+  display: inline-flex;
+  width: auto;
+  max-width: 100%;
+  margin-top: 0.7rem;
+}
+
+.discover-meal button {
+  padding: 0.4rem 0.9rem;
+  min-height: 0;
+  font-size: 0.88rem;
+}
+
+.account-address-tools {
+  display: flex;
+  gap: 0.4rem;
+  margin-top: 0.45rem;
+}
+
+.account-address-edit {
+  display: grid;
+  gap: 0.4rem;
+  margin-top: 0.35rem;
+}
+
+.discover-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  align-items: center;
+  margin: 0 0 1rem;
+}
+
+.discover-filter-chip {
+  padding: 0.35rem 0.8rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.discover-filter-chip.on {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+}
+
+.discover-sort {
+  display: inline-flex;
+  gap: 0.4rem;
+  align-items: center;
+  margin-left: auto;
+  font-size: 0.85rem;
+}
+
+.earnings-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.earnings-table th,
+.earnings-table td {
+  padding: 0.35rem 0.5rem;
+  text-align: right;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.earnings-table th:first-child,
+.earnings-table td:first-child {
+  text-align: left;
 }

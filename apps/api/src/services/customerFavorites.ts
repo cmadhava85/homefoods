@@ -32,6 +32,8 @@ async function ensureCustomer(db: Db, mobile: string, pinCode: string) {
 }
 
 async function requireCook(db: Db, slug: string) {
+  const { assertSoloKitchenSlug } = await import("../soloKitchen.js");
+  assertSoloKitchenSlug(slug);
   const cook = await db.query.cookProfiles.findFirst({
     where: (t, { eq: e }) => e(t.slugHandle, slug),
   });
@@ -39,7 +41,13 @@ async function requireCook(db: Db, slug: string) {
   return cook;
 }
 
+async function assertFavoritesOn(db: Db) {
+  const { assertFeatureEnabled } = await import("./featureFlags.js");
+  await assertFeatureEnabled(db, "favorites_enabled", "Favorites are temporarily paused");
+}
+
 export async function favoriteKitchen(db: Db, customerMobile: string, cookSlug: string) {
+  await assertFavoritesOn(db);
   const cook = await requireCook(db, cookSlug);
   const user = await ensureCustomer(db, customerMobile, cook.pinCode);
   const existing = await db.query.customerFavoriteKitchens.findFirst({
@@ -57,6 +65,7 @@ export async function favoriteKitchen(db: Db, customerMobile: string, cookSlug: 
 }
 
 export async function unfavoriteKitchen(db: Db, customerMobile: string, cookSlug: string) {
+  await assertFavoritesOn(db);
   const cook = await requireCook(db, cookSlug);
   const mobile = normalizeMobile(customerMobile);
   await db
@@ -76,6 +85,7 @@ export async function favoriteDish(
   cookSlug: string,
   item: { itemName: string; itemNameTa?: string | null },
 ) {
+  await assertFavoritesOn(db);
   const cook = await requireCook(db, cookSlug);
   const user = await ensureCustomer(db, customerMobile, cook.pinCode);
   const itemName = item.itemName.trim().slice(0, 100);
@@ -113,6 +123,7 @@ export async function unfavoriteDish(
   cookSlug: string,
   itemNameRaw: string,
 ) {
+  await assertFavoritesOn(db);
   const cook = await requireCook(db, cookSlug);
   const mobile = normalizeMobile(customerMobile);
   const itemName = itemNameRaw.trim().slice(0, 100);
@@ -131,6 +142,7 @@ export async function unfavoriteDish(
 }
 
 export async function listFavorites(db: Db, customerMobile: string) {
+  await assertFavoritesOn(db);
   const mobile = normalizeMobile(customerMobile);
   const [kitchenRows, dishRows] = await Promise.all([
     db.query.customerFavoriteKitchens.findMany({

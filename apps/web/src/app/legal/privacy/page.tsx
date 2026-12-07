@@ -64,7 +64,11 @@ export default function PrivacyPage() {
           Order, payment and invoice records: as required by tax law (currently up to 8 years); after account
           deletion these are kept without your name, phone or address.
         </li>
-        <li>Sign-in codes: minutes. Security logs: up to 90 days.</li>
+        <li>
+          Sign-in codes: minutes. Operational logs: ~30 days in Cloud Logging; archived copies up to{" "}
+          <strong>180 days</strong>. Other ephemeral PII (OTP rows, processed outbox, ticket mobiles after close) is
+          purged or redacted on a <strong>180-day</strong> cycle — see our retention schedule.
+        </li>
       </ul>
 
       <h2>4. Your rights</h2>

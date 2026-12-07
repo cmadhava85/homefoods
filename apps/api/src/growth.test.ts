@@ -8,7 +8,7 @@ import { eq } from "drizzle-orm";
 import { closeDb, cookProfiles, createDb, cutoffLocks, orders, referrals, type Db } from "@localmeals/db";
 import { serviceDateISO } from "@localmeals/domain";
 import { buildApp } from "./app.js";
-import { customerWithAddress, loginAdmin, loginCook, loginCustomer, testMobile, OPEN_LUNCH_MEAL_SETTINGS } from "./testHelpers.js";
+import { customerWithAddress, enableFeatureFlags, loginAdmin, loginCook, loginCustomer, OPEN_LUNCH_MEAL_SETTINGS, testMobile } from "./testHelpers.js";
 import { setFeatureFlag } from "./services/featureFlags.js";
 import { markOrderPaid, transitionOrder } from "./services/orders.js";
 import { creditBalancePaise } from "./services/credits.js";
@@ -55,8 +55,11 @@ describe("P2 growth features (flag-gated)", () => {
     return order;
   }
 
+  let restoreFlags: () => Promise<void> = async () => {};
+
   before(async () => {
     await app.ready();
+    restoreFlags = await enableFeatureFlags(db, ["location_search_enabled"]);
     await app.inject({
       method: "PATCH",
       url: `/cooks/${SLUG}/meal-settings/LUNCH`,
@@ -74,6 +77,7 @@ describe("P2 growth features (flag-gated)", () => {
     await setFlags(false);
     delete process.env.LOYALTY_EVERY_DELIVERED;
     await app.close();
+    await restoreFlags();
     await closeDb(db);
   });
 
@@ -164,6 +168,15 @@ describe("P2 growth features (flag-gated)", () => {
       assert.equal(res.statusCode, 200, res.body);
     }
     assert.equal(await demand(), before + 1, "joining twice counts once");
+    // Coimbatore has no live kitchen → shows as unmet demand; CSK's PIN shows its supply.
+    const rows = (await app.inject({ method: "GET", url: "/admin/area-waitlist", headers: admin.headers })).json().pins;
+    assert.equal(rows.find((p: { pinCode: string }) => p.pinCode === "641001")?.kitchens, 0);
+    await app.inject({ method: "POST", url: "/me/area-waitlist", headers: c.headers, payload: { pinCode: "600119" } });
+    const csk = (await app.inject({ method: "GET", url: "/admin/area-waitlist", headers: admin.headers }))
+      .json()
+      .pins.find((p: { pinCode: string }) => p.pinCode === "600119");
+    assert.ok(csk.kitchens >= 1, JSON.stringify(csk));
+    await app.inject({ method: "POST", url: "/me/area-waitlist/leave", headers: c.headers, payload: { pinCode: "600119" } });
     const asCustomer = await app.inject({ method: "GET", url: "/admin/area-waitlist", headers: c.headers });
     assert.ok(asCustomer.statusCode === 401 || asCustomer.statusCode === 403);
   });
@@ -304,5 +317,18 @@ describe("P2 growth features (flag-gated)", () => {
     const res = await app.inject({ method: "GET", url: "/me/recommendations", headers: c.headers });
     assert.equal(res.statusCode, 200, res.body);
     assert.ok(!res.json().kitchens.some((k: { slugHandle: string }) => k.slugHandle === SLUG));
+  });
+
+  it("recommendations follow the area or location being browsed", async () => {
+    await setFlags(true);
+    const c = await loginCustomer(app, testMobile("69"));
+    const slugs = async (qs: string) => {
+      const res = await app.inject({ method: "GET", url: `/me/recommendations?${qs}`, headers: c.headers });
+      assert.equal(res.statusCode, 200, res.body);
+      return (res.json().kitchens as Array<{ slugHandle: string }>).map((k) => k.slugHandle);
+    };
+    assert.ok((await slugs("lat=12.905&lng=80.23")).includes(SLUG), "near the kitchen");
+    assert.ok(!(await slugs("lat=9.924&lng=78.113")).includes(SLUG), "Madurai location");
+    assert.ok(!(await slugs("pin=625001")).includes(SLUG), "Madurai PIN");
   });
 });

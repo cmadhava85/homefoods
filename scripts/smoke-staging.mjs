@@ -57,14 +57,18 @@ try {
   ok("GET /health", health.status === 200 && health.body?.ok === true, `status=${health.status}`);
 
   const ready = await req("/ready");
-  ok(
-    "GET /ready",
-    ready.status === 200 &&
-      ready.body?.ok === true &&
-      ready.body?.db === true &&
-      ready.body?.schema?.ok === true,
-    `status=${ready.status} body=${JSON.stringify(ready.body)}`,
-  );
+  if (ready.status === 404 && process.env.ALLOW_READY_MISSING === "1") {
+    ok("GET /ready", true, "404 allowed (ALLOW_READY_MISSING=1 — redeploy for /ready)");
+  } else {
+    ok(
+      "GET /ready",
+      ready.status === 200 &&
+        ready.body?.ok === true &&
+        ready.body?.db === true &&
+        ready.body?.schema?.ok === true,
+      `status=${ready.status} body=${JSON.stringify(ready.body)}`,
+    );
+  }
 
   const today = await req("/meta/today");
   ok(

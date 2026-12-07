@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useLocale } from "@/components/LocaleProvider";
 import { BRAND_NAME } from "@/lib/brand";
+import { flagOn, useFeatureFlags } from "@/lib/features";
 import { hideCookOnboard, kitchensBrowseHref } from "@/lib/soloKitchen";
 
 const PIN_KEY = "lm_pin";
@@ -12,33 +13,38 @@ const PIN_KEY = "lm_pin";
 export default function HomePage() {
   const { t } = useLocale();
   const router = useRouter();
+  const flags = useFeatureFlags();
   const browse = kitchensBrowseHref();
-  const showCookCta = !hideCookOnboard();
+  const showCookCta = !hideCookOnboard() && flagOn(flags, "cook_apply_enabled");
+  const byName = flagOn(flags, "area_name_search_enabled");
+  const nearMe = flagOn(flags, "location_search_enabled");
   const [pinDraft, setPinDraft] = useState("");
   const [pinErr, setPinErr] = useState<string | null>(null);
 
   useEffect(() => {
     try {
-      const saved = localStorage.getItem(PIN_KEY);
-      if (saved && /^\d{6}$/.test(saved)) setPinDraft(saved);
+      const raw = localStorage.getItem("lm_place");
+      const place = raw ? (JSON.parse(raw) as { label?: string | null; pinCode?: string }) : null;
+      const saved = place?.pinCode || place?.label || localStorage.getItem(PIN_KEY);
+      if (saved) setPinDraft(saved);
     } catch {
       /* ignore */
     }
   }, []);
 
+  /** Area name or PIN → Discover runs the search (shared logic, suggestions, errors). */
   function findCooks() {
-    const pin = pinDraft.trim();
-    if (!/^\d{6}$/.test(pin)) {
+    const q = pinDraft.trim();
+    if (!q) {
+      setPinErr(t(byName ? "home.areaRequired" : "home.pinRequired"));
+      return;
+    }
+    if ((/^\d+$/.test(q) || !byName) && !/^\d{6}$/.test(q)) {
       setPinErr(t("home.pinInvalid"));
       return;
     }
     setPinErr(null);
-    try {
-      localStorage.setItem(PIN_KEY, pin);
-    } catch {
-      /* ignore */
-    }
-    router.push(browse);
+    router.push(`/discover?q=${encodeURIComponent(q)}`);
   }
 
   return (
@@ -59,10 +65,10 @@ export default function HomePage() {
               <span className="hero-pin-label">{t("home.pinLabel")}</span>
               <input
                 type="text"
-                inputMode="numeric"
-                maxLength={20}
-                autoComplete="postal-code"
-                placeholder={t("home.pinPlaceholder")}
+                inputMode={byName ? "text" : "numeric"}
+                maxLength={80}
+                autoComplete="off"
+                placeholder={t(byName ? "discover.pinPlaceholder" : "discover.pinPlaceholderShort")}
                 value={pinDraft}
                 onChange={(e) => {
                   setPinDraft(e.target.value);
@@ -73,7 +79,7 @@ export default function HomePage() {
               />
             </label>
             <p id="home-pin-hint" className="hero-pin-hint">
-              {t("home.pinHint")}
+              {t(byName ? "home.pinHint" : "home.pinHintPinOnly")}
             </p>
             {pinErr ? (
               <p id="home-pin-err" className="hero-pin-err" role="alert">
@@ -84,6 +90,11 @@ export default function HomePage() {
               <button className="btn mustard" type="submit">
                 {t("home.findCooks")}
               </button>
+              {nearMe ? (
+                <Link className="btn ghost" href="/discover?near=1">
+                  {t("discover.useLocation")}
+                </Link>
+              ) : null}
               <Link className="btn ghost" href={browse}>
                 {t("home.browse")}
               </Link>

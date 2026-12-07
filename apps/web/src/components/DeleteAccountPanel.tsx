@@ -5,14 +5,18 @@ import { useState } from "react";
 import { useAuth } from "@/components/AuthProvider";
 import { useLocale } from "@/components/LocaleProvider";
 import { authFetch, clearSession } from "@/lib/auth";
+import { flagOn, useFeatureFlags } from "@/lib/features";
 
 export function DeleteAccountPanel() {
   const { t } = useLocale();
   const { setUser } = useAuth();
   const router = useRouter();
+  const flags = useFeatureFlags();
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+
+  if (!flagOn(flags, "account_deletion_enabled")) return null;
 
   async function onDelete() {
     setBusy(true);

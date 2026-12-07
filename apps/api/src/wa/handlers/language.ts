@@ -1,4 +1,4 @@
-import { publicErrorMessage } from "../../httpErrors.js";
+import { httpStatusForError, publicErrorMessage } from "../../httpErrors.js";
 import { t as i18nT, type Locale } from "@localmeals/i18n";
 import type { WaSession } from "../session.js";
 
@@ -33,6 +33,7 @@ export async function handleLanguage(s: WaSession): Promise<object> {
       });
       return { ok: true, intent, locale: next, replies: replies() };
     } catch (e) {
+      if (httpStatusForError(e) >= 500) throw e;
       const msg = publicErrorMessage(e, waLocale);
       await wa.send({ to: from, body: msg, buttons: ["Menu"] });
       return { ok: true, intent, error: msg, replies: replies() };

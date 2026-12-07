@@ -19,6 +19,8 @@ export const PLATE_PRICE_PAISE_MAX = 100_000_000;
 /** Menu stock: -1 unlimited. */
 export const MENU_STOCK_UNLIMITED = -1;
 export const MENU_STOCK_MAX = 100_000;
+/** Plates in one saved menu template (a full week of breakfast/lunch/dinner fits). */
+export const MENU_TEMPLATE_MAX_ITEMS = 40;
 
 export const ITEM_NAME_MAX = 100;
 export const PORTION_NOTE_MAX = 120;

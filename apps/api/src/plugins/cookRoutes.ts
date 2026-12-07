@@ -7,7 +7,7 @@ import {
   listPendingCancelRequests,
   listPendingLateOrders,
 } from "../services/orders.js";
-import { createCookTicket } from "../services/admin.js";
+import { createCookTicket, listCookTickets } from "../services/admin.js";
 import {
   addCookMenuItem,
   advanceOrderKitchenStatus,
@@ -44,13 +44,20 @@ import {
   replyToReview,
 } from "../services/reviews.js";
 import { getCookIdentity, updateCookIdentity } from "../services/cookIdentity.js";
+import { getCookLocation, updateCookLocation } from "../services/areas.js";
 import { saveCookImage, saveMenuImage } from "../uploads.js";
-import { REVIEW_PUBLIC_MIN_COUNT } from "@localmeals/domain";
+import { REVIEW_PUBLIC_MIN_COUNT, type FeatureFlagKey } from "@localmeals/domain";
 import { MealType } from "../openapi/shared.js";
 import {
   AdsBoostBody,
   CapacityTrimBody,
+  CapacityQuery,
+  CapacitySetBody,
   CookIdentityBody,
+  CookLocationBody,
+  CookLeaveBody,
+  CookPayoutBody,
+  CookEarningsQuery,
   DateQuery,
   FulfillmentBody,
   IntakePauseBody,
@@ -105,6 +112,20 @@ app.get("/cooks/:slug/reviews", async (req, reply) => {
   }
 });
 
+app.get("/cooks/:slug/tickets", async (req, reply) => {
+  const { slug } = SlugParams.parse(req.params);
+  try {
+    assertKitchenStaff(req, slug);
+    const cook = await db.query.cookProfiles.findFirst({
+      where: (t, { eq: e }) => e(t.slugHandle, slug),
+    });
+    if (!cook) return reply.code(404).send({ error: "Kitchen not found" });
+    return { tickets: await listCookTickets(db, cook.id) };
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
 app.post("/cooks/:slug/tickets", async (req, reply) => {
   const { slug } = SlugParams.parse(req.params);
   const body = CookTicketBody.parse(req.body ?? {});
@@ -121,7 +142,13 @@ app.post("/cooks/:slug/tickets", async (req, reply) => {
       category: body.category,
       orderPublicId: body.orderPublicId,
     });
-    return { ok: true as const, ticketId: ticket.id, status: ticket.status, source: ticket.source };
+    return {
+      ok: true as const,
+      ticketId: ticket.id,
+      status: ticket.status,
+      source: ticket.source,
+      owner: ticket.owner,
+    };
   } catch (e) {
     return sendCaughtError(reply, e);
   }
@@ -147,6 +174,11 @@ app.post("/cooks/:slug/reviews/:reviewId/reply", async (req, reply) => {
     return sendCaughtError(reply, e);
   }
 });
+
+const requireFeature = async (key: FeatureFlagKey, message: string) => {
+  const { assertFeatureEnabled } = await import("../services/featureFlags.js");
+  await assertFeatureEnabled(db, key, message);
+};
 
 app.get("/cooks/:slug/manifest", async (req, reply) => {
   const { slug } = SlugParams.parse(req.params);
@@ -249,6 +281,57 @@ app.patch("/cooks/:slug/pickup", async (req, reply) => {
   }
 });
 
+app.get("/cooks/:slug/earnings", async (req, reply) => {
+  const { slug } = SlugParams.parse(req.params);
+  try {
+    assertKitchenStaff(req, slug);
+    await requireFeature("cook_earnings_enabled", "The earnings statement isn't available yet");
+    const q = CookEarningsQuery.parse(req.query ?? {});
+    const { getCookEarnings } = await import("../services/cookOps.js");
+    return await getCookEarnings(db, slug, q);
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+app.get("/cooks/:slug/payout-details", async (req, reply) => {
+  const { slug } = SlugParams.parse(req.params);
+  try {
+    assertKitchenStaff(req, slug);
+    await requireFeature("cook_payout_self_service_enabled", "Payout details are managed by HomeSamayal — reply Help on WhatsApp to change them");
+    const { getCookPayoutDetails } = await import("../services/cookOps.js");
+    return await getCookPayoutDetails(db, slug);
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+app.put("/cooks/:slug/payout-details", async (req, reply) => {
+  const { slug } = SlugParams.parse(req.params);
+  try {
+    assertKitchenStaff(req, slug);
+    await requireFeature("cook_payout_self_service_enabled", "Payout details are managed by HomeSamayal — reply Help on WhatsApp to change them");
+    const body = CookPayoutBody.parse(req.body ?? {});
+    const { updateCookPayoutDetails } = await import("../services/cookOps.js");
+    return await updateCookPayoutDetails(db, slug, body);
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+app.put("/cooks/:slug/leave", async (req, reply) => {
+  const { slug } = SlugParams.parse(req.params);
+  try {
+    assertKitchenStaff(req, slug);
+    await requireFeature("cook_leave_enabled", "Leave planning isn't available yet — use the sold-out switch for today");
+    const body = CookLeaveBody.parse(req.body ?? {});
+    const { setCookLeave } = await import("../services/cookOps.js");
+    return await setCookLeave(db, slug, body);
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
 app.patch("/cooks/:slug/intake-pause", async (req, reply) => {
   const { slug } = SlugParams.parse(req.params);
   const body = IntakePauseBody.parse(req.body ?? {});
@@ -286,7 +369,38 @@ app.patch("/cooks/:slug/capacity-today", async (req, reply) => {
   const body = CapacityTrimBody.parse(req.body ?? {});
   try {
     assertKitchenStaff(req, slug);
+    // Same kill switch as sold-out: remaining=0 pauses intake for today.
+    await requireFeature(
+      "cook_intake_pause_enabled",
+      "Trimming today's plates isn't available — use Help if you need to pause orders",
+    );
     return await trimCookRemainingPlates(db, slug, body.remaining);
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+app.get("/cooks/:slug/capacity", async (req, reply) => {
+  const { slug } = SlugParams.parse(req.params);
+  try {
+    assertKitchenStaff(req, slug);
+    await requireFeature("cook_capacity_plan_enabled", "Per-day plate limits aren't available yet");
+    const { days } = CapacityQuery.parse(req.query ?? {});
+    const { listCookCapacity } = await import("../services/cookOps.js");
+    return await listCookCapacity(db, slug, days ?? 7);
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+app.put("/cooks/:slug/capacity", async (req, reply) => {
+  const { slug } = SlugParams.parse(req.params);
+  try {
+    assertKitchenStaff(req, slug);
+    await requireFeature("cook_capacity_plan_enabled", "Per-day plate limits aren't available yet");
+    const body = CapacitySetBody.parse(req.body ?? {});
+    const { setCookCapacity } = await import("../services/cookOps.js");
+    return await setCookCapacity(db, slug, body);
   } catch (e) {
     return sendCaughtError(reply, e);
   }
@@ -439,6 +553,30 @@ app.post("/cooks/:slug/menu/photo", async (req, reply) => {
   }
 });
 
+app.get("/cooks/:slug/location", async (req, reply) => {
+  const { slug } = SlugParams.parse(req.params);
+  try {
+    assertKitchenStaff(req, slug);
+    return await getCookLocation(db, slug);
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+app.put("/cooks/:slug/location", async (req, reply) => {
+  const { slug } = SlugParams.parse(req.params);
+  try {
+    assertKitchenStaff(req, slug);
+    const body = CookLocationBody.parse(req.body ?? {});
+    if ((body.lat == null) !== (body.lng == null)) {
+      return reply.code(400).send({ error: "lat and lng go together" });
+    }
+    return await updateCookLocation(db, slug, body);
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
 app.get("/cooks/:slug/identity", async (req, reply) => {
   const { slug } = SlugParams.parse(req.params);
   try {
@@ -586,7 +724,23 @@ app.post("/orders/:publicId/dispatch", async (req, reply) => {
   }
 });
 
-/** Partner mock / ops: ASSIGNING_RIDER → DISPATCHED when rider is found. */
+app.post("/orders/:publicId/cook-delivers", async (req, reply) => {
+  const { publicId } = OrderParams.parse(req.params);
+  try {
+    const user = currentUser(req);
+    if (user?.role === "ADMIN") {
+      const { cookDeliversAfterPartnerFailure } = await import("../services/cookOps.js");
+      return await cookDeliversAfterPartnerFailure(db, publicId, { channel: "ADMIN" });
+    }
+    await assertOrderKitchenStaff(req, publicId);
+    const { cookDeliversAfterPartnerFailure } = await import("../services/cookOps.js");
+    return await cookDeliversAfterPartnerFailure(db, publicId, { channel: "WEB_STOREFRONT" });
+  } catch (e) {
+    return sendCaughtError(reply, e);
+  }
+});
+
+/** Legacy action is retained, but only the carrier can confirm partner pickup. */
 app.post("/orders/:publicId/rider-assigned", async (req, reply) => {
   const { publicId } = OrderParams.parse(req.params);
   try {

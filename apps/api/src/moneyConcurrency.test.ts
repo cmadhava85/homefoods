@@ -37,6 +37,7 @@ import {
 } from "./services/orders.js";
 import { refundOrder } from "./services/admin.js";
 import { runEodSettlement } from "./services/settlement.js";
+import { handlePaymentWebhook } from "./services/paymentWebhooks.js";
 import { runMealCutoff } from "./services/cookOps.js";
 import { requestOtp, verifyOtp } from "./services/auth.js";
 import { processWaInboundOnce } from "./services/waInboundDedupe.js";
@@ -415,7 +416,8 @@ describe("money lifecycle + concurrency regressions", () => {
   });
 
   it("R7: concurrent EOD runs settle each order once; a later run appends to the same batch", async () => {
-    const date = `2019-${String((Date.now() % 12) + 1).padStart(2, "0")}-${String((Date.now() % 27) + 1).padStart(2, "0")}`;
+    // Unique calendar day so leftover DELIVERED lines from other local runs cannot join this batch.
+    const date = `2019-01-${String((Date.now() % 27) + 1).padStart(2, "0")}`;
     // Earlier runs may have left a batch on this pseudo-random date — detach its orders first (FK).
     const leftover = await db.select({ id: settlements.id }).from(settlements).where(and(eq(settlements.cookId, cookId), eq(settlements.businessDate, date)));
     if (leftover.length) {
@@ -423,6 +425,18 @@ describe("money lifecycle + concurrency regressions", () => {
       await db.delete(cookLedger).where(inArray(cookLedger.settlementId, leftover.map((r) => r.id)));
     }
     await db.delete(settlements).where(and(eq(settlements.cookId, cookId), eq(settlements.businessDate, date)));
+    // Park any unsettled DELIVERED rows already on this service date so only our clones are claimed.
+    await db
+      .update(orders)
+      .set({ settlementHold: true })
+      .where(
+        and(
+          eq(orders.cookId, cookId),
+          eq(orders.serviceDate, date),
+          eq(orders.status, "DELIVERED"),
+          sql`${orders.settlementId} is null`,
+        ),
+      );
     const template = await paidOrder();
     const delivered = { status: "DELIVERED" as const, serviceDate: date, settlementHold: false, settlementId: null, checkoutId: null };
     const first = [await cloneLine(template, delivered), await cloneLine(template, delivered)];
@@ -444,6 +458,144 @@ describe("money lifecycle + concurrency regressions", () => {
     assert.equal(rows[0].grossPaise, [...first, late].reduce((n, o) => n + foodNet(o), 0));
   });
 
+  it("does not re-submit a transfer after an accepted request loses its response", async () => {
+    const date = `2000-${String((Date.now() % 12) + 1).padStart(2, "0")}-${String((Date.now() % 27) + 1).padStart(2, "0")}`;
+    const cook = (await db.query.cookProfiles.findFirst({ where: eq(cookProfiles.id, cookId) }))!;
+    const existing = await db.query.settlements.findFirst({
+      where: and(eq(settlements.cookId, cookId), eq(settlements.businessDate, date)),
+    });
+    if (existing) {
+      await db.update(orders).set({ settlementId: null }).where(eq(orders.settlementId, existing.id));
+      await db.delete(cookLedger).where(eq(cookLedger.settlementId, existing.id));
+      await db.delete(settlements).where(eq(settlements.id, existing.id));
+    }
+    await db
+      .delete(cookLedger)
+      .where(and(eq(cookLedger.cookId, cookId), eq(cookLedger.entryType, "CLAWBACK_PENDING")));
+
+    const previousRouteEnabled = process.env.RAZORPAY_ROUTE_ENABLED;
+    const originalTransfer = MockPaymentProvider.prototype.transferToLinkedAccount;
+    let accepted = false;
+    let transferRequests = 0;
+    await db
+      .update(cookProfiles)
+      .set({ payoutBeneficiaryRef: "acc_crash_recovery_test" })
+      .where(eq(cookProfiles.id, cookId));
+    process.env.RAZORPAY_ROUTE_ENABLED = "true";
+    MockPaymentProvider.prototype.transferToLinkedAccount = async function (input) {
+      transferRequests++;
+      accepted = true;
+      assert.equal(input.notes?.settlementId !== undefined, true);
+      assert.equal(input.notes?.attemptRef !== undefined, true);
+      throw Object.assign(new Error("connection lost after provider acceptance"), { code: "ECONNRESET" });
+    };
+
+    try {
+      const template = await paidOrder();
+      const delivered = {
+        status: "DELIVERED" as const,
+        serviceDate: date,
+        settlementHold: false,
+        settlementId: null,
+        checkoutId: null,
+      };
+      await cloneLine(template, delivered);
+      const firstRun = await runEodSettlement(db, date);
+      const row = await db.query.settlements.findFirst({
+        where: and(eq(settlements.cookId, cookId), eq(settlements.businessDate, date)),
+      });
+      assert.equal(accepted, true);
+      assert.equal(transferRequests, 1);
+      assert.equal(row?.status, "PENDING_TRANSFER");
+      assert.match(row?.gatewayBatchId ?? "", /^eod_/);
+      assert.equal(row?.paidPaise, 0);
+      assert.ok(firstRun.skipped.some((s) => s.reason === "transfer_ambiguous"));
+
+      const late = await cloneLine(template, delivered);
+      const retryRun = await runEodSettlement(db, date);
+      assert.equal(transferRequests, 1, "an ambiguous transfer must never be resubmitted by EOD");
+      assert.ok(retryRun.skipped.some((s) => s.reason === "transfer_reconciliation_required"));
+      assert.equal((await reload(late.id)).settlementId, null);
+    } finally {
+      MockPaymentProvider.prototype.transferToLinkedAccount = originalTransfer;
+      if (previousRouteEnabled === undefined) delete process.env.RAZORPAY_ROUTE_ENABLED;
+      else process.env.RAZORPAY_ROUTE_ENABLED = previousRouteEnabled;
+      await db
+        .update(cookProfiles)
+        .set({ payoutBeneficiaryRef: cook.payoutBeneficiaryRef })
+        .where(eq(cookProfiles.id, cookId));
+    }
+  });
+
+  it("keeps a failed transfer webhook authoritative when the API response arrives late", async () => {
+    const date = `2001-${String((Date.now() % 12) + 1).padStart(2, "0")}-${String((Date.now() % 27) + 1).padStart(2, "0")}`;
+    const cook = (await db.query.cookProfiles.findFirst({ where: eq(cookProfiles.id, cookId) }))!;
+    const existing = await db.query.settlements.findFirst({
+      where: and(eq(settlements.cookId, cookId), eq(settlements.businessDate, date)),
+    });
+    if (existing) {
+      await db.update(orders).set({ settlementId: null }).where(eq(orders.settlementId, existing.id));
+      await db.delete(cookLedger).where(eq(cookLedger.settlementId, existing.id));
+      await db.delete(settlements).where(eq(settlements.id, existing.id));
+    }
+    // Local DB may retain CLAWBACK_PENDING from earlier refund tests — clear so Route transfer runs.
+    await db
+      .delete(cookLedger)
+      .where(and(eq(cookLedger.cookId, cookId), eq(cookLedger.entryType, "CLAWBACK_PENDING")));
+
+    const previousRouteEnabled = process.env.RAZORPAY_ROUTE_ENABLED;
+    const originalTransfer = MockPaymentProvider.prototype.transferToLinkedAccount;
+    await db
+      .update(cookProfiles)
+      .set({ payoutBeneficiaryRef: "acc_webhook_race_test" })
+      .where(eq(cookProfiles.id, cookId));
+    process.env.RAZORPAY_ROUTE_ENABLED = "true";
+    // Unique transfer id — leftover rows from prior runs also used trf_webhook_race_test.
+    const transferId = `trf_webhook_race_${Date.now().toString(36)}`;
+    MockPaymentProvider.prototype.transferToLinkedAccount = async function (input) {
+      await handlePaymentWebhook(db, {
+        kind: "TRANSFER_FAILED",
+        event: "transfer.failed",
+        transferId,
+        amountPaise: input.amountPaise,
+        notes: input.notes,
+        raw: { transferId },
+      });
+      return {
+        transferId,
+        amountPaise: input.amountPaise,
+        status: "processed",
+        provider: "mock",
+      };
+    };
+
+    try {
+      const template = await paidOrder();
+      await cloneLine(template, {
+        status: "DELIVERED",
+        serviceDate: date,
+        settlementHold: false,
+        settlementId: null,
+        checkoutId: null,
+      });
+      await runEodSettlement(db, date);
+      const row = await db.query.settlements.findFirst({
+        where: and(eq(settlements.cookId, cookId), eq(settlements.businessDate, date)),
+      });
+      assert.equal(row?.status, "TRANSFER_FAILED");
+      assert.equal(row?.gatewayBatchId, transferId);
+      assert.equal(row?.paidPaise, 0);
+    } finally {
+      MockPaymentProvider.prototype.transferToLinkedAccount = originalTransfer;
+      if (previousRouteEnabled === undefined) delete process.env.RAZORPAY_ROUTE_ENABLED;
+      else process.env.RAZORPAY_ROUTE_ENABLED = previousRouteEnabled;
+      await db
+        .update(cookProfiles)
+        .set({ payoutBeneficiaryRef: cook.payoutBeneficiaryRef })
+        .where(eq(cookProfiles.id, cookId));
+    }
+  });
+
   it("R7b: a catch-up after Mark paid reopens only the unpaid difference; double clicks pay once", async () => {
     const date = `2018-${String((Date.now() % 12) + 1).padStart(2, "0")}-${String((Date.now() % 27) + 1).padStart(2, "0")}`;
     const cook = (await db.query.cookProfiles.findFirst({ where: eq(cookProfiles.id, cookId) }))!;
@@ -461,6 +613,10 @@ describe("money lifecycle + concurrency regressions", () => {
         await db.delete(cookLedger).where(eq(cookLedger.settlementId, old.id));
         await db.delete(settlements).where(eq(settlements.id, old.id));
       }
+      // Prior refund tests may leave CLAWBACK_PENDING; netting them would zero the catch-up due.
+      await db
+        .delete(cookLedger)
+        .where(and(eq(cookLedger.cookId, cookId), eq(cookLedger.entryType, "CLAWBACK_PENDING")));
       const template = await paidOrder();
       const delivered = { status: "DELIVERED" as const, serviceDate: date, settlementHold: false, settlementId: null, checkoutId: null };
       await cloneLine(template, delivered);
@@ -593,6 +749,72 @@ describe("money lifecycle + concurrency regressions", () => {
     assert.equal(afterRow.feesPaise - before.feesPaise, 2000);
     assert.equal((await reload(platformLine.id)).settlementId, afterRow.id);
     assert.equal((await reload(cookLine.id)).settlementId, null);
+  });
+
+  it("append EOD nets pending clawbacks against the catch-up payout", async () => {
+    const date = `2014-${String((Date.now() % 12) + 1).padStart(2, "0")}-${String((Date.now() % 27) + 1).padStart(2, "0")}`;
+    const leftover = await db
+      .select({ id: settlements.id })
+      .from(settlements)
+      .where(and(eq(settlements.cookId, cookId), eq(settlements.businessDate, date)));
+    if (leftover.length) {
+      await db.update(orders).set({ settlementId: null }).where(inArray(orders.settlementId, leftover.map((r) => r.id)));
+      await db.delete(cookLedger).where(inArray(cookLedger.settlementId, leftover.map((r) => r.id)));
+      await db.delete(settlements).where(inArray(settlements.id, leftover.map((r) => r.id)));
+    }
+    await db.delete(cookLedger).where(and(eq(cookLedger.cookId, cookId), eq(cookLedger.entryType, "CLAWBACK_PENDING")));
+
+    const cook = (await db.query.cookProfiles.findFirst({ where: eq(cookProfiles.id, cookId) }))!;
+    await db
+      .update(cookProfiles)
+      .set({ payoutBeneficiaryRef: null, payoutUpiId: "csk@upi" })
+      .where(eq(cookProfiles.id, cookId));
+    try {
+      const template = await paidOrder();
+      const line = {
+        status: "DELIVERED" as const,
+        serviceDate: date,
+        settlementHold: false,
+        settlementId: null,
+        checkoutId: null,
+        foodPaise: 20000,
+        qty: 1,
+        foodDiscountPaise: 0,
+        deliveryPaise: 0,
+        fulfillmentMode: "DELIVERY",
+        logisticsMode: "SELF",
+        commissionBps: 0,
+      };
+      const first = await cloneLine(template, line);
+      await runEodSettlement(db, date);
+      let [row] = await db.select().from(settlements).where(and(eq(settlements.cookId, cookId), eq(settlements.businessDate, date)));
+      assert.equal(row.netPaise, 20000);
+      assert.equal(row.clawbackPaise, 0);
+
+      // Refund after payout → pending recovery larger than a tiny catch-up would leave residual.
+      await refundOrder(db, { orderId: first.id, mode: "FULL", reason: "append clawback", liability: "COOK" });
+      const pending = await db.query.cookLedger.findFirst({
+        where: and(eq(cookLedger.cookId, cookId), eq(cookLedger.entryType, "CLAWBACK_PENDING")),
+      });
+      assert.ok(pending && pending.amountPaise >= 20000);
+
+      const dinner = await cloneLine(template, { ...line, foodPaise: 10000 });
+      await runEodSettlement(db, date);
+      [row] = await db.select().from(settlements).where(eq(settlements.id, row.id));
+      // Append must apply clawback: +10000 food, −10000 recovery → net unchanged; clawback stamped.
+      assert.equal(row.netPaise, 20000);
+      assert.equal(row.clawbackPaise, 10000);
+      assert.equal((await reload(dinner.id)).settlementId, row.id);
+      const residual = await db.query.cookLedger.findFirst({
+        where: and(eq(cookLedger.cookId, cookId), eq(cookLedger.entryType, "CLAWBACK_PENDING")),
+      });
+      assert.ok(residual && residual.amountPaise === pending!.amountPaise - 10000);
+    } finally {
+      await db
+        .update(cookProfiles)
+        .set({ payoutBeneficiaryRef: cook.payoutBeneficiaryRef, payoutUpiId: cook.payoutUpiId })
+        .where(eq(cookProfiles.id, cookId));
+    }
   });
 
   it("R5: admin actions are audited with the signed-in admin's mobile", async () => {

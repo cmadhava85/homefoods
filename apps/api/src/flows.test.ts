@@ -4,7 +4,15 @@ import assert from "node:assert/strict";
 import { buildApp } from "./app.js";
 import { closeDb, createDb, cookProfiles, orders } from "@localmeals/db";
 import { eq } from "drizzle-orm";
-import { customerWithAddress, loginAdmin, loginCook, testMobile, OPEN_LUNCH_MEAL_SETTINGS } from "./testHelpers.js";
+import { serviceDateISO } from "@localmeals/domain";
+import {
+  customerWithAddress,
+  loginAdmin,
+  loginCook,
+  openLunchMenu,
+  testMobile,
+  OPEN_LUNCH_MEAL_SETTINGS,
+} from "./testHelpers.js";
 
 process.env.LUNCH_CUTOFF_HOUR = "23";
 process.env.LUNCH_CUTOFF_MINUTE = "59";
@@ -24,6 +32,7 @@ describe("MVP-1 API flows", () => {
   let ammaHeaders: { authorization: string };
   let adminHeaders: { authorization: string };
   let menuItemId = 1;
+  let orderServiceDate = "";
 
   before(async () => {
     await app.ready();
@@ -42,9 +51,9 @@ describe("MVP-1 API flows", () => {
       headers: ammaHeaders,
       payload: OPEN_LUNCH_MEAL_SETTINGS,
     });
-    const menu = await app.inject({ method: "GET", url: "/kitchens/csk-homemade-delights/menu" });
-    assert.ok(menu.json().menus?.[0], "No menu for csk-homemade-delights today — run npm run db:seed");
-    menuItemId = menu.json().menus[0].id;
+    const open = await openLunchMenu(app, "csk-homemade-delights");
+    menuItemId = open.menuItemId;
+    orderServiceDate = open.serviceDate;
   });
 
   after(async () => {
@@ -178,6 +187,8 @@ describe("MVP-1 API flows", () => {
     spice?: "NORMAL" | "LESS";
     qty?: number;
     mobile?: string;
+    serviceDate?: string;
+    menuItemId?: number;
   } = {}) {
     const m = opts.mobile ?? mobile();
     const { addressId, headers } = await customerWithAddress(app, m);
@@ -188,10 +199,11 @@ describe("MVP-1 API flows", () => {
       payload: {
         customerMobile: m,
         cookSlug: "csk-homemade-delights",
-        menuItemId,
+        menuItemId: opts.menuItemId ?? menuItemId,
         qty: opts.qty ?? 1,
         spice: opts.spice ?? "NORMAL",
         addressId,
+        serviceDate: opts.serviceDate ?? orderServiceDate,
       },
     });
     return Object.assign(res, { customerHeaders: headers, customerMobile: m });
@@ -203,6 +215,9 @@ describe("MVP-1 API flows", () => {
     assert.equal(created.statusCode, 200, created.body);
     const txn = created.json().gatewayTxnId;
     const pid = created.json().publicId;
+    // OPEN_LUNCH often lands on tomorrow+; kitchen batch ops default to today.
+    const serviceDate = created.json().serviceDate as string;
+    assert.ok(serviceDate);
 
     await app.inject({
       method: "POST",
@@ -210,17 +225,20 @@ describe("MVP-1 API flows", () => {
       payload: { gatewayTxnId: txn },
     });
 
-    const cut = await app.inject({
+    const cooking = await app.inject({
       method: "POST",
-      url: "/internal/cutoffs/LUNCH",
-      payload: { force: true },
+      url: "/cooks/csk-homemade-delights/cooking",
+      headers: cookHeaders,
+      payload: { serviceDate },
     });
-    assert.equal(cut.statusCode, 200);
+    assert.equal(cooking.statusCode, 200, cooking.body);
+    assert.ok(cooking.json().cooking >= 1);
 
     const packed = await app.inject({
       method: "POST",
       url: "/cooks/csk-homemade-delights/pack",
       headers: cookHeaders,
+      payload: { serviceDate },
     });
     assert.equal(packed.statusCode, 200);
     assert.ok(packed.json().packed >= 1);
@@ -229,6 +247,7 @@ describe("MVP-1 API flows", () => {
       method: "POST",
       url: "/cooks/csk-homemade-delights/dispatch",
       headers: cookHeaders,
+      payload: { serviceDate },
     });
     assert.equal(dispatched.statusCode, 200);
     assert.ok(dispatched.json().dispatched >= 1);
@@ -349,7 +368,30 @@ describe("MVP-1 API flows", () => {
       payload: { cutoffHour: 0, cutoffMinute: 0 },
     });
     try {
-      const res = await placeOrder();
+      // createOrder otherwise auto-advances past today to the next open day.
+      const today = serviceDateISO();
+      const todayMenu = await app.inject({
+        method: "GET",
+        url: `/kitchens/csk-homemade-delights/menu?date=${today}`,
+      });
+      assert.equal(todayMenu.statusCode, 200, todayMenu.body);
+      let todayItemId = todayMenu.json().menus?.[0]?.id as number | undefined;
+      if (!todayItemId) {
+        const added = await app.inject({
+          method: "POST",
+          url: "/cooks/csk-homemade-delights/menu",
+          headers: cookHeaders,
+          payload: {
+            itemName: `Closed-day plate ${Date.now()}`,
+            priceRupees: 70,
+            isVeg: true,
+            serviceDate: today,
+          },
+        });
+        assert.equal(added.statusCode, 201, added.body);
+        todayItemId = added.json().id as number;
+      }
+      const res = await placeOrder({ serviceDate: today, menuItemId: todayItemId });
       assert.equal(res.statusCode, 400, res.body);
       assert.match(res.json().error, /cut-off/i);
     } finally {
@@ -486,7 +528,12 @@ describe("MVP-1 API flows", () => {
     assert.equal(photo.json().intent, "COOK_MENU_PHOTO");
     assert.ok(photo.json().imageUrl?.startsWith("/uploads/menu-"));
 
-    const customer = await app.inject({ method: "GET", url: "/kitchens/csk-homemade-delights/menu" });
+    // WA Add posts for *today*; default customer menu may advance to the next open day.
+    const today = serviceDateISO();
+    const customer = await app.inject({
+      method: "GET",
+      url: `/kitchens/csk-homemade-delights/menu?date=${today}`,
+    });
     assert.equal(customer.statusCode, 200);
     const hit = (customer.json().menus as Array<{ itemName: string; imageUrl?: string | null }>).find(
       (m) => m.itemName === name,

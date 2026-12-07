@@ -1,4 +1,7 @@
 import {
+  AREA_NAME_MAX,
+  SERVICE_AREAS_INPUT_MAX,
+  SERVICE_AREAS_MAX,
   COOK_REPLY_MAX,
   ITEM_NAME_MAX,
   MAX_DELIVERY_WINDOW_MINUTES,
@@ -11,6 +14,7 @@ import {
   PORTION_NOTE_MAX,
   REVIEW_COMMENT_MAX,
   WEEK_DISCOUNT_PERCENT_MAX,
+  MENU_TEMPLATE_MAX_ITEMS,
 } from "@localmeals/domain";
 import { z } from "zod";
 import { defineOperations } from "../openapi/registry.js";
@@ -157,6 +161,23 @@ export const CookIdentityBody = z
   .refine((b) => b.bio !== undefined || b.cuisineTags !== undefined || b.photoUrl !== undefined, {
     message: "bio, cuisineTags, or photoUrl required",
   });
+export const CookLocationBody = z.object({
+  lat: z.number().min(-90).max(90).nullable().optional().describe("Kitchen GPS latitude"),
+  lng: z.number().min(-180).max(180).nullable().optional().describe("Kitchen GPS longitude"),
+  areaName: Text(AREA_NAME_MAX).nullable().optional().describe("Neighbourhood customers search for"),
+  serviceAreas: Text(SERVICE_AREAS_INPUT_MAX)
+    .nullable()
+    .optional()
+    .describe("Other areas served, comma-separated names and/or PINs; empty clears"),
+});
+const CookLocation = z.object({
+  pinCode: Text(6),
+  areaName: Text(AREA_NAME_MAX).nullable(),
+  hasLocation: z.boolean(),
+  serviceAreas: z
+    .array(z.object({ name: Text(AREA_NAME_MAX).nullable(), pinCode: Text(6) }))
+    .max(SERVICE_AREAS_MAX),
+});
 export const PickupBody = z
   .object({
     pickupEnabled: z.boolean().optional(),
@@ -166,8 +187,65 @@ export const PickupBody = z
     message: "pickupEnabled or pickupLandmark required",
   });
 export const IntakePauseBody = z.object({ paused: z.boolean() });
+export const CookEarningsQuery = z.object({
+  from: IsoDate.optional().describe("First business date (default 30 days before `to`)"),
+  to: IsoDate.optional().describe("Last business date (default today)"),
+});
+const Money = z.number().int().min(-100_000_000).max(10_000_000_000);
+const EarningsFigures = {
+  orderCount: z.number().int().min(0).max(1_000_000),
+  grossPaise: Money,
+  feesPaise: Money,
+  clawbackPaise: Money,
+  netPaise: Money,
+  paidPaise: Money,
+  openPaise: Money,
+};
+export const CookPayoutBody = z
+  .object({
+    payoutUpiId: Text(80).nullable().optional().describe("UPI ID (name@bank); null clears"),
+    payoutAccountNote: Text(500).nullable().optional().describe("Bank: name · account · IFSC; null clears"),
+  })
+  .describe("Cook's own payout rails");
+const CookPayout = z.object({
+  payoutUpiId: Text(80).nullable(),
+  payoutAccountNote: Text(500).nullable(),
+  linkedAccount: z.boolean().describe("Ops linked a gateway payout account"),
+});
+export const CookLeaveBody = z
+  .object({
+    from: IsoDate.nullable().describe("First day of leave (null with `to` null clears leave)"),
+    to: IsoDate.nullable().describe("Last day of leave, inclusive"),
+  })
+  .describe("Planned leave / holidays");
 export const LateOrdersBody = z.object({ enabled: z.boolean() });
 export const CapacityTrimBody = z.object({ remaining: z.number().int().min(0).max(500) });
+export const CapacityQuery = z.object({
+  days: z.coerce.number().int().min(1).max(14).optional().describe("Days from today (default 7)"),
+});
+export const CapacitySetBody = z
+  .object({
+    serviceDate: IsoDate,
+    scope: z.enum(["DAY", "BREAKFAST", "LUNCH", "DINNER"]).describe("Whole day, or one meal"),
+    maxPlates: z.number().int().min(0).max(500).nullable().describe("null = back to the usual limit"),
+  })
+  .describe("Plate limit for one date");
+const CapacityDays = z.object({
+  defaultDailyCapacity: Count,
+  days: z
+    .array(
+      z.object({
+        serviceDate: IsoDate,
+        used: Count,
+        maxPlates: Count,
+        dayOverridden: z.boolean(),
+        meals: z
+          .array(z.object({ mealType: MealType, used: Count, maxPlates: Count.nullable() }))
+          .max(3),
+      }),
+    )
+    .max(14),
+});
 export const FulfillmentBody = z
   .object({
     cookDelivery: z.boolean().optional(),
@@ -326,6 +404,7 @@ const OrderRow = z
     partnerShipmentId: Text(100).nullable(),
     partnerTrackingUrl: Url.nullable(),
     deliveryTargetAddress: Text(2000),
+    deliveryNote: Text(200).nullable().describe("Customer handoff instructions"),
     channel: Channel,
     checkoutId: z.string().max(20).nullable(),
     traceId: z.string().max(40),
@@ -381,7 +460,7 @@ const TemplateItem = z.object({
   isVeg: z.boolean(),
   imageUrl: Url.nullable().optional(),
 });
-const TemplateItems = z.array(TemplateItem).max(50);
+const TemplateItems = z.array(TemplateItem).max(MENU_TEMPLATE_MAX_ITEMS);
 const MenuTemplateRow = z
   .object({
     id: Id,
@@ -734,6 +813,70 @@ export const cookOperations = defineOperations([
     }),
   },
   {
+    method: "get",
+    path: "/cooks/:slug/earnings",
+    operationId: "getCookEarnings",
+    summary: "Earnings statement by day: gross, platform fees, clawbacks, net, paid, open",
+    tags: TAGS,
+    access: "cook",
+    params: SlugParams,
+    query: CookEarningsQuery,
+    response: z.object({
+      from: IsoDate,
+      to: IsoDate,
+      days: z
+        .array(
+          z.object({
+            businessDate: IsoDate,
+            ...EarningsFigures,
+            status: Text(32),
+            reference: Text(100).nullable().describe("UTR / payout batch"),
+          }),
+        )
+        .max(400),
+      totals: z.object(EarningsFigures),
+    }),
+  },
+  {
+    method: "get",
+    path: "/cooks/:slug/payout-details",
+    operationId: "getCookPayoutDetails",
+    summary: "Cook's own UPI / bank note",
+    tags: TAGS,
+    access: "cook",
+    params: SlugParams,
+    response: CookPayout,
+  },
+  {
+    method: "put",
+    path: "/cooks/:slug/payout-details",
+    operationId: "updateCookPayoutDetails",
+    summary: "Update own UPI / bank note (audited; WhatsApp alert to the kitchen mobile)",
+    tags: TAGS,
+    access: "cook",
+    params: SlugParams,
+    body: CookPayoutBody,
+    response: CookPayout,
+  },
+  {
+    method: "put",
+    path: "/cooks/:slug/leave",
+    operationId: "setCookLeave",
+    summary: "Plan leave: no new orders for a date range (null dates clear it)",
+    tags: TAGS,
+    access: "cook",
+    params: SlugParams,
+    body: CookLeaveBody,
+    response: z.object({
+      leaveFrom: IsoDate.nullable(),
+      leaveTo: IsoDate.nullable(),
+      ordersInLeave: z
+        .array(z.object({ publicId: OrderPublicId, serviceDate: IsoDate, status: OrderStatus }))
+        .max(200)
+        .describe("Orders already placed for those days — still to be fulfilled or cancelled with ops"),
+    }),
+  },
+  {
     method: "patch",
     path: "/cooks/:slug/intake-pause",
     operationId: "setCookIntakePause",
@@ -791,6 +934,28 @@ export const cookOperations = defineOperations([
       maxDailyCapacity: Count,
       paused: z.boolean(),
     }),
+  },
+  {
+    method: "get",
+    path: "/cooks/:slug/capacity",
+    operationId: "listCookCapacity",
+    summary: "Plate limits and bookings for the coming days (per day and per meal)",
+    tags: TAGS,
+    access: "cook",
+    params: SlugParams,
+    query: CapacityQuery,
+    response: CapacityDays,
+  },
+  {
+    method: "put",
+    path: "/cooks/:slug/capacity",
+    operationId: "setCookCapacity",
+    summary: "Set or clear the plate limit for a date (whole day or one meal)",
+    tags: TAGS,
+    access: "cook",
+    params: SlugParams,
+    body: CapacitySetBody,
+    response: CapacityDays,
   },
   {
     method: "patch",
@@ -993,6 +1158,27 @@ export const cookOperations = defineOperations([
   },
   {
     method: "get",
+    path: "/cooks/:slug/location",
+    operationId: "getCookLocation",
+    summary: "Kitchen area name and whether a GPS location is on file",
+    tags: TAGS,
+    access: "cook",
+    params: SlugParams,
+    response: CookLocation,
+  },
+  {
+    method: "put",
+    path: "/cooks/:slug/location",
+    operationId: "updateCookLocation",
+    summary: "Set kitchen GPS location, area name and other served areas",
+    tags: TAGS,
+    access: "cook",
+    params: SlugParams,
+    body: CookLocationBody,
+    response: CookLocation,
+  },
+  {
+    method: "get",
     path: "/cooks/:slug/identity",
     operationId: "getCookIdentity",
     summary: "Cook portrait, bio and cuisine tags",
@@ -1100,6 +1286,7 @@ export const cookOperations = defineOperations([
             mealType: MealType,
             serviceDate: IsoDate,
             deliveryTargetAddress: Text(2000),
+            deliveryNote: Text(200).nullable().optional(),
           }),
         )
         .max(2000),
@@ -1143,10 +1330,44 @@ export const cookOperations = defineOperations([
     }),
   },
   {
+    method: "get",
+    path: "/cooks/:slug/tickets",
+    operationId: "listCookTickets",
+    summary: "Cook desk: customer concerns routed to this kitchen (owner=COOK)",
+    tags: TAGS,
+    access: "cook",
+    params: SlugParams,
+    response: z.object({
+      tickets: z
+        .array(
+          z.object({
+            id: Id,
+            category: TicketCategory,
+            owner: z.literal("COOK"),
+            status: TicketStatus,
+            summary: Text(4000),
+            source: Text(40),
+            photoUrl: Url.nullable().optional(),
+            createdAt: IsoDateTime,
+            slaDueAt: IsoDateTime.nullable().optional(),
+            order: z
+              .object({
+                id: Id,
+                publicId: Text(20),
+                status: OrderStatus,
+                itemName: Text(100),
+              })
+              .nullable(),
+          }),
+        )
+        .max(50),
+    }),
+  },
+  {
     method: "post",
     path: "/cooks/:slug/tickets",
     operationId: "createCookTicket",
-    summary: "Cook desk: report an issue (creates a support ticket, source COOK)",
+    summary: "Cook desk: report an issue (creates a support ticket, source COOK → platform)",
     tags: TAGS,
     access: "cook",
     params: SlugParams,
@@ -1156,6 +1377,7 @@ export const cookOperations = defineOperations([
       ticketId: Id,
       status: TicketStatus,
       source: Text(40),
+      owner: z.enum(["COOK", "PLATFORM"]),
     }),
   },
   {
@@ -1193,14 +1415,27 @@ export const cookOperations = defineOperations([
   },
   {
     method: "post",
-    path: "/orders/:publicId/rider-assigned",
-    operationId: "markOrderRiderAssigned",
-    summary: "Partner rider found: ASSIGNING_RIDER → DISPATCHED",
+    path: "/orders/:publicId/cook-delivers",
+    operationId: "cookDeliversAfterPartnerFailure",
+    summary: "Partner delivery failed: cook delivers it instead (cancels the partner booking)",
     tags: TAGS,
     access: "cook",
     params: OrderParams,
     body: NoBody,
     response: OrderRow,
+    errors: { 409: "Order is not in LOGISTICS_EXCEPTION" },
+  },
+  {
+    method: "post",
+    path: "/orders/:publicId/rider-assigned",
+    operationId: "markOrderRiderAssigned",
+    summary: "Legacy route; partner pickup state is controlled by carrier callbacks",
+    tags: TAGS,
+    access: "cook",
+    params: OrderParams,
+    body: NoBody,
+    response: OrderRow,
+    errors: { 409: "Partner pickup must be confirmed by the carrier" },
   },
   {
     method: "post",

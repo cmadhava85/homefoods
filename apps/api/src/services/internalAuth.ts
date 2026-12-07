@@ -6,6 +6,7 @@ import {
   type AuthRole,
   type SessionUser,
 } from "./auth.js";
+import { googleOidcAccepted } from "./googleOidc.js";
 
 export type InternalAuthResult =
   | { kind: "token"; caller: JobCaller }
@@ -55,8 +56,9 @@ export function resolveJobCaller(
 
 /**
  * Migration stub: when `INTERNAL_OIDC_STUB=true`, accept any non-empty
- * `Authorization: Bearer …` as Scheduler OIDC. Full Google JWKS verification
- * is documented in RUNBOOK — do not enable the stub in production long-term.
+ * `Authorization: Bearer …` as Scheduler OIDC. Prefer real JWKS via
+ * `INTERNAL_OIDC_AUDIENCE` (+ optional `INTERNAL_OIDC_SA_EMAIL`). Never leave
+ * the stub on in long-lived prod.
  */
 export function oidcStubAccepted(
   headers: Record<string, string | string[] | undefined>,
@@ -69,12 +71,13 @@ export function oidcStubAccepted(
 }
 
 /**
- * Cloud Scheduler / worker shared secret, OIDC stub, **or** signed-in cook/admin (desk UI).
+ * Cloud Scheduler / worker shared secret, Google OIDC, stub, **or** cook/admin session.
  *
- * - Matching `X-Internal-Token` always allowed when `INTERNAL_JOB_TOKEN` is set.
- * - Optional OIDC stub (`INTERNAL_OIDC_STUB=true` + Bearer) during Scheduler migration.
+ * - Matching `X-Internal-Token` when `INTERNAL_JOB_TOKEN` is set.
+ * - Google-signed OIDC when `INTERNAL_OIDC_AUDIENCE` is set (Scheduler / Pub/Sub).
+ * - Optional stub (`INTERNAL_OIDC_STUB=true`) for local migration only.
  * - Local/dev with no token configured stays open (tests / cook desk without auth).
- * - Production requires either the job token / OIDC stub or a valid staff session.
+ * - Production requires job token and/or OIDC audience, or a valid staff session.
  */
 export async function assertInternalOrRoles(
   db: Db,
@@ -84,21 +87,27 @@ export async function assertInternalOrRoles(
   const expected = process.env.INTERNAL_JOB_TOKEN?.trim();
   const got = headerToken(headers);
   const caller = resolveJobCaller(headers);
+  const jobCaller = (fallback: JobCaller): JobCaller =>
+    caller === "owner" ? fallback : caller;
 
   if (expected && got && tokensEqual(expected, got)) {
     return { kind: "token", caller };
   }
 
+  if (await googleOidcAccepted(headers)) {
+    return { kind: "token", caller: jobCaller("scheduler") };
+  }
+
   if (oidcStubAccepted(headers)) {
-    return { kind: "token", caller: caller === "owner" ? "scheduler" : caller };
+    return { kind: "token", caller: jobCaller("scheduler") };
   }
 
   if (!expected && process.env.NODE_ENV !== "production") {
     return { kind: "token", caller };
   }
 
-  if (process.env.NODE_ENV === "production" && !expected) {
-    throw new Error("INTERNAL_JOB_TOKEN is required in production");
+  if (process.env.NODE_ENV === "production" && !expected && !process.env.INTERNAL_OIDC_AUDIENCE?.trim()) {
+    throw new Error("INTERNAL_JOB_TOKEN or INTERNAL_OIDC_AUDIENCE is required in production");
   }
 
   const user = requireRole(await getSessionUserFromRequestAsync(db, headers), roles);
