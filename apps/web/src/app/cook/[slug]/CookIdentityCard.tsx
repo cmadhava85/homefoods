@@ -96,7 +96,7 @@ export function CookIdentityCard({
 
   return (
     <div className="card cook-settings-card">
-      <div className="cook-setting-copy cook-identity-copy" style={{ marginBottom: "0.75rem" }}>
+      <div className="cook-setting-copy cook-identity-copy">
         <strong>{t("cook.identityTitle")}</strong>
         <span className="muted">{t("cook.identityHelp")}</span>
         <span className="muted">{t("cook.identityPhotoConsent")}</span>

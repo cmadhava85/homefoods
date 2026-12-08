@@ -88,44 +88,46 @@ export function CookCapacityCard({ slug }: { slug: string }) {
   if (!days.length) return null;
   return (
     <div className="card cook-settings-card">
-      <div className="cook-setting-copy" style={{ marginBottom: "0.5rem" }}>
+      <div className="cook-setting-copy cook-identity-copy">
         <strong>{t("cook.capacityTitle")}</strong>
         <span className="muted">{t("cook.capacityHelp", { n: usual ?? 0 })}</span>
       </div>
-      <table className="cook-capacity-table">
-        <thead>
-          <tr>
-            <th />
-            <th>{t("cook.capacityDay")}</th>
-            {(["BREAKFAST", "LUNCH", "DINNER"] as const).map((m) => (
-              <th key={m}>{t(MEAL_KEY[m])}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {days.map((d) => {
-            const dateLabel = friendlyServiceDate(d.serviceDate, locale, {
-              today: t("common.today"),
-              tomorrow: t("common.tomorrow"),
-            });
-            return (
-              <tr key={d.serviceDate}>
-                <th scope="row">{dateLabel}</th>
-                <td>
-                  {field(d, "DAY", d.dayOverridden ? d.maxPlates : null, `${dateLabel} ${t("cook.capacityDay")}`)}
-                  <span className="muted"> {t("cook.capacityBooked", { used: d.used, max: d.maxPlates })}</span>
-                </td>
-                {d.meals.map((m) => (
-                  <td key={m.mealType}>
-                    {field(d, m.mealType, m.maxPlates, `${dateLabel} ${t(MEAL_KEY[m.mealType])}`)}
-                    <span className="muted"> {m.used}</span>
+      <div className="cook-capacity-table-wrap">
+        <table className="cook-capacity-table">
+          <thead>
+            <tr>
+              <th />
+              <th>{t("cook.capacityDay")}</th>
+              {(["BREAKFAST", "LUNCH", "DINNER"] as const).map((m) => (
+                <th key={m}>{t(MEAL_KEY[m])}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {days.map((d) => {
+              const dateLabel = friendlyServiceDate(d.serviceDate, locale, {
+                today: t("common.today"),
+                tomorrow: t("common.tomorrow"),
+              });
+              return (
+                <tr key={d.serviceDate}>
+                  <th scope="row">{dateLabel}</th>
+                  <td>
+                    {field(d, "DAY", d.dayOverridden ? d.maxPlates : null, `${dateLabel} ${t("cook.capacityDay")}`)}
+                    <span className="muted"> {t("cook.capacityBooked", { used: d.used, max: d.maxPlates })}</span>
                   </td>
-                ))}
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+                  {d.meals.map((m) => (
+                    <td key={m.mealType}>
+                      {field(d, m.mealType, m.maxPlates, `${dateLabel} ${t(MEAL_KEY[m.mealType])}`)}
+                      <span className="muted"> {m.used}</span>
+                    </td>
+                  ))}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
       {err ? <p className="err">{err}</p> : null}
     </div>
   );

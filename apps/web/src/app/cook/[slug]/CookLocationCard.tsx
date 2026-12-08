@@ -75,7 +75,7 @@ export function CookLocationCard({ slug }: { slug: string }) {
 
   return (
     <div className="card cook-settings-card">
-      <div className="cook-setting-copy" style={{ marginBottom: "0.75rem" }}>
+      <div className="cook-setting-copy cook-identity-copy">
         <strong>{t("cook.locationTitle")}</strong>
         <span className="muted">{t("cook.locationHelp")}</span>
         {loc ? (

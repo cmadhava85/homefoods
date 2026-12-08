@@ -31,15 +31,17 @@ export function PartyOrdersList() {
     <section className="card">
       <strong>{t("cat.myParties")}</strong>
       {bookings.map((b) => (
-        <div key={b.publicId} className="row" style={{ marginTop: "0.6rem", gap: "0.5rem", flexWrap: "wrap" }}>
+        <div key={b.publicId} className="meta-head" style={{ marginTop: "0.6rem" }}>
           <span>
             {b.plates}× {b.comboName} · {t("cat.when", { date: b.eventDate, time: b.eventTime })} ·{" "}
             {formatInr(b.totalPaise)}
           </span>
-          <span className="chip">{t(cateringStatusKey(b.status))}</span>
-          <Link className="btn sm secondary" href={cateringBookingHref(b.publicId)}>
-            {t("cat.view")}
-          </Link>
+          <div className="meta-chips">
+            <span className="chip">{t(cateringStatusKey(b.status))}</span>
+            <Link className="btn sm secondary" href={cateringBookingHref(b.publicId)}>
+              {t("cat.view")}
+            </Link>
+          </div>
         </div>
       ))}
     </section>

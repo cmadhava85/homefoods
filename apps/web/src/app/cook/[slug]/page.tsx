@@ -1648,7 +1648,7 @@ function CookDeskInner() {
               <h2 style={{ margin: "0 0 0.5rem" }}>{t("cook.cancelRequests")}</h2>
               {cancelPending.map((o) => (
                 <div key={o.publicId} className="card" style={{ marginBottom: "0.55rem" }}>
-                  <div className="row">
+                  <div className="meta-head">
                     <strong>
                       {o.publicId} · {o.qty}× {o.itemName}
                     </strong>
@@ -2214,7 +2214,7 @@ function CookDeskInner() {
               <h2 style={{ margin: "0 0 0.5rem", fontSize: "1.05rem" }}>{t("cook.lateRequests")}</h2>
               {latePending.map((o) => (
                 <div key={o.id} className="card">
-                  <div className="row">
+                  <div className="meta-head">
                     <strong>
                       {o.publicId} · {o.qty}× {o.itemName}
                     </strong>
@@ -2326,7 +2326,7 @@ function CookDeskInner() {
                   return (
                     <div key={o.id} className="cook-stop-line">
                       {multi ? (
-                        <div className="row" style={{ borderBottom: 0 }}>
+                        <div className="meta-head">
                           <strong style={{ fontWeight: 600 }}>
                             {o.qty}× {o.itemName}
                             {o.spice === "LESS" ? ` · ${t("order.spiceLess")}` : ""}
@@ -2778,11 +2778,11 @@ function CookDeskInner() {
       ) : null}
 
       {cookTicketsOn ? (
-        <section className="card" style={{ marginTop: "1.5rem" }}>
+        <section className="card cook-concerns" style={{ marginTop: "1.5rem" }}>
           <h2>{t("cook.concernsTitle")}</h2>
           <p className="muted">{t("cook.concernsBlurb")}</p>
           <CookConcernInbox slug={slug} />
-          <h3 style={{ marginTop: "1.25rem" }}>{t("cook.reportTitle")}</h3>
+          <h3 className="cook-concerns-report-title">{t("cook.reportTitle")}</h3>
           <p className="muted">{t("cook.reportBlurb")}</p>
           <CookReportIssue slug={slug} />
         </section>
@@ -2827,17 +2827,19 @@ function CookConcernInbox({ slug }: { slug: string }) {
   if (err) return <p className="err">{err}</p>;
   if (!rows.length) return <p className="muted">{t("cook.concernsEmpty")}</p>;
   return (
-    <ul className="stack" style={{ gap: "0.65rem", listStyle: "none", padding: 0, margin: "0.75rem 0 0" }}>
+    <ul className="cook-concern-list">
       {rows.map((r) => (
-        <li key={r.id} className="card" style={{ padding: "0.75rem" }}>
-          <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-            <strong>#{r.id}</strong>
-            <span className="chip">{r.status}</span>
-            <span className="chip">{r.category}</span>
+        <li key={r.id} className="cook-concern-item">
+          <div className="cook-concern-head">
+            <strong className="cook-concern-id">#{r.id}</strong>
+            <div className="cook-concern-chips">
+              <span className="chip">{r.status}</span>
+              <span className="chip">{r.category}</span>
+            </div>
           </div>
-          <p style={{ margin: "0.35rem 0 0" }}>{r.summary}</p>
+          <p className="cook-concern-summary">{r.summary}</p>
           {r.order ? (
-            <p className="muted" style={{ margin: "0.25rem 0 0", fontSize: "0.85rem" }}>
+            <p className="cook-concern-meta muted">
               {r.order.publicId} · {r.order.itemName} · {r.order.status}
             </p>
           ) : null}

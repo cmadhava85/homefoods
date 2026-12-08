@@ -143,8 +143,10 @@ export default function HomePage() {
 
       {showCookCta ? (
         <section className="home-cook-cta" aria-label="Cook enrollment">
-          <h2 className="home-promise-title">{t("home.cookCtaTitle")}</h2>
-          <p className="muted home-promise-lead">{t("home.cookCtaBody")}</p>
+          <div className="home-cook-cta-copy">
+            <h2 className="home-promise-title">{t("home.cookCtaTitle")}</h2>
+            <p className="muted home-promise-lead">{t("home.cookCtaBody")}</p>
+          </div>
           <Link className="btn" href="/cook/onboard">
             {t("home.cookCta")}
           </Link>

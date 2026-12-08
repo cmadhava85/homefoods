@@ -177,26 +177,28 @@ export default function KitchenPartyPage() {
       {data.combos.length === 0 ? <p className="muted">{t("cat.noCombos")}</p> : null}
       {data.combos.map((c) => (
         <section key={c.id} className="card">
-          <div className="row">
+          <div className="meta-head">
             <strong>{localizedDishName(locale, { itemName: c.name, itemNameTa: c.nameTa })}</strong>
             <span className="chip">{c.isVeg ? t("cat.veg") : t("cat.nonVeg")}</span>
           </div>
           {c.contents ? <p className="muted" style={{ margin: "0.35rem 0" }}>{c.contents}</p> : null}
-          <div className="row">
+          <div className="meta-head">
             <span>
               {t("cat.perPlate", { price: formatInr(c.pricePerPlatePaise) })} ·{" "}
               {t("cat.minMax", { min: c.minPlates, max: c.maxPlates })}
             </span>
-            <button
-              type="button"
-              className={`btn sm${comboId === c.id ? "" : " secondary"}`}
-              onClick={() => {
-                setComboId(c.id);
-                setPlates((p) => Math.min(Math.max(p, c.minPlates), c.maxPlates));
-              }}
-            >
-              {comboId === c.id ? t("cat.chosen") : t("cat.choose")}
-            </button>
+            <div className="meta-actions">
+              <button
+                type="button"
+                className={`btn sm${comboId === c.id ? "" : " secondary"}`}
+                onClick={() => {
+                  setComboId(c.id);
+                  setPlates((p) => Math.min(Math.max(p, c.minPlates), c.maxPlates));
+                }}
+              >
+                {comboId === c.id ? t("cat.chosen") : t("cat.choose")}
+              </button>
+            </div>
           </div>
         </section>
       ))}

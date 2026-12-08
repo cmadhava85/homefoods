@@ -1788,7 +1788,7 @@ function AdminInner() {
           </form>
           {cooks.map((c) => (
             <div key={c.id} className="card">
-              <div className="row">
+              <div className="meta-head">
                 <strong>{c.kitchenName}</strong>
                 <span className="chip">
                   {c.onboardingStatus} · {c.isActive ? t("admin.active") : t("admin.paused")}
@@ -1983,14 +1983,16 @@ function AdminInner() {
               new Date(ticket.slaDueAt).getTime() < Date.now();
             return (
             <div key={ticket.id} className={`card${slaPast ? " ticket-sla-breached" : ""}`}>
-              <div className="row">
+              <div className="meta-head">
                 <strong>
                   #{ticket.id} {ticket.summary}
                 </strong>
-                <span className="chip">{ticket.status}</span>
-                <span className="chip">{ticket.owner === "COOK" ? "→ Cook" : "→ Platform"}</span>
-                {slaPast ? <span className="chip tone-warn">SLA past due</span> : null}
-                {ticket.source === "COOK" ? <span className="chip">From cook</span> : null}
+                <div className="meta-chips">
+                  <span className="chip">{ticket.status}</span>
+                  <span className="chip">{ticket.owner === "COOK" ? "→ Cook" : "→ Platform"}</span>
+                  {slaPast ? <span className="chip tone-warn">SLA past due</span> : null}
+                  {ticket.source === "COOK" ? <span className="chip">From cook</span> : null}
+                </div>
               </div>
               <p className="muted">
                 {ticket.category} · orderId {ticket.orderId ?? "—"}
@@ -2080,7 +2082,7 @@ function AdminInner() {
                       borderBottom: "1px solid color-mix(in srgb, currentColor 12%, transparent)",
                     }}
                   >
-                    <div className="row" style={{ gap: "0.5rem", flexWrap: "wrap" }}>
+                    <div className="meta-head">
                       <strong>
                         {o.publicId} · {o.qty}× {o.itemName}
                       </strong>
@@ -2179,14 +2181,16 @@ function AdminInner() {
                       borderBottom: "1px solid color-mix(in srgb, currentColor 12%, transparent)",
                     }}
                   >
-                    <div className="row" style={{ gap: "0.5rem", flexWrap: "wrap" }}>
+                    <div className="meta-head">
                       <strong>
                         {o.publicId} · {o.qty}× {o.itemName}
                       </strong>
-                      <span className="chip">{o.status}</span>
-                      {o.settlementHold ? (
-                        <span className="chip tone-warn">{t("admin.onHold")}</span>
-                      ) : null}
+                      <div className="meta-chips">
+                        <span className="chip">{o.status}</span>
+                        {o.settlementHold ? (
+                          <span className="chip tone-warn">{t("admin.onHold")}</span>
+                        ) : null}
+                      </div>
                     </div>
                     <p className="muted" style={{ margin: "0.25rem 0 0" }}>
                       {o.serviceDate} · {o.kitchenName ?? o.cookSlug ?? "—"} · {o.customerMobile} ·{" "}
@@ -2246,7 +2250,7 @@ function AdminInner() {
           {supportBundle ? (
             <>
               <div className="card" style={{ marginTop: "0.75rem" }}>
-                <div className="row">
+                <div className="meta-head">
                   <strong>
                     {supportBundle.order.publicId} · {supportBundle.order.qty}×{" "}
                     {supportBundle.order.itemName}
