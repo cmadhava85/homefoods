@@ -173,7 +173,7 @@ export function CateringDeskPanel({ slug }: { slug: string }) {
       <h3>{t("cat.desk.combos")}</h3>
       {desk.combos.map((c) => (
         <div key={c.id} className="card">
-          <div className="row">
+          <div className="meta-head">
             <strong>{c.name}</strong>
             {!c.isActive ? <span className="chip">{t("cat.desk.hidden")}</span> : null}
           </div>
@@ -181,7 +181,7 @@ export function CateringDeskPanel({ slug }: { slug: string }) {
           <p className="muted">
             {t("cat.perPlate", { price: formatInr(c.pricePerPlatePaise) })} · {t("cat.minMax", { min: c.minPlates, max: c.maxPlates })}
           </p>
-          <div className="row" style={{ justifyContent: "flex-start", gap: "0.5rem" }}>
+          <div className="actions">
             <button
               type="button"
               className="btn sm secondary"
@@ -243,7 +243,7 @@ export function CateringDeskPanel({ slug }: { slug: string }) {
               onChange={(e) => setForm({ ...form, maxPlates: e.target.value })}
             />
           </label>
-          <label className="row">
+          <label className="meta-head">
             <span>{t("cat.veg")}</span>
             <input type="checkbox" checked={form.isVeg} onChange={(e) => setForm({ ...form, isVeg: e.target.checked })} />
           </label>
@@ -257,7 +257,7 @@ export function CateringDeskPanel({ slug }: { slug: string }) {
             onChange={(e) => setForm({ ...form, contents: e.target.value })}
           />
         </label>
-        <div className="row" style={{ justifyContent: "flex-start", gap: "0.5rem" }}>
+        <div className="actions">
           <button
             type="button"
             className="btn sm"
@@ -278,7 +278,7 @@ export function CateringDeskPanel({ slug }: { slug: string }) {
       {desk.bookings.length === 0 ? <p className="muted">{t("cat.desk.none")}</p> : null}
       {desk.bookings.map((b) => (
         <div key={b.publicId} className="card">
-          <div className="row">
+          <div className="meta-head">
             <strong>
               {b.publicId} · {b.plates}× {b.comboName}
             </strong>
@@ -296,7 +296,7 @@ export function CateringDeskPanel({ slug }: { slug: string }) {
           <p className="muted">
             {t("cat.total")} {formatInr(b.foodPaise)} · {t("cat.paid")} {formatInr(b.paidPaise)}
           </p>
-          <div className="row" style={{ justifyContent: "flex-start", gap: "0.5rem" }}>
+          <div className="actions">
             {b.status === "PAID" ? (
               <button
                 type="button"

@@ -72,7 +72,7 @@ export function CookLeaveCard({ slug }: { slug: string }) {
 
   return (
     <div className="card cook-settings-card">
-      <div className="cook-setting-copy" style={{ marginBottom: "0.75rem" }}>
+      <div className="cook-setting-copy cook-identity-copy">
         <strong>{t("cook.leaveTitle")}</strong>
         <span className="muted">{t("cook.leaveHelp")}</span>
         {current ? <span className="ok">{t("cook.leaveCurrent", { from: current.from, to: current.to })}</span> : null}

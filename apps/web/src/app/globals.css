@@ -770,6 +770,40 @@ h2 {
   overflow-wrap: anywhere;
 }
 
+/* Title + chips / actions — do NOT use .row (space-between + flex:1 stretches wrong). */
+.meta-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.55rem;
+  min-width: 0;
+}
+
+.meta-head > strong,
+.meta-head > span:first-child {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.meta-chips,
+.meta-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.meta-chips .chip {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.meta-actions .btn {
+  flex: 0 0 auto;
+}
+
 .actions {
   display: flex;
   flex-wrap: wrap;
@@ -819,6 +853,7 @@ h2 {
 
 .kitchen-hero-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 0.75rem;
@@ -1356,6 +1391,13 @@ h2 {
   grid-template-columns: 1fr 1.4fr;
 }
 
+@media (max-width: 720px) {
+  .checkout-address-add-actions,
+  .checkout-address-add-actions.is-required {
+    grid-template-columns: 1fr;
+  }
+}
+
 .checkout-address-add-actions .btn {
   width: 100%;
   min-height: 42px;
@@ -1818,9 +1860,10 @@ h2 {
   }
 
   .home .hero.bleed {
-    width: 100vw;
-    margin-left: calc(50% - 50vw);
-    margin-right: calc(50% - 50vw);
+    /* Same shell-pad bleed as .bleed — avoid 100vw scrollbar gutter overflow */
+    width: calc(100% + (2 * var(--shell-pad)));
+    margin-left: calc(-1 * var(--shell-pad));
+    margin-right: calc(-1 * var(--shell-pad));
   }
 
   .home .hero {
@@ -2049,6 +2092,8 @@ h2 {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 
 .order-row-qty {
@@ -2509,6 +2554,7 @@ h2 {
   margin: 0;
   font-size: 0.88rem;
   color: var(--muted);
+  overflow-wrap: anywhere;
 }
 
 .confirm-progress {
@@ -2610,6 +2656,8 @@ h2 {
 .confirm-line-name {
   font-weight: 600;
   line-height: 1.35;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 
 .confirm-line-price {
@@ -2926,6 +2974,67 @@ h2 {
   align-self: flex-start;
 }
 
+/* Customer concerns inbox */
+.cook-concerns-report-title {
+  margin-top: 1.25rem;
+}
+
+.cook-concern-list {
+  list-style: none;
+  margin: 0.75rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: 0.65rem;
+}
+
+.cook-concern-item {
+  margin: 0;
+  padding: 0.75rem 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2, rgba(15, 92, 68, 0.03));
+  min-width: 0;
+}
+
+.cook-concern-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.55rem;
+  min-width: 0;
+}
+
+.cook-concern-id {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.cook-concern-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.cook-concern-chips .chip {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.cook-concern-summary {
+  margin: 0.45rem 0 0;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.cook-concern-meta {
+  margin: 0.3rem 0 0;
+  font-size: 0.85rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
 .cook-menu-daybar-week {
   margin-bottom: 0.35rem;
 }
@@ -2945,6 +3054,7 @@ h2 {
 
 .cook-run-deliveries-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
   gap: 0.75rem;
@@ -2958,6 +3068,7 @@ h2 {
 
 .cook-stop-compact-top {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: flex-start;
   gap: 0.55rem;
@@ -3133,6 +3244,23 @@ h2 {
   .cook-hero-more:not(.is-open) {
     display: none;
   }
+
+  .cook-concern-item {
+    padding: 0.7rem 0.75rem;
+  }
+
+  .cook-concern-head {
+    /* Keep id + chips on one wrapping flow; avoid a stretched first column. */
+    align-items: flex-start;
+  }
+
+  .cook-concerns .order-field,
+  .cook-concerns .order-field input,
+  .cook-concerns .order-field textarea {
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
 }
 
 .desk-tabs {
@@ -3144,6 +3272,21 @@ h2 {
 .desk-tabs button {
   flex: 1;
   min-height: 48px;
+}
+
+@media (max-width: 720px) {
+  .cook-desk .desk-tabs {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    flex-wrap: nowrap;
+    gap: 0.25rem;
+  }
+
+  .cook-desk .desk-tabs button {
+    flex: 0 0 auto;
+    min-width: max-content;
+    padding-inline: 0.85rem;
+  }
 }
 
 .cook-earnings {
@@ -3845,6 +3988,18 @@ h2 {
   gap: 0;
   padding: 0;
   overflow: hidden;
+}
+
+/* Cards that skip .cook-setting-row (leave / capacity / payout / …) still need padding. */
+.cook-settings-card:not(:has(.cook-setting-row)) {
+  padding: 0.9rem 1rem;
+  gap: 0.65rem;
+}
+
+.cook-capacity-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .cook-setting-row {
@@ -5428,6 +5583,7 @@ select {
   font-size: 0.84rem;
   color: var(--muted);
   letter-spacing: 0.01em;
+  overflow-wrap: anywhere;
 }
 
 .pay-amount-hero {
@@ -7401,6 +7557,15 @@ select {
   background: color-mix(in srgb, var(--surface) 88%, var(--bg));
 }
 
+.home-cook-cta-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.home-cook-cta .btn {
+  flex: 0 0 auto;
+}
+
 .home-cook-cta .home-promise-title {
   margin-bottom: 0.35rem;
 }
@@ -7445,11 +7610,13 @@ select {
   }
 
   .landing-hero .hero-actions {
-    flex-direction: row;
+    flex-direction: column;
+    align-items: stretch;
   }
 
   .landing-hero .hero-actions .btn {
-    flex: 1 1 10rem;
+    width: 100%;
+    flex: none;
   }
 
   .landing-hero-art {

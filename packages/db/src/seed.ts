@@ -143,9 +143,15 @@ async function main() {
     })
     .where(eq(cookProfiles.slugHandle, "sri-sai"));
 
+  // Solo kitchen WhatsApp. Staging uses a Meta-allowlisted real handset so cook OTP / alerts work.
+  // Override anytime with SEED_COOK_MOBILE; local/CI keep the fake demo number.
+  const cskMobile =
+    process.env.SEED_COOK_MOBILE?.trim() ||
+    (process.env.APP_ENV === "staging" ? "+919944732911" : "+919876543210");
+
   const cookSeeds = [
     {
-      mobileNumber: "+919876543210",
+      mobileNumber: cskMobile,
       kitchenName: "CSK Homemade Delights",
       slugHandle: "csk-homemade-delights",
       lat: "12.9010000",
@@ -209,6 +215,7 @@ async function main() {
     await db
       .update(cookProfiles)
       .set({
+        mobileNumber: cook.mobileNumber,
         kitchenName: cook.kitchenName,
         lunchCutoffHour: cook.lunchCutoffHour,
         lunchCutoffMinute: cook.lunchCutoffMinute,
