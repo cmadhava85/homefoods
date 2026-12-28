@@ -18,10 +18,10 @@
     "@localmeals/domain": "*",
     "@localmeals/observability": "*",
     "dotenv": "^16.4.7",
-    "drizzle-orm": "^0.38.3"
+    "drizzle-orm": "^0.45.4"
   },
   "devDependencies": {
     "@types/node": "^22.10.5",
-    "tsx": "^4.19.2"
+    "tsx": "^4.23.16"
   }
 }
